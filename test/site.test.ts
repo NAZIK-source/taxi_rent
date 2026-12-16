@@ -68,3 +68,14 @@ test('site-dev: отдаёт страницы, не выходит за site/, �
     assert.equal((await fetch(base + '/', { method: 'POST' })).status, 405);
   } finally { srv.kill(); }
 });
+
+test('site: hero-фото подключено, файлы существуют и укладываются в бюджет', () => {
+  const cfg = readFileSync(join(SITE, 'assets/js/config.js'), 'utf8');
+  for (const name of ['HERO_IMAGE', 'HERO_IMAGE_SM']) {
+    const m = cfg.match(new RegExp(`export const ${name} = '([^']+)'`));
+    assert.ok(m, `${name} задан`);
+    const f = join(SITE, m![1]);
+    assert.ok(existsSync(f), m![1]);
+    assert.ok(statSync(f).size <= 350 * 1024, `${m![1]} ≤ 350 КБ`);
+  }
+});

@@ -1,5 +1,5 @@
 import { getListings, getMeta } from './api.js';
-import { HERO_IMAGE } from './config.js';
+import { HERO_IMAGE, HERO_IMAGE_SM } from './config.js';
 import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, skeletons } from './ui.js';
 
 initChrome();
@@ -45,13 +45,15 @@ async function loadFresh() {
 }
 loadFresh();
 
-// Hero-фото: показывается, только если в config.js задан HERO_IMAGE (asset с подтверждёнными правами).
+// Hero-фото: блок есть в HTML и резервирует место через CSS (aspect-ratio), поэтому сдвига вёрстки нет.
+// Если HERO_IMAGE не задан или файл не загрузился — блок убирается, макет остаётся в одну колонку.
 (() => {
   const box = document.getElementById('hero-photo');
-  if (!box || !HERO_IMAGE) return;
-  const img = new Image();
-  img.alt = 'Седан для работы в такси';
-  img.decoding = 'async';
-  img.onload = () => { box.append(img); box.hidden = false; box.parentElement.classList.add('has-photo'); };
-  img.src = HERO_IMAGE;
+  if (!box) return;
+  const drop = () => { box.parentElement.classList.add('no-photo'); box.remove(); };
+  if (!HERO_IMAGE) return drop();
+  const img = h('img', { src: HERO_IMAGE_SM || HERO_IMAGE, alt: 'Белая Toyota Camry на фоне гор и города', width: 1600, height: 900, decoding: 'async', fetchpriority: 'high' });
+  if (HERO_IMAGE_SM) { img.srcset = `${HERO_IMAGE_SM} 900w, ${HERO_IMAGE} 1600w`; img.sizes = '(min-width: 880px) 52vw, 100vw'; }
+  img.addEventListener('error', drop, { once: true });
+  box.append(img);
 })();
