@@ -9,8 +9,10 @@ import { listingCaption } from '../services/channel.js';
 import { enqueueChannelSync } from '../services/channelQueue.js';
 import { approveListing, rejectListing } from '../services/moderation.js';
 import { listAdminTelegramIds } from '../services/adminAuth.js';
-import { confirmPhoneViaTelegramContact } from '../services/authIdentities.js';
+import { confirmPhoneViaTelegramContact, findUserByIdentity } from '../services/authIdentities.js';
 import { IdentityConflictError, InvalidIdentityError } from '../services/authErrors.js';
+import { challengeForStart, confirmChallengeByBot, START_TOKEN_RE, CHALLENGE_MAX_WRONG } from '../services/telegramLogin.js';
+import { throttleHit } from '../services/throttle.js';
 
 type State = { step: string; data: Record<string, any> };
 
@@ -51,6 +53,10 @@ const ownerKeyboard = (l: any) => {
   return kb.text('🗑 Удалить', `del:${l.id}`);
 };
 
+/** /start <токен challenge> или нажатие кнопки с числом сверки. */
+const isAuthFlowUpdate = (ctx: any): boolean =>
+  /^\/start(@\w+)? [A-Za-z0-9_-]{43}$/.test(ctx.message?.text ?? '') || /^ac:[0-9a-f-]{36}:\d{2}$/.test(ctx.callbackQuery?.data ?? '');
+
 export function createBot(token: string) {
   const bot = new Bot(token);
   bot.catch((err) => console.error('bot error', err.error));
@@ -66,6 +72,14 @@ export function createBot(token: string) {
   bot.use(async (ctx, next) => {
     if (!ctx.from) return next();
     const f = ctx.from;
+    // Вход/привязка через deep-link НЕ создаёт аккаунт Telegram-пользователя заранее: иначе привязка Telegram к существующему
+    // аккаунту всегда упиралась бы в «уже есть другой аккаунт». Аккаунт появится только при подтверждённом входе (login).
+    if (isAuthFlowUpdate(ctx)) {
+      const known = await findUserByIdentity('telegram', f.id);
+      if (known?.is_blocked) { if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: 'Доступ ограничён', show_alert: true }).catch(() => {}); else await ctx.reply('Доступ к сервису ограничён. Если это ошибка — напишите в поддержку.').catch(() => {}); return; }
+      (ctx as any).dbUser = known ?? undefined;
+      return next();
+    }
     const user = await upsertTelegramUser({ id: f.id, username: f.username, name: [f.first_name, f.last_name].filter(Boolean).join(' ') });
     (ctx as any).dbUser = user;
     if (user.is_blocked) {
@@ -85,6 +99,9 @@ export function createBot(token: string) {
 
   // ---- старт ----
   bot.command('start', async (ctx) => {
+    // Вход через сайт/приложение: /start <одноразовый токен challenge>. Обычный /start без токена работает как раньше.
+    const payload = String(ctx.match ?? '').trim();
+    if (payload) return handleAuthStart(ctx, payload);
     const user = await me(ctx);
     await clearState(ctx.from!.id);
     if (!user.phone) {
@@ -101,6 +118,31 @@ export function createBot(token: string) {
   bot.command('my', (ctx) => showMine(ctx));
   bot.hears('➕ Добавить авто', (ctx) => startAdd(ctx));
   bot.hears('📋 Мои объявления', (ctx) => showMine(ctx));
+
+  // ---- вход и привязка через deep-link: бот показывает три числа, верное — то, что на экране входа ----
+  async function handleAuthStart(ctx: any, payload: string) {
+    // Единый ответ для неизвестного, истёкшего и использованного токена: ничего не раскрываем.
+    const invalid = () => ctx.reply('Ссылка недействительна или устарела. Начните вход заново на сайте или в приложении.');
+    if (!START_TOKEN_RE.test(payload)) return invalid();
+    if ((await throttleHit(`tgstart:${ctx.from.id}`, 10 * 60_000)) > 20) return invalid();
+    const info = await challengeForStart(payload);
+    if (!info) return invalid();
+    const kb = new InlineKeyboard();
+    for (const n of info.options) kb.text(String(n), `ac:${info.id}:${n}`);
+    const what = info.purpose === 'link' ? '🔗 Привязка этого Telegram к вашему аккаунту TaxiRent' : '🔐 Вход в TaxiRent';
+    const dev = info.deviceLabel ? `\nУстройство: ${info.deviceLabel}` : '';
+    await ctx.reply(`${what}${dev}\n\nВыберите число, которое показано на экране входа. Если вы ничего не запрашивали — просто закройте это сообщение.`, { reply_markup: kb });
+  }
+  bot.callbackQuery(/^ac:([0-9a-f-]{36}):(\d{2})$/, async (ctx) => {
+    const { result: r, purpose } = await confirmChallengeByBot(ctx.match[1], ctx.from.id, Number(ctx.match[2]));
+    // Вход: аккаунт создаётся (или находится) ТОЛЬКО после верного числа; привязка к существующему аккаунту новый аккаунт не создаёт.
+    if (r === 'confirmed' && purpose === 'login') await upsertTelegramUser({ id: ctx.from.id, username: ctx.from.username, name: [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') });
+    const done = (t: string) => ctx.editMessageText(t).catch(() => {});
+    if (r === 'confirmed') { await ctx.answerCallbackQuery({ text: 'Подтверждено' }); return done('✅ Подтверждено. Вернитесь на сайт или в приложение.'); }
+    if (r === 'wrong') return ctx.answerCallbackQuery({ text: 'Неверное число. Сверьте с экраном входа.', show_alert: true });
+    if (r === 'denied') { await ctx.answerCallbackQuery({ text: 'Вход отклонён', show_alert: true }); return done(`⛔ Слишком много неверных попыток (${CHALLENGE_MAX_WRONG}). Начните вход заново.`); }
+    await ctx.answerCallbackQuery({ text: 'Ссылка устарела', show_alert: true });
+  });
 
   bot.on('message:contact', async (ctx) => {
     const c = ctx.message.contact;

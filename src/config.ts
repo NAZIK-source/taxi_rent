@@ -75,6 +75,7 @@ export const config = {
   databaseUrl,
   port: Number(env.PORT ?? 3000),
   botToken: env.BOT_TOKEN || '',            // пусто = API без бота
+  botUsername: (env.BOT_USERNAME || '').replace(/^@/, ''),   // для deep-link t.me/<bot>?start=…
   channelId: env.CHANNEL_ID || '',          // @username или -100..., пусто = очередь публикаций не запускается
   siteUrl,
   botMode,
@@ -94,6 +95,7 @@ if (isProd) {
   const errors: string[] = [];
   if (!isPublicHttps(siteUrl)) errors.push('SITE_URL должен быть публичным https-адресом');
   if (!config.botToken) errors.push('BOT_TOKEN обязателен');
+  if (!/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(config.botUsername)) errors.push('BOT_USERNAME обязателен (имя бота без @)');
   if (!config.channelId) errors.push('CHANNEL_ID обязателен');
   const pw = decodeURIComponent(new URL(databaseUrl).password);
   if (pw.length < 12 || ['renthub', 'postgres', 'password'].includes(pw)) errors.push('пароль БД слишком слабый (минимум 12 символов)');

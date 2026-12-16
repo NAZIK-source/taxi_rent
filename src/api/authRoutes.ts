@@ -4,10 +4,13 @@ import { FailureLimiter, authenticate } from './authGuard.js';
 import { listIdentities } from '../services/authIdentities.js';
 import { listSessions, refreshSession, revokeAllSessions, revokeByRefreshToken, revokeSession } from '../services/sessions.js';
 import { q } from '../db.js';
+import { registerTelegramAuthRoutes } from './telegramAuthRoutes.js';
 
 const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
 const RefreshBody = z.object({ refresh_token: z.string().min(10).max(200), request_id: z.string().uuid() });
 const LogoutBody = z.object({ refresh_token: z.string().min(10).max(200).optional() }).optional();
+export const tokenBody = (t: { accessToken: string; accessExpiresIn: number; refreshToken: string; refreshExpiresAt: Date; sessionExpiresAt: Date; sessionId: string }) =>
+  ({ token_type: 'Bearer', access_token: t.accessToken, expires_in: t.accessExpiresIn, refresh_token: t.refreshToken, refresh_expires_at: t.refreshExpiresAt, session_expires_at: t.sessionExpiresAt, session_id: t.sessionId });
 const INVALID = { error: 'invalid_token' };           // единый ответ на любую неудачу обновления
 
 /**
@@ -31,7 +34,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     if (!r.ok) { failures.fail(req.ip); return reply.code(401).send(INVALID); }
     failures.ok(req.ip);
     const t = r.tokens;
-    return { token_type: 'Bearer', access_token: t.accessToken, expires_in: t.accessExpiresIn, refresh_token: t.refreshToken, refresh_expires_at: t.refreshExpiresAt, session_expires_at: t.sessionExpiresAt };
+    return tokenBody(t);
   });
 
   // Выход из текущей сессии. Если Access Token уже истёк — можно передать refresh_token в теле.
@@ -68,4 +71,6 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       session: { id: sid(req) },
     };
   });
+
+  await registerTelegramAuthRoutes(app, needAuth, failures);
 }
