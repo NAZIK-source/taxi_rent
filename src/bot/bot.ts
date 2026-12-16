@@ -2,16 +2,16 @@ import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { q } from '../db.js';
 import { config } from '../config.js';
 import {
-  addPhoto, archiveListing, createCarListing, getListing, listByOwner, setStatus, setUserPhone,
-  updatePrice, upsertTelegramUser, OWNER_STATUSES,
+  addPhoto, archiveListing, createCarListing, getListing, listByOwner, normalizeName, OWNER_STATUSES, setStatus,
+  setUserPhone, TAXI_APPS, TAXI_APP_LABEL, updatePrice, upsertTelegramUser,
 } from '../services/listings.js';
-import { listingCaption, syncChannel } from '../services/channel.js';
+import { contactKeyboard, listingCaption, syncChannel } from '../services/channel.js';
+import { approveListing, rejectListing } from '../services/moderation.js';
 
 type State = { step: string; data: Record<string, any> };
 
 async function getState(tgId: number): Promise<State | null> {
-  const r = (await q('SELECT step, data FROM bot_state WHERE tg_id=$1', [tgId]))[0];
-  return r ?? null;
+  return (await q('SELECT step, data FROM bot_state WHERE tg_id=$1', [tgId]))[0] ?? null;
 }
 async function setState(tgId: number, step: string, data: Record<string, any> = {}) {
   await q(
@@ -29,35 +29,62 @@ const parseMoney = (s: string) => {
 
 const mainMenu = new Keyboard().text('➕ Добавить авто').text('📋 Мои объявления').resized();
 
+const optsKb = (d: Record<string, any>) => {
+  const kb = new InlineKeyboard();
+  for (const a of TAXI_APPS) kb.text(`${d.apps?.includes(a) ? '✅' : '⬜'} ${TAXI_APP_LABEL[a]}`, `opt:app:${a}`).row();
+  kb.text(`${d.nodp ? '✅' : '⬜'} Без первоначального взноса`, 'opt:nodp').row();
+  kb.text(`${d.buyout ? '✅' : '⬜'} Возможен выкуп`, 'opt:buyout').row();
+  kb.text(`${d.delivery ? '✅' : '⬜'} Есть доставка`, 'opt:delivery').row();
+  return kb.text('Дальше ➡️', 'opt:done');
+};
+
+const ownerKeyboard = (l: any) => {
+  const kb = new InlineKeyboard();
+  if (['active', 'paused', 'rented'].includes(l.status)) {
+    kb.text('💰 Цена', `price:${l.id}`).text('🟢 Свободна', `st:${l.id}:active`).row()
+      .text('🔴 Занята', `st:${l.id}:rented`).text('⏸ Пауза', `st:${l.id}:paused`).row();
+  } else if (l.status === 'pending') kb.text('💰 Цена', `price:${l.id}`).row();
+  return kb.text('🗑 Удалить', `del:${l.id}`);
+};
+
 export function createBot(token: string) {
   const bot = new Bot(token);
-
   bot.catch((err) => console.error('bot error', err.error));
 
+  const isAdmin = (tgId: number) => config.adminTgIds.includes(tgId);
+
+  async function me(ctx: any) {
+    const f = ctx.from!;
+    return upsertTelegramUser({ id: f.id, username: f.username, name: [f.first_name, f.last_name].filter(Boolean).join(' ') });
+  }
+
+  // ---- старт ----
   bot.command('start', async (ctx) => {
-    const from = ctx.from!;
-    const user = await upsertTelegramUser({ id: from.id, username: from.username, name: [from.first_name, from.last_name].filter(Boolean).join(' ') });
-    await clearState(from.id);
+    const user = await me(ctx);
+    await clearState(ctx.from!.id);
     if (!user.phone) {
-      await setState(from.id, 'phone');
+      await setState(ctx.from!.id, 'phone');
       return ctx.reply(
-        'Добро пожаловать в RentHub! Здесь вы разместите свои авто для аренды.\n\nПоделитесь номером телефона — он будет в объявлениях:',
+        'Добро пожаловать в TaxiRent! Здесь водители находят авто в аренду под такси, а владельцы бесплатно размещают объявления.\n\nПоделитесь номером телефона — он будет в ваших объявлениях:',
         { reply_markup: new Keyboard().requestContact('📱 Отправить мой номер').resized().oneTime() },
       );
     }
     await ctx.reply('Выберите действие:', { reply_markup: mainMenu });
   });
-
   bot.command('cancel', async (ctx) => { await clearState(ctx.from!.id); await ctx.reply('Отменено.', { reply_markup: mainMenu }); });
   bot.command('add', (ctx) => startAdd(ctx));
   bot.command('my', (ctx) => showMine(ctx));
   bot.hears('➕ Добавить авто', (ctx) => startAdd(ctx));
   bot.hears('📋 Мои объявления', (ctx) => showMine(ctx));
 
-  async function me(ctx: any) {
-    const f = ctx.from!;
-    return upsertTelegramUser({ id: f.id, username: f.username, name: f.first_name });
-  }
+  bot.on('message:contact', async (ctx) => {
+    const c = ctx.message.contact;
+    if (c.user_id !== ctx.from.id) return ctx.reply('Пожалуйста, отправьте свой собственный номер кнопкой.');
+    const u = await me(ctx);
+    await setUserPhone(u.id, c.phone_number.startsWith('+') ? c.phone_number : `+${c.phone_number}`);
+    await clearState(ctx.from.id);
+    await ctx.reply('Спасибо! Теперь можно добавлять автомобили.', { reply_markup: mainMenu });
+  });
 
   async function startAdd(ctx: any) {
     const u = await me(ctx);
@@ -71,15 +98,10 @@ export function createBot(token: string) {
     const items = await listByOwner(u.id);
     if (!items.length) return ctx.reply('У вас пока нет объявлений. Нажмите «➕ Добавить авто».', { reply_markup: mainMenu });
     for (const l of items) {
-      await ctx.reply(`${listingCaption(l)}\n\n👁 Просмотров: ${l.views}`, { reply_markup: ownerKeyboard(l.id) });
+      const note = l.status === 'rejected' && l.reject_reason ? `\n❗ Причина отказа: ${l.reject_reason}` : '';
+      await ctx.reply(`${listingCaption(l)}${note}\n👁 Просмотров: ${l.views}`, { reply_markup: ownerKeyboard(l) });
     }
   }
-
-  const ownerKeyboard = (id: number) =>
-    new InlineKeyboard()
-      .text('💰 Цена', `price:${id}`).text('🟢 Свободна', `st:${id}:active`).row()
-      .text('🔴 Занята', `st:${id}:rented`).text('⏸ Пауза', `st:${id}:paused`).row()
-      .text('🗑 Удалить', `del:${id}`);
 
   // ---- кнопки владельца ----
   bot.callbackQuery(/^price:(\d+)$/, async (ctx) => {
@@ -93,16 +115,16 @@ export function createBot(token: string) {
     if (!OWNER_STATUSES.includes(status)) return ctx.answerCallbackQuery();
     const u = await me(ctx);
     const id = Number(ctx.match[1]);
-    if (!(await setStatus(id, u.id, status))) return ctx.answerCallbackQuery({ text: 'Объявление не найдено', show_alert: true });
+    if (!(await setStatus(id, u.id, status))) return ctx.answerCallbackQuery({ text: 'Объявление недоступно', show_alert: true });
     await syncChannel(bot.api, id);
-    await refreshCard(ctx, id);
+    const l = await getListing(id);
+    if (l) await ctx.editMessageText(`${listingCaption(l)}\n👁 Просмотров: ${l.views}`, { reply_markup: ownerKeyboard(l) }).catch(() => {});
     await ctx.answerCallbackQuery({ text: 'Статус обновлён' });
   });
 
   bot.callbackQuery(/^del:(\d+)$/, async (ctx) => {
-    const id = Number(ctx.match[1]);
     await ctx.answerCallbackQuery();
-    await ctx.reply('Удалить объявление?', { reply_markup: new InlineKeyboard().text('Да, удалить', `del_ok:${id}`).text('Нет', 'noop') });
+    await ctx.reply('Удалить объявление?', { reply_markup: new InlineKeyboard().text('Да, удалить', `del_ok:${ctx.match[1]}`).text('Нет', 'noop') });
   });
   bot.callbackQuery('noop', (ctx) => ctx.answerCallbackQuery());
   bot.callbackQuery(/^del_ok:(\d+)$/, async (ctx) => {
@@ -114,37 +136,79 @@ export function createBot(token: string) {
     await ctx.editMessageText('🗑 Объявление удалено.');
   });
 
-  async function refreshCard(ctx: any, id: number) {
-    const l = await getListing(id);
-    if (l) await ctx.editMessageText(`${listingCaption(l)}\n\n👁 Просмотров: ${l.views}`, { reply_markup: ownerKeyboard(id) }).catch(() => {});
+  // ---- модерация в Telegram (только ADMIN_TG_IDS) ----
+  bot.callbackQuery(/^mod_(ok|no):(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx.from.id)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
+    const id = Number(ctx.match[2]);
+    const admin = await me(ctx);
+    if (ctx.match[1] === 'ok') {
+      const ok = await approveListing(id, admin.id, bot.api);
+      await ctx.answerCallbackQuery({ text: ok ? 'Одобрено' : 'Уже обработано' });
+      return void (await ctx.reply(ok ? `✅ #${id} одобрено и опубликовано` : `#${id}: уже обработано`));
+    }
+    await setState(ctx.from.id, 'reject_reason', { id });
+    await ctx.answerCallbackQuery();
+    await ctx.reply(`Причина отклонения #${id} (напишите текстом, владелец её получит):`);
+  });
+
+  async function notifyAdmins(listingId: number) {
+    const l = await getListing(listingId);
+    if (!l) return;
+    const photo = (await q<{ tg_file_id: string }>('SELECT tg_file_id FROM photos WHERE listing_id=$1 ORDER BY position LIMIT 1', [listingId]))[0];
+    const kb = new InlineKeyboard().text('✅ Одобрить', `mod_ok:${listingId}`).text('❌ Отклонить', `mod_no:${listingId}`);
+    const caption = `🆕 На модерацию #${listingId}\n\n${listingCaption(l)}`;
+    for (const adminId of config.adminTgIds) {
+      const send = photo ? bot.api.sendPhoto(adminId, photo.tg_file_id, { caption, reply_markup: kb }) : bot.api.sendMessage(adminId, caption, { reply_markup: kb });
+      await send.catch((e) => console.error('notifyAdmins', adminId, e));
+    }
   }
 
-  bot.callbackQuery(/^(gear|city):(.+)$/, async (ctx) => {
+  // ---- кнопки мастера добавления ----
+  bot.callbackQuery(/^(gear|city|fuel):(.+)$/, async (ctx) => {
     const st = await getState(ctx.from.id);
     await ctx.answerCallbackQuery();
     if (!st) return;
-    if (ctx.match[1] === 'city' && st.step === 'city') {
-      st.data.citySlug = ctx.match[2];
-      await setState(ctx.from.id, 'price', st.data);
-      return ctx.reply('Цена аренды за сутки (тенге)? Например: 25000');
+    const [kind, val] = [ctx.match[1], ctx.match[2]];
+    const d = st.data;
+    if (kind === 'city' && st.step === 'city') {
+      d.citySlug = val;
+      await setState(ctx.from.id, 'price_day', d);
+      return ctx.reply('Цена аренды за сутки (тенге)? Например: 15000. Если только за неделю — 0');
     }
-    if (ctx.match[1] === 'gear' && st.step === 'gearbox') {
-      st.data.gearbox = ctx.match[2] === 'none' ? undefined : ctx.match[2];
-      await setState(ctx.from.id, 'photos', st.data);
-      return ctx.reply('Отправьте фото автомобиля (можно несколько). Когда закончите — нажмите «Готово».', {
-        reply_markup: new Keyboard().text('✅ Готово').text('Без фото').resized(),
+    if (kind === 'gear' && st.step === 'gearbox') {
+      d.gearbox = val === 'none' ? undefined : val;
+      await setState(ctx.from.id, 'fuel', d);
+      return ctx.reply('Топливо?', {
+        reply_markup: new InlineKeyboard().text('Газ', 'fuel:gas').text('Бензин', 'fuel:petrol').text('Гибрид', 'fuel:hybrid').row().text('Пропустить', 'fuel:none'),
       });
+    }
+    if (kind === 'fuel' && st.step === 'fuel') {
+      d.fuel = val === 'none' ? undefined : val;
+      await setState(ctx.from.id, 'terms', d);
+      return ctx.reply('Условия автопарка кратко (график, комиссия, ограничения по пробегу). Если нет — отправьте «-»');
     }
   });
 
-  // ---- контакт ----
-  bot.on('message:contact', async (ctx) => {
-    const c = ctx.message.contact;
-    if (c.user_id !== ctx.from.id) return ctx.reply('Пожалуйста, отправьте свой собственный номер кнопкой.');
-    const u = await me(ctx);
-    await setUserPhone(u.id, c.phone_number.startsWith('+') ? c.phone_number : `+${c.phone_number}`);
-    await clearState(ctx.from.id);
-    await ctx.reply('Спасибо! Теперь можно добавлять автомобили.', { reply_markup: mainMenu });
+  bot.callbackQuery(/^opt:(.+)$/, async (ctx) => {
+    const st = await getState(ctx.from.id);
+    if (!st || st.step !== 'opts') return ctx.answerCallbackQuery();
+    const d = st.data;
+    const key = ctx.match[1];
+    if (key === 'done') {
+      await ctx.answerCallbackQuery();
+      await setState(ctx.from.id, 'gearbox', d);
+      return ctx.reply('Коробка передач?', {
+        reply_markup: new InlineKeyboard().text('Автомат', 'gear:auto').text('Механика', 'gear:manual').row().text('Пропустить', 'gear:none'),
+      });
+    }
+    if (key.startsWith('app:')) {
+      const a = key.slice(4);
+      const apps: string[] = d.apps ?? [];
+      d.apps = apps.includes(a) ? apps.filter((x) => x !== a) : [...apps, a];
+    } else if (key === 'nodp' || key === 'buyout' || key === 'delivery') d[key] = !d[key];
+    await setState(ctx.from.id, 'opts', d);
+    await ctx.answerCallbackQuery();
+    await ctx.editMessageReplyMarkup({ reply_markup: optsKb(d) }).catch(() => {});
   });
 
   // ---- фото ----
@@ -152,11 +216,63 @@ export function createBot(token: string) {
     const st = await getState(ctx.from.id);
     if (!st || st.step !== 'photos') return;
     const photos: string[] = st.data.photos ?? [];
-    if (photos.length >= 8) return ctx.reply('Максимум 8 фото. Нажмите «Готово».');
+    if (photos.length >= 8) return ctx.reply('Максимум 8 фото. Нажмите «✅ Готово».');
     photos.push(ctx.message.photo.at(-1)!.file_id); // самое большое разрешение
     st.data.photos = photos;
     await setState(ctx.from.id, 'photos', st.data);
     await ctx.reply(`Фото принято (${photos.length}). Ещё фото или «✅ Готово».`);
+  });
+
+  // ---- предпросмотр и публикация ----
+  const draftToListing = async (d: Record<string, any>, phone: string | null, username?: string) => {
+    const city = (await q('SELECT name, slug FROM cities WHERE slug=$1', [d.citySlug ?? 'almaty']))[0];
+    return {
+      id: '—', make: normalizeName(d.make), model: normalizeName(d.model), year: d.year, city: city?.name, city_slug: city?.slug, slug: '',
+      price_day: d.priceDay || null, price_week: d.priceWeek || null, price_month: null, deposit: d.deposit ?? 0,
+      taxi_apps: d.apps ?? [], no_downpayment: !!d.nodp, buyout: !!d.buyout, delivery: !!d.delivery,
+      gearbox: d.gearbox, fuel: d.fuel, mileage_limit_km: null, fleet_terms: d.terms, status: 'draft',
+      contact_phone: phone, contact_telegram: username,
+    };
+  };
+
+  async function showPreview(ctx: any, d: Record<string, any>) {
+    const u = await me(ctx);
+    const l = await draftToListing(d, u.phone, ctx.from.username);
+    const caption = `👀 Предпросмотр:\n\n${listingCaption(l)}`;
+    const kb = new InlineKeyboard().text('✅ Отправить на модерацию', 'pub:ok').row().text('❌ Отменить', 'pub:no');
+    const first = (d.photos ?? [])[0];
+    await setState(ctx.from.id, 'preview', d);
+    if (first) await ctx.replyWithPhoto(first, { caption, reply_markup: kb });
+    else await ctx.reply(caption, { reply_markup: kb });
+  }
+
+  bot.callbackQuery('pub:no', async (ctx) => {
+    await clearState(ctx.from.id);
+    await ctx.answerCallbackQuery();
+    await ctx.reply('Отменено.', { reply_markup: mainMenu });
+  });
+
+  bot.callbackQuery('pub:ok', async (ctx) => {
+    const st = await getState(ctx.from.id);
+    await ctx.answerCallbackQuery();
+    if (!st || st.step !== 'preview') return;
+    const d = st.data;
+    const u = await me(ctx);
+    try {
+      const id = await createCarListing(u.id, {
+        make: d.make, model: d.model, year: d.year, citySlug: d.citySlug ?? 'almaty',
+        priceDay: d.priceDay || undefined, priceWeek: d.priceWeek || undefined, deposit: d.deposit ?? 0,
+        gearbox: d.gearbox, fuel: d.fuel, taxiApps: d.apps ?? [], noDownpayment: !!d.nodp, buyout: !!d.buyout,
+        delivery: !!d.delivery, fleetTerms: d.terms, contactPhone: u.phone ?? undefined, contactTelegram: ctx.from.username,
+      });
+      for (const f of d.photos ?? []) await addPhoto(id, f);
+      await clearState(ctx.from.id);
+      await ctx.reply(`⏳ Объявление #${id} отправлено на модерацию. Мы сообщим, когда оно будет опубликовано.`, { reply_markup: mainMenu });
+      await notifyAdmins(id);
+    } catch (e) {
+      console.error('publish', e);
+      await ctx.reply('Не удалось сохранить объявление. Проверьте данные и попробуйте /add ещё раз.');
+    }
   });
 
   // ---- текстовые шаги мастера ----
@@ -172,59 +288,63 @@ export function createBot(token: string) {
       case 'model': d.model = text; return next('year', 'Год выпуска? Например: 2021');
       case 'year': {
         const y = Number(text);
-        if (!Number.isInteger(y) || y < 1980 || y > new Date().getFullYear() + 1) return ctx.reply('Введите год цифрами, например 2021');
+        if (!Number.isInteger(y) || y < 1990 || y > new Date().getFullYear() + 1) return ctx.reply('Введите год цифрами, например 2021');
         d.year = y;
         const cities = await q<{ slug: string; name: string }>('SELECT slug, name FROM cities ORDER BY id');
         const kb = new InlineKeyboard();
         cities.forEach((c) => kb.text(c.name, `city:${c.slug}`).row());
         return next('city', 'Город?', { reply_markup: kb });
       }
-      case 'price': {
+      case 'price_day': {
         const n = parseMoney(text);
-        if (!n || n <= 0) return ctx.reply('Введите сумму цифрами, например 25000');
-        d.priceDay = n; return next('deposit', 'Размер залога (тенге)? Если без залога — 0');
+        if (n === null) return ctx.reply('Введите сумму цифрами, например 15000 (или 0, если только за неделю)');
+        d.priceDay = n;
+        return next('price_week', 'Цена аренды за неделю (тенге)? Если не сдаёте на неделю — 0');
+      }
+      case 'price_week': {
+        const n = parseMoney(text);
+        if (n === null) return ctx.reply('Введите сумму цифрами или 0');
+        if (!n && !d.priceDay) return ctx.reply('Нужна хотя бы одна цена: за сутки или за неделю.');
+        d.priceWeek = n;
+        return next('deposit', 'Размер залога (тенге)? Если без залога — 0');
       }
       case 'deposit': {
         const n = parseMoney(text);
         if (n === null) return ctx.reply('Введите сумму цифрами или 0');
-        d.deposit = n;
-        return next('gearbox', 'Коробка передач?', {
-          reply_markup: new InlineKeyboard().text('Автомат', 'gear:auto').text('Механика', 'gear:manual').row().text('Пропустить', 'gear:none'),
+        d.deposit = n; d.apps = d.apps ?? [];
+        return next('opts', 'Отметьте подходящие условия, затем «Дальше»:', { reply_markup: optsKb(d) });
+      }
+      case 'terms': {
+        if (text !== '-') d.terms = text.slice(0, 500);
+        return next('photos', 'Отправьте фото автомобиля (до 8 штук). Когда закончите — «✅ Готово».', {
+          reply_markup: new Keyboard().text('✅ Готово').text('Без фото').resized(),
         });
       }
       case 'photos': {
-        if (text === '✅ Готово' || text === 'Без фото') return finishAdd(ctx, d);
+        if (text === '✅ Готово' || text === 'Без фото') {
+          await ctx.reply('Формирую предпросмотр…', { reply_markup: { remove_keyboard: true } });
+          return showPreview(ctx, d);
+        }
         return ctx.reply('Отправьте фото или нажмите «✅ Готово».');
       }
       case 'new_price': {
         const n = parseMoney(text);
-        if (!n || n <= 0) return ctx.reply('Введите сумму цифрами, например 25000');
+        if (!n || n <= 0) return ctx.reply('Введите сумму цифрами, например 15000');
         const u = await me(ctx);
-        if (!(await updatePrice(d.id, u.id, n))) { await clearState(ctx.from.id); return ctx.reply('Объявление не найдено.'); }
         await clearState(ctx.from.id);
+        if (!(await updatePrice(d.id, u.id, n))) return ctx.reply('Объявление не найдено.');
         await syncChannel(bot.api, d.id);
         return ctx.reply(`Цена обновлена: ${n.toLocaleString('ru-RU')} ₸/сутки`, { reply_markup: mainMenu });
       }
+      case 'reject_reason': {
+        if (!isAdmin(ctx.from.id)) return;
+        const admin = await me(ctx);
+        await clearState(ctx.from.id);
+        const ok = await rejectListing(d.id, admin.id, text, bot.api);
+        return ctx.reply(ok ? `❌ #${d.id} отклонено, владелец уведомлён.` : `#${d.id}: уже обработано`);
+      }
     }
   });
-
-  async function finishAdd(ctx: any, d: Record<string, any>) {
-    const u = await me(ctx);
-    try {
-      const id = await createCarListing(u.id, {
-        make: d.make, model: d.model, year: d.year, citySlug: d.citySlug ?? 'almaty',
-        priceDay: d.priceDay, deposit: d.deposit ?? 0, gearbox: d.gearbox,
-        contactPhone: u.phone ?? undefined, contactTelegram: ctx.from.username,
-      });
-      for (const f of d.photos ?? []) await addPhoto(id, f);
-      await clearState(ctx.from.id);
-      await syncChannel(bot.api, id);
-      await ctx.reply(`✅ Объявление опубликовано!\n${config.siteUrl}/cars/${id}`, { reply_markup: mainMenu });
-    } catch (e) {
-      console.error('finishAdd', e);
-      await ctx.reply('Не удалось сохранить объявление. Проверьте данные и попробуйте /add ещё раз.');
-    }
-  }
 
   return bot;
 }
