@@ -1,4 +1,5 @@
 import { getListings, getMeta } from './api.js';
+import { HERO_IMAGE } from './config.js';
 import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, skeletons } from './ui.js';
 
 initChrome();
@@ -43,3 +44,14 @@ async function loadFresh() {
   }
 }
 loadFresh();
+
+// Hero-фото: показывается, только если в config.js задан HERO_IMAGE (asset с подтверждёнными правами).
+(() => {
+  const box = document.getElementById('hero-photo');
+  if (!box || !HERO_IMAGE) return;
+  const img = new Image();
+  img.alt = 'Седан для работы в такси';
+  img.decoding = 'async';
+  img.onload = () => { box.append(img); box.hidden = false; box.parentElement.classList.add('has-photo'); };
+  img.src = HERO_IMAGE;
+})();
