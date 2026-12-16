@@ -123,6 +123,9 @@ export async function linkIdentity(userId: number, provider: Provider, rawUid: s
         }
         const mine = (await tx.query('SELECT * FROM auth_identities WHERE user_id=$1 AND provider=$2', [userId, provider])).rows[0] as IdentityRow | undefined;
         if (mine) {
+          // Параллельная привязка ТОГО ЖЕ идентификатора к тому же пользователю успела зафиксироваться между двумя запросами выше —
+          // это не «другой» идентификатор, а повтор: возвращаем существующий (идемпотентность).
+          if (mine.provider_uid === uid) return { identity: mine, created: false };
           if (!opts.replace) throw new ProviderAlreadyLinkedError();
           await removeIdentity(tx, mine, actor, 'replaced');
         }

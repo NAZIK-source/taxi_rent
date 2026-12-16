@@ -54,7 +54,7 @@ export function verifyWidget(fields: Record<string, unknown>, botToken: string, 
   const expected = createHmac('sha256', createHash('sha256').update(botToken).digest()).update(dcs).digest('hex');
   if (!sameHash(expected, hash)) return fail('bad_hash');
   const id = m.get('id');
-  if (!id || !/^[1-9][0-9]{0,15}$/.test(id)) return fail('bad_format');     // ≤ 2^53: id хранится как number
+  if (!id || !/^[1-9][0-9]{0,15}$/.test(id) || !Number.isSafeInteger(Number(id))) return fail('bad_format');     // ≤ 2^53: id хранится как number
   const age = checkAge(m.get('auth_date'), WIDGET_MAX_AGE_SEC, now);
   if (!age.ok) return fail(age.reason);
   const name = [cleanName(m.get('first_name')), cleanName(m.get('last_name'))].filter(Boolean).join(' ');
