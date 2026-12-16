@@ -13,6 +13,8 @@ process.env.DATABASE_URL = url;
 for (const k of ['BOT_TOKEN', 'CHANNEL_ID', 'ADMIN_TG_IDS', 'WEBHOOK_URL', 'WEBHOOK_SECRET', 'CORS_ORIGINS']) process.env[k] = '';
 process.env.SITE_URL = 'https://taxirent.test';
 process.env.BOT_MODE = 'polling';
+process.env.AUTH_JWT_KEYS = 'test-k1:' + 'a'.repeat(40);
+process.env.AUTH_REFRESH_KEY = 'r'.repeat(40);
 
 const admin = new pg.Client({ connectionString: url.replace(/\/[^/]*$/, '/postgres') });
 await admin.connect();

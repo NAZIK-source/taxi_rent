@@ -39,6 +39,33 @@ if (isProd && isTestDb) {
   throw new Error(`В production нельзя использовать тестовую базу «${dbName}»`);
 }
 
+// ---- Ключи авторизации (только из окружения) ----
+// AUTH_JWT_KEYS="kid2:секрет2,kid1:секрет1": первый — активный ключ подписи, остальные принимаются только для проверки (ротация).
+// AUTH_REFRESH_KEY: ключ HMAC, из которого выводятся refresh-токены (смена отзовёт все refresh-токены).
+const MIN_SECRET = 32;
+export function parseJwtKeys(spec: string): { kid: string; secret: string }[] {
+  const keys = spec.split(',').map((x) => x.trim()).filter(Boolean).map((x) => {
+    const i = x.indexOf(':');
+    return { kid: x.slice(0, i), secret: x.slice(i + 1) };
+  });
+  if (!keys.length) throw new Error('AUTH_JWT_KEYS пуст');
+  const seen = new Set<string>();
+  for (const k of keys) {
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(k.kid)) throw new Error('AUTH_JWT_KEYS: некорректный kid (допустимы буквы, цифры, _ и -, до 32 символов)');
+    if (k.secret.length < MIN_SECRET) throw new Error(`AUTH_JWT_KEYS: секрет ключа «${k.kid}» короче ${MIN_SECRET} символов`);
+    if (seen.has(k.kid)) throw new Error(`AUTH_JWT_KEYS: повторяющийся kid «${k.kid}»`);
+    seen.add(k.kid);
+  }
+  return keys;
+}
+let jwtSpec = env.AUTH_JWT_KEYS || '';
+let refreshKey = env.AUTH_REFRESH_KEY || '';
+if (!isProd && !jwtSpec) {          // разработка без настройки: временные ключи на время жизни процесса, сессии не переживут перезапуск
+  jwtSpec = 'dev-' + randomBytes(3).toString('hex') + ':' + randomBytes(32).toString('hex');
+  console.warn('AUTH_JWT_KEYS не задан: используются временные ключи (токены перестанут действовать после перезапуска)');
+}
+if (!isProd && !refreshKey) refreshKey = randomBytes(32).toString('hex');
+
 const siteUrl = env.SITE_URL || 'http://localhost:3000';
 const botMode = (env.BOT_MODE || 'polling') as 'polling' | 'webhook';
 
@@ -58,6 +85,8 @@ export const config = {
   trustProxy: env.TRUST_PROXY === 'true',   // true, если API стоит за nginx/Caddy
   channelShowPhone: env.CHANNEL_SHOW_PHONE === 'true', // по умолчанию номер текстом в канале НЕ показываем
   channelMinIntervalMs: Number(env.CHANNEL_MIN_INTERVAL_MS ?? 3100), // ~19 сообщений/мин, лимит Telegram — 20
+  authJwtKeys: jwtSpec ? parseJwtKeys(jwtSpec) : [],
+  authRefreshKey: refreshKey,
   viewSalt: env.VIEW_SALT || randomBytes(16).toString('hex'),
 };
 
@@ -72,5 +101,7 @@ if (isProd) {
     if (!isPublicHttps(config.webhookUrl)) errors.push('WEBHOOK_URL должен быть публичным https-адресом');
     if (config.webhookSecret.length < 16) errors.push('WEBHOOK_SECRET должен быть не короче 16 символов');
   }
+  try { parseJwtKeys(jwtSpec); } catch (e: any) { errors.push(e.message.includes('пуст') ? 'AUTH_JWT_KEYS обязателен' : e.message); }
+  if (refreshKey.length < MIN_SECRET) errors.push('AUTH_REFRESH_KEY обязателен (минимум 32 символа)');
   if (errors.length) throw new Error('Некорректная production-конфигурация:\n - ' + errors.join('\n - '));
 }
