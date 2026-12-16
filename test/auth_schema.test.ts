@@ -28,8 +28,13 @@ test('таблицы и индексы этапа 1.1 существуют; ка
 });
 
 test('роли: новый пользователь получает только user, даже при users.role=owner по умолчанию', async () => {
-  const u = await upsertTelegramUser({ id: tgId(), username: 'newbie' }); // старый путь бота: users.role='owner'
-  assert.equal(u.role, 'owner');
+  // сырой SQL старого кода: users.role по умолчанию 'owner' — права landlord это не даёт
+  const raw = (await q(`INSERT INTO users (name) VALUES ('raw') RETURNING id, role`))[0];
+  assert.equal(raw.role, 'owner');
+  assert.deepEqual(await roles(raw.id), ['user']);
+  // новый путь бота: legacy-значение 'renter', в user_roles только user
+  const u = await upsertTelegramUser({ id: tgId(), username: 'newbie' });
+  assert.equal(u.role, 'renter');
   assert.deepEqual(await roles(u.id), ['user']);
 });
 

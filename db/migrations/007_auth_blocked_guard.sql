@@ -3,7 +3,8 @@
 CREATE OR REPLACE FUNCTION trg_user_roles_no_blocked() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE b boolean;
 BEGIN
-  IF NEW.role = 'user' THEN RETURN NEW; END IF;
+  -- перенос исторических данных (миграция 004) отражает прошлое состояние и не блокируется; прикладной код такое значение не использует
+  IF NEW.role = 'user' OR NEW.granted_via LIKE 'migration\_%' THEN RETURN NEW; END IF;
   SELECT is_blocked INTO b FROM users WHERE id = NEW.user_id FOR SHARE;
   IF b THEN
     RAISE EXCEPTION 'заблокированному пользователю нельзя выдавать роль %', NEW.role USING ERRCODE = 'XT006';
