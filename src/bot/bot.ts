@@ -3,12 +3,14 @@ import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { q } from '../db.js';
 import {
   archiveListing, createCarListingEx, getListing, listByOwner, normalizeName, OWNER_STATUSES, setStatus,
-  setUserPhone, TAXI_APPS, TAXI_APP_LABEL, updatePrice, upsertTelegramUser,
+  TAXI_APPS, TAXI_APP_LABEL, updatePrice, upsertTelegramUser,
 } from '../services/listings.js';
 import { listingCaption } from '../services/channel.js';
 import { enqueueChannelSync } from '../services/channelQueue.js';
 import { approveListing, rejectListing } from '../services/moderation.js';
 import { listAdminTelegramIds } from '../services/adminAuth.js';
+import { confirmPhoneViaTelegramContact } from '../services/authIdentities.js';
+import { IdentityConflictError, InvalidIdentityError } from '../services/authErrors.js';
 
 type State = { step: string; data: Record<string, any> };
 
@@ -60,7 +62,7 @@ export function createBot(token: string) {
     await next();
   });
 
-  // 2) Пользователь из БД. Заблокированным доступ закрыт целиком; права админа берутся только из БД (users.role).
+  // 2) Пользователь из БД. Заблокированным доступ закрыт целиком; права берутся только из БД (user_roles).
   bot.use(async (ctx, next) => {
     if (!ctx.from) return next();
     const f = ctx.from;
@@ -74,7 +76,9 @@ export function createBot(token: string) {
     await next();
   });
 
-  const isAdmin = (ctx: any) => ctx.dbUser?.role === 'admin';
+  // Роли — из user_roles (грузятся вместе с пользователем на каждый апдейт). Модератор и админ одобряют/отклоняют по матрице прав.
+  const canModerate = (ctx: any) => (ctx.dbUser?.roles ?? []).some((r: string) => r === 'admin' || r === 'moderator');
+  const isAdmin = canModerate;
   async function me(ctx: any) {
     return ctx.dbUser ?? upsertTelegramUser({ id: ctx.from.id, username: ctx.from.username, name: ctx.from.first_name });
   }
@@ -102,7 +106,14 @@ export function createBot(token: string) {
     const c = ctx.message.contact;
     if (c.user_id !== ctx.from.id) return ctx.reply('Пожалуйста, отправьте свой собственный номер кнопкой.');
     const u = await me(ctx);
-    await setUserPhone(u.id, c.phone_number.startsWith('+') ? c.phone_number : `+${c.phone_number}`);
+    try {
+      await confirmPhoneViaTelegramContact(u.id, c.phone_number.startsWith('+') ? c.phone_number : `+${c.phone_number}`);
+    } catch (e) {
+      // Номер уже подтверждён другим аккаунтом: аккаунты автоматически не объединяются.
+      if (e instanceof IdentityConflictError) return ctx.reply('Этот номер уже привязан к другому аккаунту. Объединение аккаунтов выполняет только поддержка — напишите нам.');
+      if (e instanceof InvalidIdentityError) return ctx.reply('Не удалось распознать номер. Отправьте контакт кнопкой ещё раз.');
+      throw e;
+    }
     await clearState(ctx.from.id);
     await ctx.reply('Спасибо! Теперь можно добавлять автомобили.', { reply_markup: mainMenu });
   });

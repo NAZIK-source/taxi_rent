@@ -2,6 +2,10 @@ import { z } from 'zod';
 import { q, withTx } from '../db.js';
 import { createHash } from 'node:crypto';
 import { config } from '../config.js';
+import { getTelegramId, resolveTelegramUser } from './authIdentities.js';
+import { recordFirstListingLandlord } from './userRoles.js';
+import { UserBlockedError } from './authErrors.js';
+export { UserBlockedError };
 
 export const TAXI_APPS = ['yandex_go', 'indrive', 'other'] as const;
 export const TAXI_APP_LABEL: Record<(typeof TAXI_APPS)[number], string> = {
@@ -12,33 +16,15 @@ export const PUBLIC_STATUSES = ['active', 'rented', 'paused'];
 
 // ---------- Пользователи ----------
 
-export async function upsertTelegramUser(tg: { id: number; username?: string; name?: string }) {
-  const found = await q<{ user_id: number }>('SELECT user_id FROM telegram_accounts WHERE tg_id=$1', [tg.id]);
-  if (found[0]) {
-    await q('UPDATE telegram_accounts SET username=$2 WHERE tg_id=$1', [tg.id, tg.username ?? null]);
-    return (await q('SELECT * FROM users WHERE id=$1', [found[0].user_id]))[0];
-  }
-  return withTx(async (tx) => {
-    const u = (await tx.query(`INSERT INTO users (name, role) VALUES ($1,'owner') RETURNING *`, [tg.name ?? null])).rows[0];
-    await tx.query('INSERT INTO telegram_accounts (user_id, tg_id, username) VALUES ($1,$2,$3)', [u.id, tg.id, tg.username ?? null]);
-    return u;
-  }).catch(async (e) => {
-    // Два одновременных /start от нового пользователя: второй упирается в уникальный tg_id — просто берём созданного.
-    if (e?.code === '23505') {
-      const again = await q<{ user_id: number }>('SELECT user_id FROM telegram_accounts WHERE tg_id=$1', [tg.id]);
-      if (again[0]) return (await q('SELECT * FROM users WHERE id=$1', [again[0].user_id]))[0];
-    }
-    throw e;
-  });
-}
+/** Совместимость со старым кодом: вход/регистрация по Telegram теперь идёт через AuthIdentityService (auth_identities). */
+export const upsertTelegramUser = (tg: { id: number; username?: string | null; name?: string | null }) => resolveTelegramUser(tg);
 
+/** @deprecated используйте confirmPhoneViaTelegramContact: он же создаёт подтверждённый идентификатор. */
 export async function setUserPhone(userId: number, phone: string) {
   await q('UPDATE users SET phone=$2 WHERE id=$1', [userId, phone]);
 }
 
-export async function getTelegramIdOfUser(userId: number): Promise<number | null> {
-  return (await q<{ tg_id: number }>('SELECT tg_id FROM telegram_accounts WHERE user_id=$1 LIMIT 1', [userId]))[0]?.tg_id ?? null;
-}
+export const getTelegramIdOfUser = (userId: number): Promise<number | null> => getTelegramId(userId);
 
 // ---------- Нормализация ----------
 
@@ -83,10 +69,6 @@ export const NewCarListing = z.object({
 }).refine((d) => d.priceDay || d.priceWeek || d.priceMonth, { message: 'Укажите хотя бы одну цену' });
 export type NewCarListingInput = z.input<typeof NewCarListing>;
 
-export class UserBlockedError extends Error {
-  constructor() { super('Пользователь заблокирован'); this.name = 'UserBlockedError'; }
-}
-
 export type CreateOptions = {
   source?: 'bot' | 'web';
   /** Ключ идемпотентности: повторный вызов с тем же ключом вернёт то же объявление, не создавая дубликат. */
@@ -102,7 +84,8 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
   const model = normalizeName(d.model);
   const key = opts.idempotencyKey ?? null;
   return withTx(async (tx) => {
-    const owner = (await tx.query('SELECT is_blocked FROM users WHERE id=$1', [ownerId])).rows[0];
+    // FOR SHARE: параллельная блокировка пользователя дождётся конца создания (и затем снимет это объявление) либо создание увидит блокировку
+    const owner = (await tx.query('SELECT is_blocked FROM users WHERE id=$1 FOR SHARE', [ownerId])).rows[0];
     if (!owner) throw new Error('Пользователь не найден');
     if (owner.is_blocked) throw new UserBlockedError();
     const city = (await tx.query('SELECT id FROM cities WHERE slug=$1', [d.citySlug])).rows[0];
@@ -132,6 +115,7 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
     await tx.query('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)',
       [id, d.priceDay ?? null, d.priceWeek ?? null, d.priceMonth ?? null]);
     await tx.query('INSERT INTO listing_sources (listing_id, kind) VALUES ($1,$2)', [id, opts.source ?? 'bot']);
+    await recordFirstListingLandlord(tx, ownerId);   // landlord выдан вместе с объявлением в этой же транзакции
     for (const [i, fileId] of (opts.photoFileIds ?? []).slice(0, 8).entries()) {
       await tx.query('INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,$2,$3)', [id, fileId, i]);
     }

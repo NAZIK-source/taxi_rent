@@ -71,7 +71,7 @@ const USER_BLOCK_MARK = 'user_blocked:';
 /** Блокировка пользователя: он не может пользоваться ботом/API, все его объявления снимаются. */
 export async function blockUser(userId: number, actorId: number, reason: string): Promise<boolean> {
   return withTx(async (tx) => {
-    const u = (await tx.query(`UPDATE users SET is_blocked=true WHERE id=$1 AND NOT is_blocked AND role<>'admin' RETURNING id`, [userId])).rows[0];
+    const u = (await tx.query(`UPDATE users SET is_blocked=true WHERE id=$1 AND NOT is_blocked AND NOT EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id=users.id AND r.role='admin') RETURNING id`, [userId])).rows[0];
     if (!u) return false;
     const ls = (await tx.query(
       `UPDATE listings SET status='blocked', moderated_by=$2, moderated_at=now(), reject_reason=$3, updated_at=now()
