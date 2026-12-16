@@ -42,3 +42,11 @@
 `004_auth_roles_identities`, `005_auth_sessions`, `006_auth_challenges` — только добавляют таблицы/триггеры; `users`, `telegram_accounts`, `api_tokens` не меняются.
 Откат (на копии БД, затем при необходимости на боевой после бэкапа): `for n in 006 005 004; do psql -v ON_ERROR_STOP=1 -1 -f db/rollback/${n}_down.sql "$DATABASE_URL"; done`.
 Перед миграцией на боевой БД: `bash scripts/backup.sh`, затем `bash scripts/verify-restore.sh <дамп>`.
+
+
+## Сессии и токены (этап 1.3)
+
+- **Access Token** — JWT HS256, 15 минут, claims `sub`, `sid`, `iat`, `exp`, `kid` (+ `iss`/`aud`). Роли в токене нет: на каждом запросе из БД читаются сессия (не отозвана, не истекла, `sub` и `sid` согласованы), `is_blocked` и роли `user_roles`.
+- **Refresh Token** — 256 бит (`rt_…`), в БД только SHA-256. Бездействие 30 дней, абсолютный срок сессии 90 дней (не продлевается). Ротация при каждом обновлении, `request_id` (uuid) обязателен: повтор той же операции в течение 5 минут возвращает тот же токен (потеря ответа), любое другое повторное использование отзывает сессию.
+- **Ключи** — только окружение: `AUTH_JWT_KEYS=kid2:секрет,kid1:секрет` (первый подписывает, остальные только проверяют; секрет ≥ 32 символов) и `AUTH_REFRESH_KEY` (≥ 32 символов; смена отзывает все refresh-токены). Ротация JWT-ключа: добавить новый первым → через 15 минут убрать старый. В production ключи обязательны.
+- **API**: `POST /api/auth/refresh`, `POST /api/auth/logout`, `POST /api/auth/logout-all`, `GET /api/auth/sessions`, `DELETE /api/auth/sessions/:id`, `GET /api/me`. Админ-API принимает JWT-сессии и прежние `trx_`-токены; права: moderator — очередь, одобрить/отклонить, блокировка объявлений, фото; admin — всё.
