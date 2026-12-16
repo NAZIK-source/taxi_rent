@@ -1,0 +1,35 @@
+# Изолированный тестовый стенд dev.taxirent.kz. НЕ связан с production: свой проект, сеть, том, БД и порт.
+# Запуск (из deploy/dev):  docker compose --env-file .env.dev -f docker-compose.dev.yml up -d --build
+name: taxirent-dev
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: taxirent_dev
+      POSTGRES_PASSWORD: ${DEV_DB_PASSWORD:?задайте DEV_DB_PASSWORD в .env.dev}
+      POSTGRES_DB: taxirent_dev            # имя оканчивается на _dev: сидер демо-данных работает только с такими БД
+    volumes: [pgdata_dev:/var/lib/postgresql/data]
+    networks: [dev]                         # порт БД наружу не публикуется
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taxirent_dev -d taxirent_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  app:
+    build: { context: ../.., dockerfile: Dockerfile }
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    env_file: .env.dev
+    environment:
+      NODE_ENV: development                 # без BOT_TOKEN/CHANNEL_ID приложение работает как API без бота
+      DATABASE_URL: postgres://taxirent_dev:${DEV_DB_PASSWORD}@db:5432/taxirent_dev
+      # Защита от ошибки: даже если эти значения попадут в .env.dev, бот в тестовом окружении НЕ запустится
+      # (иначе при старте будет вызван setWebhook/deleteWebhook боевого бота).
+      BOT_TOKEN: ""
+      CHANNEL_ID: ""
+      BOT_USERNAME: ""
+    ports: ["127.0.0.1:3100:3000"]          # только loopback; наружу — через nginx
+    networks: [dev]
+volumes: { pgdata_dev: {} }
+networks: { dev: {} }

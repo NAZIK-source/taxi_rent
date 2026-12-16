@@ -14,7 +14,11 @@ await migrate();
 const owner = await resolveTelegramUser({ id: 9_900_000_001, username: 'test_owner', name: 'Тест' });
 await q(`UPDATE users SET fleet_name='ТЕСТОВЫЕ ДАННЫЕ' WHERE id=$1`, [owner.id]);
 
-const base = { contactPhone: '+77000000000', contactTelegram: 'taxirent_test', description: 'Тестовое объявление для локальной проверки сайта. Не настоящее предложение.' };
+// SEED_PROFILE=dev — публичный стенд dev.taxirent.kz: номер заведомо несуществующий (+7 000…), Telegram-контакта нет, текст явно демонстрационный.
+const dev = process.env.SEED_PROFILE === 'dev';
+const base = dev
+  ? { contactPhone: '+70000000000', description: 'ДЕМОНСТРАЦИОННОЕ ОБЪЯВЛЕНИЕ для проверки сайта. Не настоящее предложение, номер телефона вымышленный.' }
+  : { contactPhone: '+77000000000', contactTelegram: 'taxirent_test', description: 'Тестовое объявление для локальной проверки сайта. Не настоящее предложение.' };
 const rows = [
   { make: 'toyota', model: 'camry', year: 2021, citySlug: 'almaty', priceDay: 18000, priceWeek: 110000, priceMonth: 420000, deposit: 100000, gearbox: 'auto', fuel: 'petrol', taxiApps: ['yandex_go', 'indrive'], noDownpayment: true, delivery: true, fleetTerms: 'Тест: договор на 1 месяц.' },
   { make: 'hyundai', model: 'sonata', year: 2019, citySlug: 'astana', priceDay: 15000, priceWeek: 95000, deposit: 0, gearbox: 'auto', fuel: 'gas', taxiApps: ['yandex_go'], buyout: true, mileageLimitKm: 300 },
