@@ -127,20 +127,22 @@ export async function refreshSession(refreshToken: string, requestId: string): P
  * Повтор потерянного ответа при создании сессии (опрос deep-link challenge): пока клиент НЕ выполнил первую ротацию
  * (поколение 0, токен не использован) и не прошло окно повтора, возвращает ТЕ ЖЕ refresh-токен и срок, новый access.
  * После первой ротации, при отзыве, блокировке, истечении или по окончании окна — null (сессия не воскрешается).
+ * tx — соединение вызывающей транзакции: вызов из withTx обязан передавать его, иначе занимается второе соединение пула.
  */
-export async function recoverInitialSession(sessionId: string): Promise<SessionTokens | null> {
+export async function recoverInitialSession(sessionId: string, tx?: Tx): Promise<SessionTokens | null> {
   if (!UUID_RE.test(sessionId)) return null;
-  return withTx(async (tx) => {
-    const s = (await tx.query('SELECT * FROM auth_sessions WHERE id=$1 FOR UPDATE', [sessionId])).rows[0];
+  const run = async (t: Db) => {
+    const s = (await t.query('SELECT * FROM auth_sessions WHERE id=$1 FOR UPDATE', [sessionId])).rows[0];
     if (!s || s.revoked_at || s.generation !== 0) return null;
     const now = authNow();
     if (now >= s.expires_at || now.getTime() - new Date(s.created_at).getTime() > ROTATION_RETRY_WINDOW_MS) return null;
-    const t = (await tx.query('SELECT expires_at, used_at FROM refresh_tokens WHERE session_id=$1 AND generation=0', [sessionId])).rows[0];
-    if (!t || t.used_at || now >= t.expires_at) return null;
-    const u = (await tx.query('SELECT is_blocked FROM users WHERE id=$1', [s.user_id])).rows[0];
+    const rt = (await t.query('SELECT expires_at, used_at FROM refresh_tokens WHERE session_id=$1 AND generation=0', [sessionId])).rows[0];
+    if (!rt || rt.used_at || now >= rt.expires_at) return null;
+    const u = (await t.query('SELECT is_blocked FROM users WHERE id=$1', [s.user_id])).rows[0];
     if (!u || u.is_blocked) return null;
-    return tokensFor(s.user_id, s.id, deriveRefresh(s.refresh_salt, 0), new Date(t.expires_at), new Date(s.expires_at));
-  });
+    return tokensFor(s.user_id, s.id, deriveRefresh(s.refresh_salt, 0), new Date(rt.expires_at), new Date(s.expires_at));
+  };
+  return tx ? run(tx) : withTx(run);   // внутри чужой транзакции — на её соединении (второе соединение из пула не занимается)
 }
 
 export type SessionInfo = { id: string; auth_method: string; device_label: string | null; user_agent: string | null; created_at: Date; last_used_at: Date; expires_at: Date; current: boolean };

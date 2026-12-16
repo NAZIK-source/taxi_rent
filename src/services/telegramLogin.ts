@@ -120,7 +120,7 @@ export async function pollLogin(id: string, pollSecret: string, ctx: Ctx): Promi
       }
       if (c.status === 'consumed') {
         if (!c.session_id || now.getTime() - new Date(c.consumed_at).getTime() > ROTATION_RETRY_WINDOW_MS) return { status: 'expired' };
-        const t = await recoverInitialSession(c.session_id);
+        const t = await recoverInitialSession(c.session_id, tx);
         return t ? { status: 'ok', tokens: t, replayed: true } : { status: 'expired' };
       }
       // confirmed
