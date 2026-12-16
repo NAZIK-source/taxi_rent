@@ -1,9 +1,9 @@
 // Аудит-прогон: бот + канал + API на заглушке Telegram (сеть не нужна). Запуск: npx tsx audit/audit.ts
-process.env.DATABASE_URL = process.env.AUDIT_DB ?? 'postgres://renthub:renthub@localhost:5432/audit_a';
+process.env.NODE_ENV = 'test'; // config.ts разрешает только БД *_test / *_audit
+process.env.DATABASE_URL = process.env.AUDIT_DB ?? 'postgres://renthub:renthub@localhost:5432/renthub_audit';
 process.env.BOT_TOKEN = '123456:FAKE_TOKEN_FOR_AUDIT';
 process.env.CHANNEL_ID = '@taxirent_audit';
-process.env.ADMIN_TG_IDS = '777';
-process.env.ADMIN_TOKEN = 'audit-admin-token';
+process.env.SITE_URL = 'https://taxirent.audit';
 
 const { createBot } = await import('../src/bot/bot.js');
 const { buildServer } = await import('../src/api/server.js');
@@ -11,10 +11,17 @@ const { q, pool } = await import('../src/db.js');
 const { migrate } = await import('../src/migrate.js');
 const L = await import('../src/services/listings.js');
 const { approveListing } = await import('../src/services/moderation.js');
+const { bootstrapAdmins } = await import('../src/services/adminAuth.js');
+const { processChannelJobs } = await import('../src/services/channelQueue.js');
+const { default: pg } = await import('pg');
+{ const a = new pg.Client({ connectionString: process.env.DATABASE_URL!.replace(/\/[^/]*$/, '/postgres') }); await a.connect(); const n = process.env.DATABASE_URL!.split('/').pop()!; if (!(await a.query('SELECT 1 FROM pg_database WHERE datname=$1', [n])).rowCount) await a.query(`CREATE DATABASE "${n}"`); await a.end(); }
 const { syncChannel, listingCaption } = await import('../src/services/channel.js');
 
 await migrate();
-await q('TRUNCATE users, listings, audit_log, visits, bot_state RESTART IDENTITY CASCADE');
+await q('TRUNCATE users, listings, audit_log, visits, bot_state, processed_updates, channel_jobs RESTART IDENTITY CASCADE');
+await L.upsertTelegramUser({ id: 777, username: 'adm' });
+await bootstrapAdmins([777]);
+const ADM = (await q('SELECT id FROM users WHERE role=\'admin\''))[0].id;
 
 type Call = { method: string; payload: any };
 const calls: Call[] = [];
@@ -24,7 +31,7 @@ const bot = createBot(process.env.BOT_TOKEN!);
 (bot as any).botInfo = { id: 1, is_bot: true, first_name: 'T', username: 'taxirent_audit_bot', can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false };
 bot.api.config.use(async (_prev, method, payload: any) => {
   calls.push({ method, payload });
-  if (failChannel && payload?.chat_id === '@taxirent_audit') return { ok: false, error_code: 400, description: 'Bad Request: simulated failure' } as any;
+  if (failChannel && payload?.chat_id === '@taxirent_audit') return { ok: false, error_code: 502, description: 'Bad Gateway: simulated temporary failure' } as any;
   if (method.startsWith('send')) return { ok: true, result: { message_id: ++mid, chat: { id: typeof payload.chat_id === 'string' ? -100123 : payload.chat_id, type: 'private' }, date: 0 } } as any;
   if (method === 'getFile') return { ok: true, result: { file_id: 'x', file_path: 'photos/x.jpg' } } as any;
   return { ok: true, result: true } as any;
@@ -95,6 +102,7 @@ check('API: фото неопубликованного (pending) объявле
 
 // ============ 4. Одобрение → канал ============
 await send(cb(777, `mod_ok:${lst.id}`));
+await processChannelJobs(bot.api);
 const post = (await q('SELECT * FROM channel_posts WHERE listing_id=$1', [lst.id]))[0];
 check('Канал: после одобрения есть запись о посте (message_id сохранён)', !!post);
 const chanSend = callsTo('@taxirent_audit', 'sendPhoto')[0];
@@ -106,10 +114,13 @@ check('Бот: владелец получил уведомление об од�
 
 // ============ 5. Синхронизация правок ============
 await send(cb(1001, `price:${lst.id}`)); await send(text(1001, '20000'));
+await processChannelJobs(bot.api);
 check('Канал: смена цены редактирует подпись поста', callsTo(post?.chat_id, 'editMessageCaption').some((c) => String(c.payload.caption).includes('20 000')));
 await send(cb(1001, `st:${lst.id}:rented`));
+await processChannelJobs(bot.api);
 check('Канал: статус «занята» отражается в посте', callsTo(post?.chat_id, 'editMessageCaption').some((c) => String(c.payload.caption).includes('Занята')));
 await send(cb(1001, `del_ok:${lst.id}`));
+await processChannelJobs(bot.api);
 check('Канал: удаление объявления удаляет пост и запись', callsTo(post?.chat_id, 'deleteMessage').length === 1 && !(await q('SELECT 1 FROM channel_posts WHERE listing_id=$1', [lst.id]))[0]);
 
 // ============ 6. Гонки ============
@@ -124,7 +135,7 @@ check('Бот: двойное нажатие «Отправить» создаё
 
 const o = await L.upsertTelegramUser({ id: 1004, username: 'u4', name: 'U4' });
 const raceId = await L.createCarListing(o.id, { make: 'kia', model: 'k5', year: 2022, priceDay: 20000 });
-await approveListing(raceId, null); // без api: поста ещё нет
+await approveListing(raceId, ADM); await q('DELETE FROM channel_jobs');
 const sendsBefore = calls.filter((c) => c.method === 'sendMessage' && c.payload.chat_id === '@taxirent_audit').length;
 await Promise.all([syncChannel(bot.api, raceId), syncChannel(bot.api, raceId)]);
 const sendsAfter = calls.filter((c) => c.method === 'sendMessage' && c.payload.chat_id === '@taxirent_audit').length;
@@ -134,12 +145,14 @@ check('Канал: параллельная синхронизация не ду
 failChannel = true;
 const o5 = await L.upsertTelegramUser({ id: 1005, username: 'u5', name: 'U5' });
 const failId = await L.createCarListing(o5.id, { make: 'lada', model: 'vesta', year: 2020, priceDay: 10000 });
-await approveListing(failId, null, bot.api);
+await approveListing(failId, ADM, bot.api);
+await processChannelJobs(bot.api); // сбой Telegram
 failChannel = false;
+await q('UPDATE channel_jobs SET next_attempt_at=now()'); await processChannelJobs(bot.api); // повтор по очереди
 const failed = (await q('SELECT status FROM listings WHERE id=$1', [failId]))[0].status;
 const hasPost = !!(await q('SELECT 1 FROM channel_posts WHERE listing_id=$1', [failId]))[0];
 info(`Сбой канала при одобрении: объявление ${failed}, поста в канале нет=${!hasPost}`);
-check('Канал: есть автоповтор публикации после сбоя Telegram', hasPost, 'очереди/повторов нет — пост потерян до ручного вмешательства');
+check('Канал: есть автоповтор публикации после сбоя Telegram', hasPost, 'пост не появился после повтора');
 
 // ============ 8. Блокировка пользователей ============
 await q(`UPDATE users SET is_blocked=true WHERE id=(SELECT user_id FROM telegram_accounts WHERE tg_id=1001)`);
@@ -175,7 +188,7 @@ check('API: заданы базовые security-заголовки', missing.le
 const cors = (await app.inject({ url: '/api/admin/stats', headers: { origin: 'https://evil.example', authorization: 'Bearer x' } })).headers['access-control-allow-origin'];
 check('API: CORS не разрешает произвольные источники', cors !== 'https://evil.example', `allow-origin: ${cors}`);
 
-const pubId = (await q(`SELECT id FROM listings WHERE status='active' LIMIT 1`))[0]?.id ?? raceId;
+const pubId = raceId;
 const v0 = (await app.inject({ url: `/api/listings/${pubId}` })).json().views;
 for (let i = 0; i < 20; i++) await app.inject({ url: `/api/listings/${pubId}` });
 const v1 = (await app.inject({ url: `/api/listings/${pubId}` })).json().views;
@@ -192,7 +205,7 @@ const src = (p: string) => fs.readFileSync(p, 'utf8');
 check('Конфиг: у пула БД есть обработчик ошибок (иначе падение процесса)', /pool\.on\(\s*['"]error/.test(src('src/db.ts')));
 check('Конфиг: корректное завершение по SIGTERM/SIGINT', /SIGTERM/.test(src('src/index.ts')));
 check('Миграции: защита от параллельного запуска (advisory lock)', /advisory/.test(src('src/migrate.ts')));
-check('Конфиг: ADMIN_TOKEN проверяется на минимальную длину', /adminToken[^\n]*length|ADMIN_TOKEN[^\n]*length/.test(src('src/config.ts')));
+check('Админ-доступ: токены на каждого админа, в БД только хэш', /token_hash/.test(src('src/services/adminAuth.ts')) && !/adminToken/.test(src('src/config.ts')));
 check('Тесты: защита от запуска на боевой БД', /_test|NODE_ENV/.test(src('test/env.ts')));
 check('Docker: порт Postgres не открыт наружу (127.0.0.1)', /127\.0\.0\.1:5432/.test(src('docker-compose.yml')));
 check('Секреты: .env в .gitignore', /^\.env$/m.test(src('.gitignore')));

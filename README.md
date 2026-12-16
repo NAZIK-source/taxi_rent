@@ -18,3 +18,22 @@
 
 ## Аналитика
 `POST /api/visits` (UTM) → `id`; `POST /api/events/contact {listingId, kind, visitId}`; сводка — `GET /api/admin/stats`.
+
+
+## Эксплуатация (этап A)
+
+**Администраторы.** Первых задайте `ADMIN_TG_IDS` (числовые Telegram id) или командой:
+`npm run admin -- create --tg-id 123456789 --label ноутбук` — токен показывается один раз, в БД только хэш.
+`npm run admin -- list` / `npm run admin -- revoke --id N`. API: `Authorization: Bearer trx_...`. Все действия пишутся в `audit_log` с ID админа.
+
+**Тесты** идут только на отдельной БД `*_test` (`TEST_DATABASE_URL`), `npm test`. `config.ts` не даст запустить тесты на боевой БД и наоборот.
+
+**Production.** `cp .env.production.example .env.production`, заполнить, затем
+`docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build`. Порт БД наружу не публикуется;
+приложение слушает только 127.0.0.1:3000 — выставлять через nginx/Caddy с HTTPS. Бот: `BOT_MODE=webhook` + `WEBHOOK_URL` + `WEBHOOK_SECRET`.
+
+**Резервные копии.** `DATABASE_URL=... bash scripts/backup.sh` (pg_dump, ротация `KEEP=14`), затем
+`DATABASE_URL=... bash scripts/verify-restore.sh backups/<файл>.dump` — разворачивает во временную БД, сравнивает число строк
+по всем таблицам, удаляет её; код выхода ≠ 0 при расхождении. Запускайте по cron ежедневно и храните копии вне сервера.
+
+**Очередь публикаций в канал.** `GET /api/admin/channel-jobs?status=failed`, повтор: `POST /api/admin/channel-jobs/:listingId/retry`.

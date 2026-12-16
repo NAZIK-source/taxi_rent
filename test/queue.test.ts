@@ -158,3 +158,10 @@ test('подпись ≤ 1024 при худшем случае; контакты
   assert.ok(!cap.includes('77010001122'));
   void addPhoto;
 });
+
+test('прямые параллельные syncChannel (мимо очереди) тоже не дублируют пост', async () => {
+  const id = await makeActive();
+  const { api, calls } = fakeApi();
+  await Promise.all([syncChannel(api, id), syncChannel(api, id), syncChannel(api, id)]);
+  assert.equal(calls.filter((c) => c.method.startsWith('send')).length, 1);
+});

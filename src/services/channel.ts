@@ -1,5 +1,5 @@
 import { InlineKeyboard, type Api } from 'grammy';
-import { q } from '../db.js';
+import { pool, q } from '../db.js';
 import { config, isPublicHttps } from '../config.js';
 import { getListing, PUBLIC_STATUSES, TAXI_APP_LABEL, TAXI_APPS } from './listings.js';
 
@@ -88,6 +88,19 @@ export type SyncOutcome = 'posted' | 'edited' | 'removed' | 'noop' | 'disabled';
  */
 export async function syncChannel(api: Api, listingId: number): Promise<SyncOutcome> {
   if (!config.channelId) return 'disabled';
+  // Второй рубеж защиты от дубля поста: сериализуем синхронизацию одного объявления на уровне БД,
+  // даже если её вызовут мимо очереди. Блокировка сессионная и снимается при любом исходе.
+  const c = await pool.connect();
+  try {
+    await c.query('SELECT pg_advisory_lock($1, $2)', [727275, listingId]);
+    return await syncChannelLocked(api, listingId);
+  } finally {
+    await c.query('SELECT pg_advisory_unlock($1, $2)', [727275, listingId]).catch(() => {});
+    c.release();
+  }
+}
+
+async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutcome> {
   const l = await getListing(listingId);
   const post = (await q('SELECT * FROM channel_posts WHERE listing_id=$1', [listingId]))[0];
 
