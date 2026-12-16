@@ -1,12 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { q } from '../db.js';
-import { config } from '../config.js';
 import {
-  addPhoto, archiveListing, createCarListing, getListing, listByOwner, normalizeName, OWNER_STATUSES, setStatus,
+  archiveListing, createCarListingEx, getListing, listByOwner, normalizeName, OWNER_STATUSES, setStatus,
   setUserPhone, TAXI_APPS, TAXI_APP_LABEL, updatePrice, upsertTelegramUser,
 } from '../services/listings.js';
-import { contactKeyboard, listingCaption, syncChannel } from '../services/channel.js';
+import { listingCaption } from '../services/channel.js';
+import { enqueueChannelSync } from '../services/channelQueue.js';
 import { approveListing, rejectListing } from '../services/moderation.js';
+import { listAdminTelegramIds } from '../services/adminAuth.js';
 
 type State = { step: string; data: Record<string, any> };
 
@@ -51,11 +53,30 @@ export function createBot(token: string) {
   const bot = new Bot(token);
   bot.catch((err) => console.error('bot error', err.error));
 
-  const isAdmin = (tgId: number) => config.adminTgIds.includes(tgId);
+  // 1) Повторная доставка одного и того же апдейта (ретрай Telegram) обрабатывается только раз.
+  bot.use(async (ctx, next) => {
+    const fresh = await q(`INSERT INTO processed_updates (update_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING 1`, [ctx.update.update_id]);
+    if (!fresh[0]) return;
+    await next();
+  });
 
+  // 2) Пользователь из БД. Заблокированным доступ закрыт целиком; права админа берутся только из БД (users.role).
+  bot.use(async (ctx, next) => {
+    if (!ctx.from) return next();
+    const f = ctx.from;
+    const user = await upsertTelegramUser({ id: f.id, username: f.username, name: [f.first_name, f.last_name].filter(Boolean).join(' ') });
+    (ctx as any).dbUser = user;
+    if (user.is_blocked) {
+      if (ctx.callbackQuery) await ctx.answerCallbackQuery({ text: 'Доступ ограничён', show_alert: true }).catch(() => {});
+      else await ctx.reply('Доступ к сервису ограничён. Если это ошибка — напишите в поддержку.').catch(() => {});
+      return;
+    }
+    await next();
+  });
+
+  const isAdmin = (ctx: any) => ctx.dbUser?.role === 'admin';
   async function me(ctx: any) {
-    const f = ctx.from!;
-    return upsertTelegramUser({ id: f.id, username: f.username, name: [f.first_name, f.last_name].filter(Boolean).join(' ') });
+    return ctx.dbUser ?? upsertTelegramUser({ id: ctx.from.id, username: ctx.from.username, name: ctx.from.first_name });
   }
 
   // ---- старт ----
@@ -89,7 +110,7 @@ export function createBot(token: string) {
   async function startAdd(ctx: any) {
     const u = await me(ctx);
     if (!u.phone) return ctx.reply('Сначала отправьте номер телефона: /start');
-    await setState(ctx.from.id, 'make', {});
+    await setState(ctx.from.id, 'make', { draftId: randomUUID() });
     await ctx.reply('Марка автомобиля? Например: Toyota', { reply_markup: { remove_keyboard: true } });
   }
 
@@ -116,7 +137,7 @@ export function createBot(token: string) {
     const u = await me(ctx);
     const id = Number(ctx.match[1]);
     if (!(await setStatus(id, u.id, status))) return ctx.answerCallbackQuery({ text: 'Объявление недоступно', show_alert: true });
-    await syncChannel(bot.api, id);
+    await enqueueChannelSync(id);
     const l = await getListing(id);
     if (l) await ctx.editMessageText(`${listingCaption(l)}\n👁 Просмотров: ${l.views}`, { reply_markup: ownerKeyboard(l) }).catch(() => {});
     await ctx.answerCallbackQuery({ text: 'Статус обновлён' });
@@ -131,14 +152,14 @@ export function createBot(token: string) {
     const u = await me(ctx);
     const id = Number(ctx.match[1]);
     if (!(await archiveListing(id, u.id))) return ctx.answerCallbackQuery({ text: 'Не найдено', show_alert: true });
-    await syncChannel(bot.api, id);
+    await enqueueChannelSync(id);
     await ctx.answerCallbackQuery({ text: 'Удалено' });
     await ctx.editMessageText('🗑 Объявление удалено.');
   });
 
   // ---- модерация в Telegram (только ADMIN_TG_IDS) ----
   bot.callbackQuery(/^mod_(ok|no):(\d+)$/, async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
+    if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
     const id = Number(ctx.match[2]);
     const admin = await me(ctx);
     if (ctx.match[1] === 'ok') {
@@ -157,7 +178,7 @@ export function createBot(token: string) {
     const photo = (await q<{ tg_file_id: string }>('SELECT tg_file_id FROM photos WHERE listing_id=$1 ORDER BY position LIMIT 1', [listingId]))[0];
     const kb = new InlineKeyboard().text('✅ Одобрить', `mod_ok:${listingId}`).text('❌ Отклонить', `mod_no:${listingId}`);
     const caption = `🆕 На модерацию #${listingId}\n\n${listingCaption(l)}`;
-    for (const adminId of config.adminTgIds) {
+    for (const adminId of await listAdminTelegramIds()) {
       const send = photo ? bot.api.sendPhoto(adminId, photo.tg_file_id, { caption, reply_markup: kb }) : bot.api.sendMessage(adminId, caption, { reply_markup: kb });
       await send.catch((e) => console.error('notifyAdmins', adminId, e));
     }
@@ -238,7 +259,7 @@ export function createBot(token: string) {
   async function showPreview(ctx: any, d: Record<string, any>) {
     const u = await me(ctx);
     const l = await draftToListing(d, u.phone, ctx.from.username);
-    const caption = `👀 Предпросмотр:\n\n${listingCaption(l)}`;
+    const caption = `👀 Предпросмотр:\n\n${listingCaption(l, { forChannel: true })}\n\nНажимая «Отправить», вы соглашаетесь, что кнопки связи с вами будут видны водителям в канале и на сайте.`;
     const kb = new InlineKeyboard().text('✅ Отправить на модерацию', 'pub:ok').row().text('❌ Отменить', 'pub:no');
     const first = (d.photos ?? [])[0];
     await setState(ctx.from.id, 'preview', d);
@@ -253,25 +274,27 @@ export function createBot(token: string) {
   });
 
   bot.callbackQuery('pub:ok', async (ctx) => {
-    const st = await getState(ctx.from.id);
     await ctx.answerCallbackQuery();
-    if (!st || st.step !== 'preview') return;
-    const d = st.data;
+    // Атомарно «забираем» черновик: второе (параллельное) нажатие уже ничего не найдёт и ничего не создаст.
+    const claimed = (await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='preview' RETURNING data`, [ctx.from.id]))[0];
+    if (!claimed) return;
+    const d = claimed.data;
     const u = await me(ctx);
     try {
-      const id = await createCarListing(u.id, {
+      // Ключ идемпотентности — вторая линия защиты: даже при повторе запроса дубликат не появится.
+      const { id, created } = await createCarListingEx(u.id, {
         make: d.make, model: d.model, year: d.year, citySlug: d.citySlug ?? 'almaty',
         priceDay: d.priceDay || undefined, priceWeek: d.priceWeek || undefined, deposit: d.deposit ?? 0,
         gearbox: d.gearbox, fuel: d.fuel, taxiApps: d.apps ?? [], noDownpayment: !!d.nodp, buyout: !!d.buyout,
         delivery: !!d.delivery, fleetTerms: d.terms, contactPhone: u.phone ?? undefined, contactTelegram: ctx.from.username,
-      });
-      for (const f of d.photos ?? []) await addPhoto(id, f);
-      await clearState(ctx.from.id);
+      }, { source: 'bot', idempotencyKey: `bot:${d.draftId ?? randomUUID()}`, photoFileIds: d.photos ?? [] });
+      if (!created) return void (await ctx.reply(`Объявление #${id} уже отправлено на модерацию.`, { reply_markup: mainMenu }));
       await ctx.reply(`⏳ Объявление #${id} отправлено на модерацию. Мы сообщим, когда оно будет опубликовано.`, { reply_markup: mainMenu });
       await notifyAdmins(id);
     } catch (e) {
       console.error('publish', e);
-      await ctx.reply('Не удалось сохранить объявление. Проверьте данные и попробуйте /add ещё раз.');
+      await setState(ctx.from.id, 'preview', d); // вернуть черновик, чтобы можно было нажать ещё раз
+      await ctx.reply('Не удалось сохранить объявление. Нажмите «Отправить на модерацию» ещё раз.');
     }
   });
 
@@ -279,7 +302,10 @@ export function createBot(token: string) {
   bot.on('message:text', async (ctx) => {
     const text = ctx.message.text.trim();
     const st = await getState(ctx.from.id);
-    if (!st) return;
+    if (!st) {
+      if (ctx.chat.type !== 'private') return;
+      return ctx.reply('Не понял вас. Выберите действие в меню или отправьте /start.', { reply_markup: mainMenu });
+    }
     const d = st.data;
     const next = async (step: string, prompt: string, extra?: any) => { await setState(ctx.from.id, step, d); await ctx.reply(prompt, extra); };
 
@@ -333,11 +359,11 @@ export function createBot(token: string) {
         const u = await me(ctx);
         await clearState(ctx.from.id);
         if (!(await updatePrice(d.id, u.id, n))) return ctx.reply('Объявление не найдено.');
-        await syncChannel(bot.api, d.id);
+        await enqueueChannelSync(d.id);
         return ctx.reply(`Цена обновлена: ${n.toLocaleString('ru-RU')} ₸/сутки`, { reply_markup: mainMenu });
       }
       case 'reject_reason': {
-        if (!isAdmin(ctx.from.id)) return;
+        if (!isAdmin(ctx)) return;
         const admin = await me(ctx);
         await clearState(ctx.from.id);
         const ok = await rejectListing(d.id, admin.id, text, bot.api);

@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { pool, q } from '../db.js';
+import { q, withTx } from '../db.js';
+import { createHash } from 'node:crypto';
+import { config } from '../config.js';
 
 export const TAXI_APPS = ['yandex_go', 'indrive', 'other'] as const;
 export const TAXI_APP_LABEL: Record<(typeof TAXI_APPS)[number], string> = {
@@ -16,19 +18,18 @@ export async function upsertTelegramUser(tg: { id: number; username?: string; na
     await q('UPDATE telegram_accounts SET username=$2 WHERE tg_id=$1', [tg.id, tg.username ?? null]);
     return (await q('SELECT * FROM users WHERE id=$1', [found[0].user_id]))[0];
   }
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const u = (await client.query(`INSERT INTO users (name, role) VALUES ($1,'owner') RETURNING *`, [tg.name ?? null])).rows[0];
-    await client.query('INSERT INTO telegram_accounts (user_id, tg_id, username) VALUES ($1,$2,$3)', [u.id, tg.id, tg.username ?? null]);
-    await client.query('COMMIT');
+  return withTx(async (tx) => {
+    const u = (await tx.query(`INSERT INTO users (name, role) VALUES ($1,'owner') RETURNING *`, [tg.name ?? null])).rows[0];
+    await tx.query('INSERT INTO telegram_accounts (user_id, tg_id, username) VALUES ($1,$2,$3)', [u.id, tg.id, tg.username ?? null]);
     return u;
-  } catch (e) {
-    await client.query('ROLLBACK');
+  }).catch(async (e) => {
+    // Два одновременных /start от нового пользователя: второй упирается в уникальный tg_id — просто берём созданного.
+    if (e?.code === '23505') {
+      const again = await q<{ user_id: number }>('SELECT user_id FROM telegram_accounts WHERE tg_id=$1', [tg.id]);
+      if (again[0]) return (await q('SELECT * FROM users WHERE id=$1', [again[0].user_id]))[0];
+    }
     throw e;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 export async function setUserPhone(userId: number, phone: string) {
@@ -74,7 +75,7 @@ export const NewCarListing = z.object({
   taxiApps: z.array(z.enum(TAXI_APPS)).default([]),
   noDownpayment: z.boolean().default(false),
   buyout: z.boolean().default(false),
-  fleetTerms: z.string().max(1500).optional(),
+  fleetTerms: z.string().max(500).optional(),
   delivery: z.boolean().default(false),
   description: z.string().max(2000).optional(),
   contactPhone: z.string().max(30).optional(),
@@ -82,43 +83,64 @@ export const NewCarListing = z.object({
 }).refine((d) => d.priceDay || d.priceWeek || d.priceMonth, { message: 'Укажите хотя бы одну цену' });
 export type NewCarListingInput = z.input<typeof NewCarListing>;
 
+export class UserBlockedError extends Error {
+  constructor() { super('Пользователь заблокирован'); this.name = 'UserBlockedError'; }
+}
+
+export type CreateOptions = {
+  source?: 'bot' | 'web';
+  /** Ключ идемпотентности: повторный вызов с тем же ключом вернёт то же объявление, не создавая дубликат. */
+  idempotencyKey?: string;
+  /** Telegram file_id фотографий — сохраняются в той же транзакции, что и объявление. */
+  photoFileIds?: string[];
+};
+
 /** Новое объявление всегда попадает на модерацию (status = pending). */
-export async function createCarListing(ownerId: number, raw: NewCarListingInput, source: 'bot' | 'web' = 'bot') {
+export async function createCarListingEx(ownerId: number, raw: NewCarListingInput, opts: CreateOptions = {}): Promise<{ id: number; created: boolean }> {
   const d = NewCarListing.parse(raw);
   const make = normalizeName(d.make);
   const model = normalizeName(d.model);
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const city = (await client.query('SELECT id FROM cities WHERE slug=$1', [d.citySlug])).rows[0];
+  const key = opts.idempotencyKey ?? null;
+  return withTx(async (tx) => {
+    const owner = (await tx.query('SELECT is_blocked FROM users WHERE id=$1', [ownerId])).rows[0];
+    if (!owner) throw new Error('Пользователь не найден');
+    if (owner.is_blocked) throw new UserBlockedError();
+    const city = (await tx.query('SELECT id FROM cities WHERE slug=$1', [d.citySlug])).rows[0];
     if (!city) throw new Error('Неизвестный город');
-    const cat = (await client.query(`SELECT id FROM categories WHERE slug='cars'`)).rows[0];
+    const cat = (await tx.query(`SELECT id FROM categories WHERE slug='cars'`)).rows[0];
     const slug = [slugify(make), slugify(model), d.year].filter(Boolean).join('-');
-    const l = (
-      await client.query(
-        `INSERT INTO listings (owner_id, category_id, city_id, title, description, price_day, price_week, price_month, deposit,
-           mileage_limit_km, delivery, contact_phone, contact_telegram, taxi_apps, no_downpayment, buyout, fleet_terms, slug)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
-        [ownerId, cat.id, city.id, `${make} ${model} ${d.year}`, d.description ?? null, d.priceDay ?? null, d.priceWeek ?? null,
-         d.priceMonth ?? null, d.deposit, d.mileageLimitKm ?? null, d.delivery, d.contactPhone ?? null, d.contactTelegram ?? null,
-         d.taxiApps, d.noDownpayment, d.buyout, d.fleetTerms ?? null, slug],
-      )
-    ).rows[0];
-    await client.query(
+    const ins = (await tx.query(
+      `INSERT INTO listings (owner_id, category_id, city_id, title, description, price_day, price_week, price_month, deposit,
+         mileage_limit_km, delivery, contact_phone, contact_telegram, taxi_apps, no_downpayment, buyout, fleet_terms, slug, idempotency_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+       ON CONFLICT (owner_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+       RETURNING id`,
+      [ownerId, cat.id, city.id, `${make} ${model} ${d.year}`, d.description ?? null, d.priceDay ?? null, d.priceWeek ?? null,
+       d.priceMonth ?? null, d.deposit, d.mileageLimitKm ?? null, d.delivery, d.contactPhone ?? null, d.contactTelegram ?? null,
+       d.taxiApps, d.noDownpayment, d.buyout, d.fleetTerms ?? null, slug, key],
+    )).rows[0];
+    if (!ins) {
+      // Повтор того же запроса: возвращаем уже созданное объявление.
+      const existing = (await tx.query('SELECT id FROM listings WHERE owner_id=$1 AND idempotency_key=$2', [ownerId, key])).rows[0];
+      return { id: existing.id as number, created: false };
+    }
+    const id = ins.id as number;
+    await tx.query(
       `INSERT INTO car_attrs (listing_id, make, model, year, gearbox, fuel, car_class) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [l.id, make, model, d.year, d.gearbox ?? null, d.fuel ?? null, d.carClass ?? null],
+      [id, make, model, d.year, d.gearbox ?? null, d.fuel ?? null, d.carClass ?? null],
     );
-    await client.query('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)',
-      [l.id, d.priceDay ?? null, d.priceWeek ?? null, d.priceMonth ?? null]);
-    await client.query('INSERT INTO listing_sources (listing_id, kind) VALUES ($1,$2)', [l.id, source]);
-    await client.query('COMMIT');
-    return l.id as number;
-  } catch (e) {
-    await client.query('ROLLBACK');
-    throw e;
-  } finally {
-    client.release();
-  }
+    await tx.query('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)',
+      [id, d.priceDay ?? null, d.priceWeek ?? null, d.priceMonth ?? null]);
+    await tx.query('INSERT INTO listing_sources (listing_id, kind) VALUES ($1,$2)', [id, opts.source ?? 'bot']);
+    for (const [i, fileId] of (opts.photoFileIds ?? []).slice(0, 8).entries()) {
+      await tx.query('INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,$2,$3)', [id, fileId, i]);
+    }
+    return { id, created: true };
+  });
+}
+
+export async function createCarListing(ownerId: number, raw: NewCarListingInput, source: 'bot' | 'web' = 'bot'): Promise<number> {
+  return (await createCarListingEx(ownerId, raw, { source })).id;
 }
 
 export async function addPhoto(listingId: number, tgFileId: string) {
@@ -170,8 +192,7 @@ const SELECT_LISTING = `
   JOIN cities c ON c.id=l.city_id
   JOIN car_attrs a ON a.listing_id=l.id`;
 
-export async function getListing(id: number, opts: { countView?: boolean } = {}) {
-  if (opts.countView) await q(`UPDATE listings SET views=views+1 WHERE id=$1 AND status = ANY($2)`, [id, PUBLIC_STATUSES]);
+export async function getListing(id: number) {
   return (await q(`${SELECT_LISTING} WHERE l.id=$1`, [id]))[0] ?? null;
 }
 
@@ -198,6 +219,8 @@ export const SearchParams = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
+const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => '\\' + c);
+
 export async function searchListings(raw: unknown) {
   const p = SearchParams.parse(raw);
   const where: string[] = [`l.status='active'`];
@@ -205,8 +228,8 @@ export async function searchListings(raw: unknown) {
   const add = (sql: string, v: unknown) => { args.push(v); where.push(sql.replace('?', `$${args.length}`)); };
 
   if (p.city) add('c.slug = ?', p.city);
-  if (p.make) add('a.make ILIKE ?', p.make);
-  if (p.model) add('a.model ILIKE ?', `%${p.model}%`);
+  if (p.make) add('lower(a.make) = lower(?)', p.make);
+  if (p.model) add(`a.model ILIKE ? ESCAPE '\\'`, `%${likeEscape(p.model)}%`);
   if (p.priceMin !== undefined) add('l.price_day >= ?', p.priceMin);
   if (p.priceMax !== undefined) add('l.price_day <= ?', p.priceMax);
   if (p.priceWeekMax !== undefined) add('l.price_week <= ?', p.priceWeekMax);
@@ -248,8 +271,58 @@ export async function getMeta() {
   return { cities, makes, taxiApps: TAXI_APPS.map((id) => ({ id, name: TAXI_APP_LABEL[id] })) };
 }
 
-export async function getPhoto(photoId: number) {
-  return (await q<{ tg_file_id: string | null; storage_key: string | null }>('SELECT tg_file_id, storage_key FROM photos WHERE id=$1', [photoId]))[0] ?? null;
+/** Фото отдаётся публично только если объявление опубликовано. Для админки — any=true. */
+export async function getPhoto(photoId: number, any = false) {
+  return (await q<{ tg_file_id: string | null; storage_key: string | null }>(
+    `SELECT p.tg_file_id, p.storage_key FROM photos p JOIN listings l ON l.id=p.listing_id
+     WHERE p.id=$1 AND ($2::boolean OR l.status = ANY($3))`, [photoId, any, PUBLIC_STATUSES]))[0] ?? null;
+}
+
+// ---------- Публичное представление (без контактов и внутренних полей) ----------
+
+/**
+ * Публичный API не отдаёт телефон и username владельца: только признаки, какие способы связи доступны.
+ * Сами контакты выдаёт getContactLink — с лимитами и записью в статистику.
+ */
+export function toPublic(l: any) {
+  const { owner_id: _o, reject_reason: _r, contact_phone, contact_telegram, moderated_by: _m, ...pub } = l;
+  return { ...pub, contacts: { call: !!contact_phone, whatsapp: !!contact_phone, telegram: !!contact_telegram } };
+}
+
+const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|telegram|curl|wget|python|headless/i;
+
+/** Уникальный просмотр: один зритель (IP+User-Agent) — один раз в сутки на объявление; боты не считаются. */
+export async function recordView(listingId: number, ip: string, userAgent: string): Promise<boolean> {
+  if (!userAgent || BOT_UA.test(userAgent)) return false;
+  const viewer = createHash('sha256').update(`${ip}|${userAgent}|${config.viewSalt}`).digest('hex').slice(0, 32);
+  const ins = await q(
+    `INSERT INTO listing_views (listing_id, viewer_hash)
+     SELECT id, $2 FROM listings WHERE id=$1 AND status = ANY($3)
+     ON CONFLICT DO NOTHING RETURNING 1`, [listingId, viewer, PUBLIC_STATUSES]);
+  if (!ins[0]) return false;
+  await q('UPDATE listings SET views=views+1 WHERE id=$1', [listingId]);
+  return true;
+}
+
+export const ContactRequest = z.object({
+  kind: z.enum(['whatsapp', 'telegram', 'call']),
+  visitId: z.string().uuid().optional(),
+});
+
+/** Выдаёт ссылку для связи и фиксирует обращение. Контакты отдаются только по явному запросу и только по активным объявлениям. */
+export async function getContactLink(listingId: number, raw: unknown): Promise<{ kind: string; url: string } | null> {
+  const r = ContactRequest.parse(raw);
+  const l = (await q<{ contact_phone: string | null; contact_telegram: string | null }>(
+    `SELECT contact_phone, contact_telegram FROM listings WHERE id=$1 AND status='active'`, [listingId]))[0];
+  if (!l) return null;
+  const digits = (l.contact_phone ?? '').replace(/\D/g, '');
+  const tg = (l.contact_telegram ?? '').replace(/^@/, '');
+  const url = r.kind === 'call' && digits ? `tel:+${digits}`
+    : r.kind === 'whatsapp' && digits ? `https://wa.me/${digits}`
+    : r.kind === 'telegram' && tg ? `https://t.me/${tg}` : null;
+  if (!url) return null;
+  await q('INSERT INTO contact_events (listing_id, kind, visit_id) VALUES ($1,$2,$3)', [listingId, r.kind, r.visitId ?? null]);
+  return { kind: r.kind, url };
 }
 
 // ---------- Избранное ----------
@@ -282,17 +355,4 @@ export async function createVisit(raw: unknown): Promise<string> {
      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
     [v.utm_source ?? null, v.utm_medium ?? null, v.utm_campaign ?? null, v.utm_content ?? null, v.utm_term ?? null, v.referrer ?? null, v.landing_path ?? null],
   ))[0].id;
-}
-
-export const ContactEvent = z.object({
-  listingId: z.number().int().positive(),
-  kind: z.enum(['whatsapp', 'telegram', 'call']),
-  visitId: z.string().uuid().optional(),
-});
-export async function recordContact(raw: unknown): Promise<boolean> {
-  const e = ContactEvent.parse(raw);
-  const ok = await q(`SELECT 1 FROM listings WHERE id=$1 AND status='active'`, [e.listingId]);
-  if (!ok[0]) return false;
-  await q('INSERT INTO contact_events (listing_id, kind, visit_id) VALUES ($1,$2,$3)', [e.listingId, e.kind, e.visitId ?? null]);
-  return true;
 }

@@ -1,10 +1,11 @@
 import { InlineKeyboard, type Api } from 'grammy';
 import { q } from '../db.js';
-import { config } from '../config.js';
+import { config, isPublicHttps } from '../config.js';
 import { getListing, PUBLIC_STATUSES, TAXI_APP_LABEL, TAXI_APPS } from './listings.js';
 
 const STATUS_LABEL: Record<string, string> = {
   active: '🟢 Свободна', rented: '🔴 Занята', paused: '⏸ Пауза', pending: '🕓 На модерации', rejected: '❌ Отклонено',
+  blocked: '⛔ Заблокировано',
 };
 const fmt = (n: number | null) => (n == null ? '—' : n.toLocaleString('ru-RU').replace(/ /g, ' '));
 const FUEL: Record<string, string> = { petrol: 'Бензин', gas: 'Газ', hybrid: 'Гибрид', diesel: 'Дизель', electric: 'Электро' };
@@ -13,8 +14,16 @@ export function listingUrl(l: any): string {
   return `${config.siteUrl}/${l.city_slug}/${l.slug}/${l.id}`;
 }
 
-/** Единый вид публикации: канал, бот и предпросмотр используют одну функцию. */
-export function listingCaption(l: any): string {
+/** Лимит Telegram на подпись к фото — 1024. По умолчанию оставляем запас под префиксы («Предпросмотр», «На модерацию»). */
+export const CAPTION_MAX = 990;
+
+/**
+ * Единый вид публикации: канал, бот и предпросмотр используют одну функцию.
+ * forChannel: номер телефона текстом показываем только если CHANNEL_SHOW_PHONE=true (кнопки связи остаются).
+ */
+export function listingCaption(l: any, o: { forChannel?: boolean; maxLen?: number } = {}): string {
+  const maxLen = o.maxLen ?? CAPTION_MAX;
+  const showPhone = o.forChannel ? config.channelShowPhone : true;
   const prices = [
     l.price_day ? `${fmt(l.price_day)} ₸/сутки` : '',
     l.price_week ? `${fmt(l.price_week)} ₸/неделя` : '',
@@ -22,7 +31,8 @@ export function listingCaption(l: any): string {
   ].filter(Boolean).join(' · ');
   const apps = (l.taxi_apps ?? []).filter((a: string) => (TAXI_APPS as readonly string[]).includes(a))
     .map((a: keyof typeof TAXI_APP_LABEL) => TAXI_APP_LABEL[a]).join(', ');
-  const lines = [
+  const tech = [l.gearbox ? (l.gearbox === 'auto' ? 'Автомат' : 'Механика') : '', l.fuel ? FUEL[l.fuel] : ''].filter(Boolean).join(' · ');
+  const head = [
     `🚕 ${l.make} ${l.model}, ${l.year}`,
     `📍 ${l.city}`,
     `💰 ${prices}`,
@@ -30,64 +40,88 @@ export function listingCaption(l: any): string {
     l.no_downpayment ? '✅ Без первоначального взноса' : '',
     l.buyout ? '🔑 Возможен выкуп' : '',
     apps ? `📱 Работа в: ${apps}` : '',
-    [l.gearbox ? (l.gearbox === 'auto' ? 'Автомат' : 'Механика') : '', l.fuel ? FUEL[l.fuel] : ''].filter(Boolean).join(' · ')
-      ? `⚙️ ${[l.gearbox ? (l.gearbox === 'auto' ? 'Автомат' : 'Механика') : '', l.fuel ? FUEL[l.fuel] : ''].filter(Boolean).join(' · ')}` : '',
+    tech ? `⚙️ ${tech}` : '',
     l.mileage_limit_km ? `🛣 Пробег: до ${fmt(l.mileage_limit_km)} км/сутки` : '🛣 Пробег без ограничений',
     l.delivery ? '🚚 Есть доставка' : '',
-    l.fleet_terms ? `📋 ${l.fleet_terms}` : '',
+  ].filter(Boolean);
+  const tail = [
     STATUS_LABEL[l.status] ?? '',
-    l.contact_phone ? `📞 ${l.contact_phone}` : '',
+    showPhone && l.contact_phone ? `📞 ${l.contact_phone}` : '',
     `🆔 #${l.id}`,
-  ];
-  return lines.filter(Boolean).join('\n');
+  ].filter(Boolean);
+
+  // Условия автопарка вставляем в оставшееся место, чтобы подпись никогда не превышала лимит Telegram.
+  const terms = String(l.fleet_terms ?? '').replace(/\s+/g, ' ').trim();
+  const fixedLen = [...head, ...tail].join('\n').length;
+  const room = maxLen - fixedLen - 4;
+  let termsLine = '';
+  if (terms && room >= 20) termsLine = `📋 ${terms.length <= room ? terms : terms.slice(0, room - 1).trimEnd() + '…'}`;
+  const out = [...head, ...(termsLine ? [termsLine] : []), ...tail].join('\n');
+  return out.length <= maxLen ? out : out.slice(0, maxLen - 1) + '…';
 }
 
-/** Кнопки связи с арендодателем под постом. */
-export function contactKeyboard(l: any): InlineKeyboard {
+/** Кнопки связи под постом. Невалидные для Telegram адреса (localhost, не https) в кнопки не попадают. */
+export function contactKeyboard(l: any): InlineKeyboard | undefined {
   const kb = new InlineKeyboard();
+  let rowItems = 0;
   const tg = l.contact_telegram ? String(l.contact_telegram).replace(/^@/, '') : '';
   const wa = l.contact_phone ? String(l.contact_phone).replace(/\D/g, '') : '';
-  if (tg) kb.url('✈️ Telegram', `https://t.me/${tg}`);
-  if (wa) kb.url('💬 WhatsApp', `https://wa.me/${wa}`);
-  kb.row().url('🌐 На сайте', listingUrl(l));
-  return kb;
-}
-
-/** Публикует/обновляет/удаляет пост в канале. Любые сбои канала не ломают основную операцию. */
-export async function syncChannel(api: Api, listingId: number): Promise<void> {
-  if (!config.channelId) return;
-  try {
-    const l = await getListing(listingId);
-    const post = (await q('SELECT * FROM channel_posts WHERE listing_id=$1', [listingId]))[0];
-
-    // В канале только одобренные объявления. Остальное (архив, блок, pending, rejected) — снимаем.
-    if (!l || !PUBLIC_STATUSES.includes(l.status)) {
-      if (post) {
-        await api.deleteMessage(post.chat_id, post.message_id).catch(() => {});
-        await q('DELETE FROM channel_posts WHERE listing_id=$1', [listingId]);
-      }
-      return;
-    }
-    const caption = listingCaption(l);
-    const reply_markup = contactKeyboard(l);
-    if (post) {
-      if (post.has_photo) await api.editMessageCaption(post.chat_id, post.message_id, { caption, reply_markup }).catch(ignoreNotModified);
-      else await api.editMessageText(post.chat_id, post.message_id, caption, { reply_markup }).catch(ignoreNotModified);
-      return;
-    }
-    const photo = (await q<{ tg_file_id: string }>('SELECT tg_file_id FROM photos WHERE listing_id=$1 AND tg_file_id IS NOT NULL ORDER BY position LIMIT 1', [listingId]))[0];
-    const msg = photo
-      ? await api.sendPhoto(config.channelId, photo.tg_file_id, { caption, reply_markup })
-      : await api.sendMessage(config.channelId, caption, { reply_markup });
-    await q(
-      'INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1,$2,$3,$4) ON CONFLICT (listing_id) DO NOTHING',
-      [listingId, msg.chat.id, msg.message_id, !!photo],
-    );
-  } catch (e) {
-    console.error('syncChannel error', listingId, e);
+  if (/^[A-Za-z0-9_]{5,32}$/.test(tg)) { kb.url('✈️ Telegram', `https://t.me/${tg}`); rowItems++; }
+  if (wa.length >= 10 && wa.length <= 15) { kb.url('💬 WhatsApp', `https://wa.me/${wa}`); rowItems++; }
+  if (isPublicHttps(config.siteUrl) && l.slug) {
+    if (rowItems) kb.row();
+    kb.url('🌐 На сайте', listingUrl(l));
+    rowItems++;
   }
+  return rowItems ? kb : undefined;
 }
 
-function ignoreNotModified(e: any) {
-  if (!String(e?.description ?? e).includes('message is not modified')) throw e;
+const notFound = (e: any) => /message to (edit|delete) not found|MESSAGE_ID_INVALID/i.test(String(e?.description ?? e?.message ?? e));
+const notModified = (e: any) => /message is not modified/i.test(String(e?.description ?? e?.message ?? e));
+
+export type SyncOutcome = 'posted' | 'edited' | 'removed' | 'noop' | 'disabled';
+
+/**
+ * Приводит пост в канале к текущему состоянию объявления. Идемпотентна: повторный вызов ничего не дублирует.
+ * Ошибки Telegram НЕ глотаются — их классифицирует очередь (channelQueue) и решает про повтор.
+ * Вызывать только из очереди: параллельные вызовы для одного объявления исключены её блокировкой.
+ */
+export async function syncChannel(api: Api, listingId: number): Promise<SyncOutcome> {
+  if (!config.channelId) return 'disabled';
+  const l = await getListing(listingId);
+  const post = (await q('SELECT * FROM channel_posts WHERE listing_id=$1', [listingId]))[0];
+
+  // В канале только одобренные объявления. Остальное (архив, блок, pending, rejected) — снимаем.
+  if (!l || !PUBLIC_STATUSES.includes(l.status)) {
+    if (!post) return 'noop';
+    await api.deleteMessage(post.chat_id, post.message_id).catch((e) => { if (!notFound(e)) throw e; });
+    await q('DELETE FROM channel_posts WHERE listing_id=$1', [listingId]);
+    return 'removed';
+  }
+
+  const caption = listingCaption(l, { forChannel: true });
+  const reply_markup = contactKeyboard(l);
+  if (post) {
+    try {
+      if (post.has_photo) await api.editMessageCaption(post.chat_id, post.message_id, { caption, reply_markup });
+      else await api.editMessageText(post.chat_id, post.message_id, caption, { reply_markup });
+      return 'edited';
+    } catch (e) {
+      if (notModified(e)) return 'noop';
+      if (!notFound(e)) throw e;
+      // Пост удалили вручную — публикуем заново.
+      await q('DELETE FROM channel_posts WHERE listing_id=$1', [listingId]);
+    }
+  }
+
+  const photo = (await q<{ tg_file_id: string }>('SELECT tg_file_id FROM photos WHERE listing_id=$1 AND tg_file_id IS NOT NULL ORDER BY position LIMIT 1', [listingId]))[0];
+  const msg = photo
+    ? await api.sendPhoto(config.channelId, photo.tg_file_id, { caption, reply_markup })
+    : await api.sendMessage(config.channelId, caption, { reply_markup });
+  await q(
+    `INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1,$2,$3,$4)
+     ON CONFLICT (listing_id) DO UPDATE SET chat_id=$2, message_id=$3, has_photo=$4, posted_at=now()`,
+    [listingId, msg.chat.id, msg.message_id, !!photo],
+  );
+  return 'posted';
 }

@@ -1,0 +1,24 @@
+# Production: порт БД наружу НЕ публикуется; секреты берутся из .env.production (не в git).
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: taxirent
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?задайте DB_PASSWORD}
+      POSTGRES_DB: taxirent
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taxirent -d taxirent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    env_file: .env.production
+    environment:
+      DATABASE_URL: postgres://taxirent:${DB_PASSWORD}@db:5432/taxirent
+    ports: ["127.0.0.1:3000:3000"]   # наружу — только через reverse proxy (nginx/caddy) с HTTPS
+volumes: { pgdata: {} }

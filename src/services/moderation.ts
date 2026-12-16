@@ -1,59 +1,121 @@
 import type { Api } from 'grammy';
-import { q } from '../db.js';
-import { config } from '../config.js';
-import { getListing, getTelegramIdOfUser } from './listings.js';
-import { syncChannel } from './channel.js';
+import { q, withTx, type Tx } from '../db.js';
+import { getTelegramIdOfUser } from './listings.js';
+import { enqueueChannelSync, queueStats } from './channelQueue.js';
+
+/**
+ * Все действия модерации принимают actorId: number — идентификатор администратора обязателен
+ * и записывается в audit_log в той же транзакции, что и само изменение.
+ */
+const audit = (tx: Tx, actorId: number, action: string, entity: string, entityId: number, details: object = {}) =>
+  tx.query('INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,$2,$3,$4,$5)', [actorId, action, entity, entityId, details]);
 
 export async function listPending(limit = 50) {
   return q(
-    `SELECT l.id, l.title, l.city_id, l.price_day, l.price_week, l.deposit, l.contact_phone, l.created_at,
+    `SELECT l.id, l.title, l.price_day, l.price_week, l.deposit, l.contact_phone, l.created_at,
             (SELECT count(*)::int FROM photos p WHERE p.listing_id=l.id) AS photos
      FROM listings l WHERE l.status='pending' ORDER BY l.created_at LIMIT $1`, [limit]);
 }
 
-async function notifyOwner(api: Api | undefined, ownerId: number, text: string) {
+async function notifyUser(api: Api | undefined, userId: number, text: string) {
   if (!api) return;
-  const tg = await getTelegramIdOfUser(ownerId);
-  if (tg) await api.sendMessage(tg, text).catch((e) => console.error('notifyOwner', e));
+  const tg = await getTelegramIdOfUser(userId);
+  if (tg) await api.sendMessage(tg, text).catch((e) => console.error('notifyUser', e));
 }
 
-/** Одобрение: pending → active, пост в канал, уведомление владельцу. actorId = null для админ-токена. */
-export async function approveListing(id: number, actorId: number | null, api?: Api): Promise<boolean> {
-  const r = await q(
-    `UPDATE listings SET status='active', moderated_by=$2, moderated_at=now(), published_at=now(), updated_at=now(), reject_reason=NULL
-     WHERE id=$1 AND status='pending' RETURNING owner_id`, [id, actorId]);
-  if (!r[0]) return false;
-  await q(`INSERT INTO audit_log (actor_id, action, entity, entity_id) VALUES ($1,'approve','listing',$2)`, [actorId, id]);
-  if (api) await syncChannel(api, id);
-  await notifyOwner(api, r[0].owner_id, `✅ Объявление #${id} одобрено и опубликовано.\n${config.siteUrl}`);
+/** Одобрение: pending → active, задача публикации в канал ставится в очередь в той же транзакции. */
+export async function approveListing(id: number, actorId: number, api?: Api): Promise<boolean> {
+  const owner = await withTx(async (tx) => {
+    const r = (await tx.query(
+      `UPDATE listings SET status='active', moderated_by=$2, moderated_at=now(), published_at=now(), updated_at=now(), reject_reason=NULL
+       WHERE id=$1 AND status='pending' RETURNING owner_id`, [id, actorId])).rows[0];
+    if (!r) return null;
+    await audit(tx, actorId, 'approve', 'listing', id);
+    await enqueueChannelSync(id, tx);
+    return r.owner_id as number;
+  });
+  if (owner === null) return false;
+  await notifyUser(api, owner, `✅ Объявление #${id} одобрено и опубликовано.`);
   return true;
 }
 
-export async function rejectListing(id: number, actorId: number | null, reason: string, api?: Api): Promise<boolean> {
-  const r = await q(
-    `UPDATE listings SET status='rejected', moderated_by=$2, moderated_at=now(), reject_reason=$3, updated_at=now()
-     WHERE id=$1 AND status='pending' RETURNING owner_id`, [id, actorId, reason.slice(0, 500)]);
-  if (!r[0]) return false;
-  await q(`INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,'reject','listing',$2,$3)`,
-    [actorId, id, { reason }]);
-  await notifyOwner(api, r[0].owner_id, `❌ Объявление #${id} отклонено.\nПричина: ${reason}\nИсправьте и добавьте заново: /add`);
+export async function rejectListing(id: number, actorId: number, reason: string, api?: Api): Promise<boolean> {
+  const owner = await withTx(async (tx) => {
+    const r = (await tx.query(
+      `UPDATE listings SET status='rejected', moderated_by=$2, moderated_at=now(), reject_reason=$3, updated_at=now()
+       WHERE id=$1 AND status='pending' RETURNING owner_id`, [id, actorId, reason.slice(0, 500)])).rows[0];
+    if (!r) return null;
+    await audit(tx, actorId, 'reject', 'listing', id, { reason });
+    return r.owner_id as number;
+  });
+  if (owner === null) return false;
+  await notifyUser(api, owner, `❌ Объявление #${id} отклонено.\nПричина: ${reason}\nИсправьте и добавьте заново: /add`);
   return true;
 }
 
-/** Блокировка опубликованного объявления (мошенничество, жалоба). Пост из канала удаляется. */
-export async function blockListing(id: number, actorId: number | null, reason: string, api?: Api): Promise<boolean> {
-  const r = await q(
-    `UPDATE listings SET status='blocked', moderated_by=$2, moderated_at=now(), reject_reason=$3, updated_at=now()
-     WHERE id=$1 AND status<>'blocked' RETURNING owner_id`, [id, actorId, reason.slice(0, 500)]);
-  if (!r[0]) return false;
-  await q(`INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,'block','listing',$2,$3)`, [actorId, id, { reason }]);
-  if (api) await syncChannel(api, id);
-  return true;
+/** Блокировка объявления (мошенничество, жалоба). Пост из канала снимается через очередь. */
+export async function blockListing(id: number, actorId: number, reason: string): Promise<boolean> {
+  return withTx(async (tx) => {
+    const r = (await tx.query(
+      `UPDATE listings SET status='blocked', moderated_by=$2, moderated_at=now(), reject_reason=$3, updated_at=now()
+       WHERE id=$1 AND status NOT IN ('blocked','archived') RETURNING id`, [id, actorId, reason.slice(0, 500)])).rows[0];
+    if (!r) return false;
+    await audit(tx, actorId, 'block', 'listing', id, { reason });
+    await enqueueChannelSync(id, tx);
+    return true;
+  });
+}
+
+const USER_BLOCK_MARK = 'user_blocked:';
+
+/** Блокировка пользователя: он не может пользоваться ботом/API, все его объявления снимаются. */
+export async function blockUser(userId: number, actorId: number, reason: string): Promise<boolean> {
+  return withTx(async (tx) => {
+    const u = (await tx.query(`UPDATE users SET is_blocked=true WHERE id=$1 AND NOT is_blocked AND role<>'admin' RETURNING id`, [userId])).rows[0];
+    if (!u) return false;
+    const ls = (await tx.query(
+      `UPDATE listings SET status='blocked', moderated_by=$2, moderated_at=now(), reject_reason=$3, updated_at=now()
+       WHERE owner_id=$1 AND status NOT IN ('blocked','archived') RETURNING id`, [userId, actorId, USER_BLOCK_MARK + reason.slice(0, 480)])).rows;
+    for (const l of ls) await enqueueChannelSync(l.id, tx);
+    await audit(tx, actorId, 'block_user', 'user', userId, { reason, listings: ls.length });
+    return true;
+  });
+}
+
+/** Разблокировка: объявления, снятые вместе с пользователем, возвращаются НА ПОВТОРНУЮ модерацию, а не сразу в канал. */
+export async function unblockUser(userId: number, actorId: number): Promise<boolean> {
+  return withTx(async (tx) => {
+    const u = (await tx.query(`UPDATE users SET is_blocked=false WHERE id=$1 AND is_blocked RETURNING id`, [userId])).rows[0];
+    if (!u) return false;
+    const ls = (await tx.query(
+      `UPDATE listings SET status='pending', reject_reason=NULL, updated_at=now() WHERE owner_id=$1 AND status='blocked' AND reject_reason LIKE $2 RETURNING id`,
+      [userId, USER_BLOCK_MARK + '%'])).rows;
+    await audit(tx, actorId, 'unblock_user', 'user', userId, { restoredToModeration: ls.length });
+    return true;
+  });
+}
+
+export async function retryChannelJob(listingId: number, actorId: number): Promise<boolean> {
+  return withTx(async (tx) => {
+    const r = (await tx.query(
+      `UPDATE channel_jobs SET status='pending', attempts=0, next_attempt_at=now(), last_error=NULL, version=version+1, updated_at=now()
+       WHERE listing_id=$1 AND status='failed' RETURNING listing_id`, [listingId])).rows[0];
+    if (!r) return false;
+    await audit(tx, actorId, 'retry_channel_job', 'listing', listingId);
+    return true;
+  });
+}
+
+export async function listAudit(limit = 100, entity?: string) {
+  return q(
+    `SELECT a.id, a.actor_id, u.name AS actor_name, a.action, a.entity, a.entity_id, a.details, a.created_at
+     FROM audit_log a LEFT JOIN users u ON u.id=a.actor_id
+     WHERE ($2::text IS NULL OR a.entity=$2) ORDER BY a.id DESC LIMIT $1`, [limit, entity ?? null]);
 }
 
 export async function getStats() {
   const one = async (sql: string) => (await q<{ n: number }>(sql))[0].n;
-  const [users, owners, active, pending, views, contacts, visits, convertedVisits, byApp, topMakes, avgPrices] = await Promise.all([
+  const [users, owners, active, pending, views, contacts, visits, convertedVisits, byApp, topMakes, avgPrices, queue] = await Promise.all([
     one(`SELECT count(*)::int n FROM users`),
     one(`SELECT count(DISTINCT owner_id)::int n FROM listings`),
     one(`SELECT count(*)::int n FROM listings WHERE status='active'`),
@@ -67,10 +129,11 @@ export async function getStats() {
     q(`SELECT a.make, count(*)::int n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' GROUP BY 1 ORDER BY n DESC LIMIT 10`),
     q(`SELECT a.make, round(avg(l.price_day))::int AS avg_day, round(avg(l.price_week))::int AS avg_week
        FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' GROUP BY 1 ORDER BY count(*) DESC LIMIT 10`),
+    queueStats(),
   ]);
   return {
     users, owners, activeListings: active, pendingListings: pending, views, contacts, visits,
-    visitToContactRate: visits ? Math.round((convertedVisits / visits) * 1000) / 10 : null, // % визитов, закончившихся обращением
-    bySource: byApp, topMakes, avgPrices,
+    visitToContactRate: visits ? Math.round((convertedVisits / visits) * 1000) / 10 : null,
+    bySource: byApp, topMakes, avgPrices, channelQueue: queue,
   };
 }

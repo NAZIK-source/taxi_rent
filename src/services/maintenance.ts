@@ -1,0 +1,19 @@
+import { q } from '../db.js';
+
+/** Чистка служебных таблиц, чтобы они не росли бесконечно. Безопасно вызывать в любой момент. */
+export async function runMaintenance() {
+  const r = {
+    updates: (await q(`DELETE FROM processed_updates WHERE received_at < now() - interval '7 days' RETURNING 1`)).length,
+    views: (await q(`DELETE FROM listing_views WHERE day < current_date - 3 RETURNING 1`)).length,
+    botStates: (await q(`DELETE FROM bot_state WHERE updated_at < now() - interval '24 hours' RETURNING 1`)).length,
+  };
+  return r;
+}
+
+export function startMaintenance(everyMs = 10 * 60_000) {
+  const run = () => runMaintenance().catch((e) => console.error('maintenance error', e));
+  const timer = setInterval(run, everyMs);
+  timer.unref();
+  run();
+  return { stop: () => clearInterval(timer) };
+}

@@ -7,11 +7,16 @@
     "test": "test"
   },
   "scripts": {
-    "test": "tsx --test test/*.test.ts",
+    "test": "NODE_ENV=test tsx --test --test-concurrency=1 test/*.test.ts",
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "migrate": "tsx src/migrate.ts",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "build": "tsc -p tsconfig.build.json",
+    "start:prod": "node dist/src/index.js",
+    "admin": "tsx scripts/admin.ts",
+    "backup": "bash scripts/backup.sh",
+    "verify-restore": "bash scripts/verify-restore.sh"
   },
   "keywords": [],
   "author": "",
@@ -20,6 +25,8 @@
   "private": "true",
   "dependencies": {
     "@fastify/cors": "^11.4.3",
+    "@fastify/helmet": "^13.2.1",
+    "@fastify/rate-limit": "^11.3.0",
     "dotenv": "^18.0.10",
     "fastify": "^5.12.10",
     "grammy": "^1.48.0",
