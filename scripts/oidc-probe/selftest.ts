@@ -39,4 +39,16 @@ assert.ok(failed(r).length && !r.telegramId);
 // alg=none
 const none = `${Buffer.from('{"alg":"none"}').toString('base64url')}.${Buffer.from(JSON.stringify({ iss: 'https://oauth.telegram.org', aud: '777000', id: 1, exp: now + 99 })).toString('base64url')}.`;
 r = await inspectIdToken(none, { flow: 't', expectedNonce: null, expectNonceClaim: false }); assert.ok(failed(r).length && !r.telegramId);
+// azp
+r = await inspectIdToken(await mk({ sub: 'x', id: 1, azp: '777000' }), { flow: 't', expectedNonce: null, expectNonceClaim: false }); assert.deepEqual(failed(r), []);
+r = await inspectIdToken(await mk({ sub: 'x', id: 1, azp: '666' }), { flow: 't', expectedNonce: null, expectNonceClaim: false }); assert.ok(failed(r).includes('azp = Client ID'));
+// срок жизни токена > 24 ч
+r = await inspectIdToken(await mk({ sub: 'x', id: 1 }, { exp: now + 3 * 86400 }), { flow: 't', expectedNonce: null, expectNonceClaim: false }); assert.ok(failed(r).includes('срок жизни exp−iat ≤ 24 ч и > 0'));
+// Telegram ID ТОЛЬКО из id: числовой sub без id не даёт ID; при расхождении берётся id
+r = await inspectIdToken(await mk({ sub: '1234123412341234123' }), { flow: 't', expectedNonce: null, expectNonceClaim: false }); assert.equal(r.telegramId, null);
+r = await inspectIdToken(await mk({ sub: '1234123412341234123', id: 42 }), { flow: 't', expectedNonce: null, expectNonceClaim: false }); assert.equal(r.telegramId, '42');
+// replayKey: разные токены — разные ключи; одинаковые claims — одинаковый
+const { replayKey } = await import('./common.js');
+assert.notEqual(replayKey({ iss: 'a', aud: 'b', sub: 's', id: 1, iat: 1, exp: 2 } as any), replayKey({ iss: 'a', aud: 'b', sub: 's', id: 1, iat: 2, exp: 3 } as any));
+assert.equal(replayKey({ iss: 'a', aud: 'b', sub: 's', id: 1, iat: 1, exp: 2 } as any), replayKey({ exp: 2, id: 1, sub: 's', aud: 'b', iss: 'a', iat: 1 } as any));
 console.log('selftest OK'); srv.close(); process.exit(0);

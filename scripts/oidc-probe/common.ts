@@ -56,6 +56,12 @@ export async function inspectIdToken(idToken: string, opt: { flow: string; expec
     add('iat не старше OIDC_TEST_MAX_TOKEN_AGE_SEC', now - p.iat <= cfg.maxAge, `возраст=${now - p.iat}s`);
     if (typeof p.exp === 'number') r.findings.push(`Время жизни токена exp−iat = ${p.exp - p.iat} с`);
   }
+  // azp: если есть — обязан быть нашим Client ID; при нескольких aud — обязателен
+  if (p.azp !== undefined) add('azp = Client ID', String(p.azp) === cfg.clientId, `azp=${JSON.stringify(p.azp)}`);
+  else if (Array.isArray(p.aud) && p.aud.length > 1) add('azp обязателен при нескольких aud', false);
+  else r.findings.push('azp в токене отсутствует (для одного aud допустимо)');
+  if (typeof p.exp === 'number' && typeof p.iat === 'number') add('срок жизни exp−iat ≤ 24 ч и > 0', p.exp - p.iat > 0 && p.exp - p.iat <= 86400, `${p.exp - p.iat}s`);
+  r.findings.push(`jti ${p.jti === undefined ? 'отсутствует → ключ одноразовости строим из claims' : 'присутствует: ' + String(p.jti).slice(0, 8) + '…'}; replayKey=${replayKey(p as any).slice(0, 16)}…`);
   // aud/Client ID/Bot ID
   const audList = Array.isArray(p.aud) ? p.aud : [p.aud];
   r.findings.push(`aud=${JSON.stringify(p.aud)}; Client ID совпадает с aud: ${audList.map(String).includes(cfg.clientId!)}; Bot ID совпадает с aud: ${cfg.botId ? audList.map(String).includes(cfg.botId) : 'OIDC_TEST_BOT_ID не задан'}`);
@@ -77,6 +83,16 @@ export async function inspectIdToken(idToken: string, opt: { flow: string; expec
   if (sub !== undefined && rawId !== undefined) r.findings.push(`sub === String(id): ${String(sub) === String(rawId)}  ← если false, то sub НЕ Telegram ID и использовать его как uid нельзя`);
   if (sub !== undefined && /^[1-9][0-9]{0,18}$/.test(String(sub))) r.findings.push('ВНИМАНИЕ: sub тоже проходит CHECK на telegram-uid (число до 19 цифр) — при ошибочном использовании sub как uid БД бы это не остановила');
   return r;
+}
+
+/**
+ * Ключ одноразовости токена. НЕ хэш строки JWT: подпись ECDSA (ES256/ES256K) допускает вариант (r, n−s) и неканоничную base64url-запись,
+ * т.е. один и тот же токен можно «переписать» в другую валидную строку. Поэтому ключ — SHA-256 от проверенных claims
+ * (iss, aud, azp, sub, id, iat, exp, nonce, jti), собранных в фиксированном порядке.
+ */
+export function replayKey(p: JWTPayload & Record<string, unknown>): string {
+  const canon = JSON.stringify([p.iss, p.aud, p.azp ?? null, p.sub ?? null, p.id ?? null, p.iat, p.exp, p.nonce ?? null, p.jti ?? null]);
+  return createHash('sha256').update(canon).digest('hex');
 }
 
 export function saveReport(r: Report) {
