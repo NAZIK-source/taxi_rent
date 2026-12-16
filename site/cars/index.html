@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Каталог автомобилей для такси — TaxiRent</title>
+<meta name="description" content="Аренда автомобилей под такси в Казахстане: фильтры по городу, марке, цене, коробке, топливу и условиям аренды.">
+<meta name="theme-color" content="#FACC15">
+<meta property="og:type" content="website"><meta property="og:site_name" content="TaxiRent"><meta property="og:title" content="Каталог автомобилей для такси — TaxiRent"><meta property="og:description" content="Аренда автомобилей под такси в Казахстане: фильтры по городу, марке, цене, коробке, топливу и условиям аренды.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23FACC15'/%3E%3Cpath transform='translate(8 12) scale(.75)' d='M3 33c0-3 2-5 5-6l7-9c2-2 4-3 7-3h22c3 0 5 1 7 3l7 9c3 1 5 3 5 6v5c0 1-1 2-2 2h-4a7 7 0 0 1-14 0H27a7 7 0 0 1-14 0H5c-1 0-2-1-2-2z' fill='%231F2328'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/css/style.css">
+</head>
+<body>
+<header class="hdr">
+  <div class="wrap">
+    <a class="logo" href="/" aria-label="TaxiRent — на главную"><span class="logo-mark"><svg viewBox="0 0 64 48" fill="#1F2328" aria-hidden="true"><path d="M3 33c0-3 2-5 5-6l7-9c2-2 4-3 7-3h22c3 0 5 1 7 3l7 9c3 1 5 3 5 6v5c0 1-1 2-2 2h-4a7 7 0 0 1-14 0H27a7 7 0 0 1-14 0H5c-1 0-2-1-2-2z"/></svg></span>TaxiRent</a>
+    <nav class="nav" aria-label="Основная навигация">
+      <a href="/cars/" aria-current="page">Каталог</a>
+      <a href="/#how">Как это работает</a>
+      <a href="/#owners">Арендодателям</a>
+    </nav>
+    <a class="btn btn-y btn-sm hdr-cta" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Разместить авто</a>
+    <button class="burger" id="burger" type="button" aria-label="Меню" aria-expanded="false" aria-controls="mnav"><span></span></button>
+  </div>
+  <div class="mnav" id="mnav" hidden>
+    <div class="wrap">
+      <a href="/cars/">Каталог</a><a href="/#how">Как это работает</a><a href="/#owners">Арендодателям</a>
+      <a class="btn btn-y" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Разместить авто</a>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="page-h"><div class="crumbs"><a href="/">Главная</a> / Каталог</div><h1>Автомобили для работы в такси</h1></div>
+  <div class="cat">
+    <aside class="filters" id="filters" aria-label="Фильтры">
+      <form class="fp" id="ff" autocomplete="off">
+        <div class="fp-head"><h2>Фильтры</h2><button class="x" type="button" id="f-close" aria-label="Закрыть фильтры">×</button></div>
+        <fieldset><legend>Где и что</legend>
+          <label class="field"><span>Город</span><select class="sel" name="city" id="f-city"></select></label>
+          <label class="field"><span>Марка</span><select class="sel" name="make" id="f-make"></select></label>
+          <label class="field"><span>Модель</span><input class="inp" name="model" type="text" maxlength="40" placeholder="например, Camry"></label>
+        </fieldset>
+        <fieldset><legend>Цена, ₸</legend>
+          <div class="two"><label class="field"><span>В сутки от</span><input class="inp" name="priceMin" type="number" inputmode="numeric" min="0" step="500"></label>
+          <label class="field"><span>В сутки до</span><input class="inp" name="priceMax" type="number" inputmode="numeric" min="0" step="500"></label></div>
+          <div class="two"><label class="field"><span>В неделю до</span><input class="inp" name="priceWeekMax" type="number" inputmode="numeric" min="0" step="1000"></label>
+          <label class="field"><span>В месяц до</span><input class="inp" name="priceMonthMax" type="number" inputmode="numeric" min="0" step="5000"></label></div>
+          <label class="field"><span>Залог до</span><input class="inp" name="depositMax" type="number" inputmode="numeric" min="0" step="5000"></label>
+        </fieldset>
+        <fieldset><legend>Условия аренды</legend>
+          <label class="chk"><input type="checkbox" name="noDownpayment" value="true">Без первого взноса</label>
+          <label class="chk"><input type="checkbox" name="buyout" value="true">С выкупом</label>
+          <label class="chk"><input type="checkbox" name="unlimitedMileage" value="true">Без лимита пробега</label>
+          <label class="chk"><input type="checkbox" name="delivery" value="true">Доставка</label>
+          <label class="field"><span>Приложение такси</span><select class="sel" name="taxiApp" id="f-app"></select></label>
+        </fieldset>
+        <fieldset><legend>Автомобиль</legend>
+          <label class="field"><span>Год выпуска от</span><select class="sel" name="yearMin" id="f-year"></select></label>
+          <div class="two"><label class="field"><span>Коробка</span><select class="sel" name="gearbox"><option value="">Любая</option><option value="auto">Автомат</option><option value="manual">Механика</option></select></label>
+          <label class="field"><span>Топливо</span><select class="sel" name="fuel"><option value="">Любое</option><option value="petrol">Бензин</option><option value="gas">Газ</option><option value="hybrid">Гибрид</option><option value="diesel">Дизель</option><option value="electric">Электро</option></select></label></div>
+        </fieldset>
+        <div class="fp-acts"><button class="btn btn-y" type="button" id="f-apply">Показать результаты</button><button class="btn btn-line" type="button" id="f-reset">Сбросить фильтры</button></div>
+      </form>
+    </aside>
+    <section aria-label="Результаты">
+      <div class="toolbar">
+        <div class="count" id="count" role="status" aria-live="polite">Загрузка…</div>
+        <div class="right">
+          <button class="btn btn-line btn-sm fbtn" type="button" id="f-open">Фильтры <span class="badge" id="f-badge" hidden>0</span></button>
+          <label class="sr" for="sort">Сортировка</label>
+          <select class="sel" id="sort"><option value="new">Сначала новые</option><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="updated">Недавно обновлённые</option></select>
+        </div>
+      </div>
+      <div class="grid" id="grid" style="margin-top:16px" aria-live="polite"></div>
+      <div class="more"><button class="btn btn-dark" type="button" id="more" hidden>Показать ещё</button></div>
+    </section>
+  </div>
+</main>
+<footer class="ftr">
+  <div class="wrap">
+    <div>
+      <a class="logo" href="/"><span class="logo-mark"><svg viewBox="0 0 64 48" fill="#1F2328" aria-hidden="true"><path d="M3 33c0-3 2-5 5-6l7-9c2-2 4-3 7-3h22c3 0 5 1 7 3l7 9c3 1 5 3 5 6v5c0 1-1 2-2 2h-4a7 7 0 0 1-14 0H27a7 7 0 0 1-14 0H5c-1 0-2-1-2-2z"/></svg></span>TaxiRent</a>
+      <p>Площадка объявлений об аренде автомобилей для работы в такси в Казахстане. Условия аренды согласуются напрямую с арендодателем.</p>
+    </div>
+    <nav aria-label="Ссылки подвала">
+      <a href="/cars/">Каталог</a><a href="/#how">Как это работает</a><a href="/#owners">Арендодателям</a>
+      <a href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Telegram-бот</a>
+    </nav>
+    <small>© <span id="year">2026</span> TaxiRent. Казахстан.</small>
+  </div>
+</footer>
+<script type="module" src="/assets/js/cars.js"></script>
+</body>
+</html>

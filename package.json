@@ -16,7 +16,9 @@
     "start:prod": "node dist/src/index.js",
     "admin": "tsx scripts/admin.ts",
     "backup": "bash scripts/backup.sh",
-    "verify-restore": "bash scripts/verify-restore.sh"
+    "verify-restore": "bash scripts/verify-restore.sh",
+    "site:dev": "node scripts/site-dev.mjs",
+    "site:seed-local": "tsx scripts/site-seed-local.ts"
   },
   "keywords": [],
   "author": "",

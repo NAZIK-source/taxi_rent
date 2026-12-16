@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TaxiRent — аренда автомобилей под такси в Казахстане</title>
+<meta name="description" content="Найдите автомобиль для работы в такси: фильтры по городу, марке, цене, условиям аренды. Яндекс Go, inDrive, без первого взноса, с выкупом.">
+<meta name="theme-color" content="#FACC15">
+<meta property="og:type" content="website"><meta property="og:site_name" content="TaxiRent"><meta property="og:title" content="TaxiRent — аренда автомобилей под такси в Казахстане"><meta property="og:description" content="Найдите автомобиль для работы в такси: фильтры по городу, марке, цене, условиям аренды. Яндекс Go, inDrive, без первого взноса, с выкупом.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23FACC15'/%3E%3Cpath transform='translate(8 12) scale(.75)' d='M3 33c0-3 2-5 5-6l7-9c2-2 4-3 7-3h22c3 0 5 1 7 3l7 9c3 1 5 3 5 6v5c0 1-1 2-2 2h-4a7 7 0 0 1-14 0H27a7 7 0 0 1-14 0H5c-1 0-2-1-2-2z' fill='%231F2328'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/css/style.css">
+</head>
+<body>
+<header class="hdr">
+  <div class="wrap">
+    <a class="logo" href="/" aria-label="TaxiRent — на главную"><span class="logo-mark"><svg viewBox="0 0 64 48" fill="#1F2328" aria-hidden="true"><path d="M3 33c0-3 2-5 5-6l7-9c2-2 4-3 7-3h22c3 0 5 1 7 3l7 9c3 1 5 3 5 6v5c0 1-1 2-2 2h-4a7 7 0 0 1-14 0H27a7 7 0 0 1-14 0H5c-1 0-2-1-2-2z"/></svg></span>TaxiRent</a>
+    <nav class="nav" aria-label="Основная навигация">
+      <a href="/cars/">Каталог</a>
+      <a href="/#how" aria-current="page">Как это работает</a>
+      <a href="/#owners" aria-current="page">Арендодателям</a>
+    </nav>
+    <a class="btn btn-y btn-sm hdr-cta" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Разместить авто</a>
+    <button class="burger" id="burger" type="button" aria-label="Меню" aria-expanded="false" aria-controls="mnav"><span></span></button>
+  </div>
+  <div class="mnav" id="mnav" hidden>
+    <div class="wrap">
+      <a href="/cars/">Каталог</a><a href="/#how">Как это работает</a><a href="/#owners">Арендодателям</a>
+      <a class="btn btn-y" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Разместить авто</a>
+    </div>
+  </div>
+</header>
+<main>
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow"><i></i>Аренда авто для такси по всему Казахстану</span>
+      <h1>Найди автомобиль для работы в <mark>такси</mark> в Казахстане</h1>
+      <p class="lead">Объявления от владельцев и автопарков: сравнивайте цены, условия и связывайтесь напрямую.</p>
+      <form class="search" id="search" action="/cars/" method="get" aria-label="Поиск автомобиля">
+        <label class="field"><span>Город</span><select class="sel" name="city" id="s-city"><option value="">Любой город</option></select></label>
+        <label class="field"><span>Марка</span><select class="sel" name="make" id="s-make"><option value="">Любая марка</option></select></label>
+        <label class="field"><span>Цена в сутки до</span><input class="inp" name="priceMax" id="s-price" type="number" inputmode="numeric" min="0" step="500" placeholder="15 000"></label>
+        <button class="btn btn-y" type="submit">Найти авто</button>
+      </form>
+      <div class="chips" aria-label="Быстрые фильтры">
+        <a class="chip" href="/cars/?noDownpayment=true">Без первого взноса</a>
+        <a class="chip" href="/cars/?buyout=true">С выкупом</a>
+        <a class="chip" href="/cars/?taxiApp=yandex_go">Yandex Go</a>
+        <a class="chip" href="/cars/?taxiApp=indrive">inDrive</a>
+        <a class="chip" href="/cars/?unlimitedMileage=true">Без лимита пробега</a>
+        <a class="chip" href="/cars/?delivery=true">Доставка</a>
+      </div>
+    </div>
+    <div class="hero-car" aria-hidden="true"><svg viewBox="0 0 64 48"><path d="M3 33c0-3 2-5 5-6l7-9c2-2 4-3 7-3h22c3 0 5 1 7 3l7 9c3 1 5 3 5 6v5c0 1-1 2-2 2h-4a7 7 0 0 1-14 0H27a7 7 0 0 1-14 0H5c-1 0-2-1-2-2z" fill="#1F2328"/><circle cx="20" cy="40" r="5" fill="#fff"/><circle cx="44" cy="40" r="5" fill="#fff"/><path d="M17 26l4-6h9v6zM33 26v-6h9l4 6z" fill="#FACC15"/></svg></div>
+  </div>
+</section>
+
+<section class="sec" id="fresh">
+  <div class="wrap">
+    <div class="sec-h"><div><h2>Свежие объявления</h2><p id="fresh-sub">Только реальные предложения от арендодателей</p></div><a class="link-more" href="/cars/">Весь каталог →</a></div>
+    <div class="grid g3" id="fresh-grid" aria-live="polite"></div>
+  </div>
+</section>
+
+<section class="sec" id="how" style="padding-top:8px">
+  <div class="wrap">
+    <div class="sec-h"><div><h2>Как это работает</h2><p>Три шага от поиска до выхода на линию</p></div></div>
+    <div class="steps">
+      <div class="step"><h3>Выберите авто</h3><p>Отфильтруйте объявления по городу, марке, цене и условиям: без взноса, с выкупом, для Yandex Go или inDrive.</p></div>
+      <div class="step"><h3>Свяжитесь с владельцем</h3><p>Позвоните или напишите в WhatsApp либо Telegram прямо из карточки объявления.</p></div>
+      <div class="step"><h3>Договоритесь об условиях</h3><p>Залог, документы и график аренды согласуются напрямую с арендодателем.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="owners" style="padding-top:8px">
+  <div class="wrap">
+    <div class="owners">
+      <div style="position:relative;z-index:1">
+        <h2>Сдаёте автомобиль под такси?</h2>
+        <p>Разместите объявление через Telegram-бота: он задаст нужные вопросы и примет фотографии. Размещение сейчас бесплатное.</p>
+      </div>
+      <ul>
+        <li>Объявление создаётся прямо в Telegram</li>
+        <li>Перед публикацией оно проходит модерацию</li>
+        <li>Телефон показывается только тем, кто нажал кнопку связи</li>
+      </ul>
+      <a class="btn btn-y" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Открыть @TaxiRent_kz_bot</a>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="ftr">
+  <div class="wrap">
+    <div>
+      <a class="logo" href="/"><span class="logo-mark"><svg viewBox="0 0 64 48" fill="#1F2328" aria-hidden="true"><path d="M3 33c0-3 2-5 5-6l7-9c2-2 4-3 7-3h22c3 0 5 1 7 3l7 9c3 1 5 3 5 6v5c0 1-1 2-2 2h-4a7 7 0 0 1-14 0H27a7 7 0 0 1-14 0H5c-1 0-2-1-2-2z"/></svg></span>TaxiRent</a>
+      <p>Площадка объявлений об аренде автомобилей для работы в такси в Казахстане. Условия аренды согласуются напрямую с арендодателем.</p>
+    </div>
+    <nav aria-label="Ссылки подвала">
+      <a href="/cars/">Каталог</a><a href="/#how">Как это работает</a><a href="/#owners">Арендодателям</a>
+      <a href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Telegram-бот</a>
+    </nav>
+    <small>© <span id="year">2026</span> TaxiRent. Казахстан.</small>
+  </div>
+</footer>
+<script type="module" src="/assets/js/home.js"></script>
+</body>
+</html>

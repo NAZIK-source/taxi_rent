@@ -1,0 +1,123 @@
+import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js';
+import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js';
+
+initChrome();
+const view = document.getElementById('view');
+const idRaw = new URLSearchParams(location.search).get('id');
+const id = /^[1-9][0-9]{0,9}$/.test(idRaw || '') ? Number(idRaw) : null;
+
+const notFound = (text) => view.replaceChildren(emptyState({
+  title: 'Объявление не найдено', text,
+  actions: [h('a', { class: 'btn btn-y', href: '/cars/' }, 'Открыть каталог')],
+}));
+
+async function init() {
+  if (!id) return notFound('Ссылка некорректна. Выберите автомобиль в каталоге.');
+  let l;
+  try { l = await getListing(id); }
+  catch (e) {
+    if (e instanceof ApiError && e.status === 404) return notFound('Оно могло быть снято с публикации или ещё не опубликовано.');
+    return view.replaceChildren(emptyState({ title: 'Не удалось загрузить объявление', text: (e.message || 'Ошибка') + '. Попробуйте ещё раз.', actions: [h('button', { class: 'btn btn-dark', type: 'button', onclick: () => location.reload() }, 'Обновить')] }));
+  }
+  render(l);
+  if (l.status === 'active') recordView(id);
+}
+
+function gallery(l, title) {
+  const photos = Array.isArray(l.photo_ids) ? l.photo_ids : [];
+  if (!photos.length) return h('div', { class: 'gal' }, h('div', { class: 'gal-main' }, placeholder()));
+  const track = h('div', { class: 'gal-track', tabindex: '0', 'aria-label': 'Фотографии автомобиля' },
+    photos.map((pid, i) => h('div', {}, photoImg(pid, `${title} — фото ${i + 1}`, i === 0))));
+  const count = h('div', { class: 'gal-count' }, `1 / ${photos.length}`);
+  const go = (i) => { const n = Math.max(0, Math.min(photos.length - 1, i)); track.scrollTo({ left: n * track.clientWidth, behavior: 'smooth' }); };
+  const cur = () => Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+  const thumbs = photos.length > 1 ? h('div', { class: 'thumbs' }, photos.map((pid, i) => {
+    const b = h('button', { type: 'button', 'aria-label': `Фото ${i + 1}`, 'aria-current': i === 0 ? 'true' : 'false', onclick: () => go(i) });
+    const im = h('img', { src: photoUrl(pid), alt: '', loading: 'lazy', decoding: 'async' }); im.addEventListener('error', () => im.remove(), { once: true });
+    b.append(im); return b;
+  })) : null;
+  track.addEventListener('scroll', () => {
+    const i = cur(); count.textContent = `${i + 1} / ${photos.length}`;
+    thumbs && [...thumbs.children].forEach((b, k) => b.setAttribute('aria-current', String(k === i)));
+  }, { passive: true });
+  track.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight') go(cur() + 1); if (e.key === 'ArrowLeft') go(cur() - 1); });
+  const main = h('div', { class: 'gal-main' }, track,
+    photos.length > 1 ? h('button', { class: 'gal-nav l', type: 'button', 'aria-label': 'Предыдущее фото', onclick: () => go(cur() - 1) }, '‹') : null,
+    photos.length > 1 ? h('button', { class: 'gal-nav r', type: 'button', 'aria-label': 'Следующее фото', onclick: () => go(cur() + 1) }, '›') : null,
+    photos.length > 1 ? count : null);
+  return h('div', { class: 'gal' }, main, thumbs);
+}
+
+function contactButtons(l, cls) {
+  if (l.status !== 'active') return [];
+  const defs = [
+    ['call', 'Позвонить', 'btn btn-y', l.contacts.call],
+    ['whatsapp', 'WhatsApp', 'btn btn-wa', l.contacts.whatsapp],
+    ['telegram', 'Telegram', 'btn btn-tg', l.contacts.telegram],
+  ];
+  return defs.filter((d) => d[3]).map(([kind, label, c]) => h('button', { class: `${c} ${cls}`, type: 'button', 'data-kind': kind, onclick: (e) => contact(kind, e.currentTarget) }, label));
+}
+
+let busy = false;
+async function contact(kind, btn) {
+  if (busy) return;
+  busy = true; const prev = btn.textContent; btn.disabled = true; btn.textContent = 'Открываем…';
+  document.querySelectorAll('.cerr').forEach((n) => n.remove());
+  try {
+    const r = await getContact(id, kind);
+    if (r.url.startsWith('tel:')) location.href = r.url;
+    else if (!window.open(r.url, '_blank', 'noopener')) location.href = r.url;
+  } catch (e) {
+    const msg = e instanceof ApiError && e.status === 429 ? 'Слишком много обращений. Попробуйте через несколько минут.'
+      : e instanceof ApiError && e.status === 404 ? 'Этот способ связи сейчас недоступен.' : 'Не удалось получить контакт. Попробуйте ещё раз.';
+    const box = document.getElementById('contacts');
+    box && box.append(h('p', { class: 'err cerr', role: 'alert' }, msg));
+    toast(msg);
+  } finally { btn.disabled = false; btn.textContent = prev; busy = false; }
+}
+
+function render(l) {
+  const title = l.title || `${l.make} ${l.model} ${l.year}`;
+  document.title = `${title} — аренда для такси, ${l.city} | TaxiRent`;
+  document.getElementById('crumb').textContent = title;
+  const p = mainPrice(l);
+  const price = (label, v, main) => v != null ? h('div', { class: 'pr' + (main ? ' main' : '') }, h('span', {}, label), h('b', {}, money(v))) : null;
+  const cb = contactButtons(l, 'cbtn');
+  const active = l.status === 'active';
+
+  const specs = [['Марка', l.make], ['Модель', l.model], ['Год', l.year], ['Коробка', gearLabel(l.gearbox)], ['Топливо', fuelLabel(l.fuel)], ['Класс', l.car_class], ['Город', l.city]]
+    .filter((s) => s[1]);
+
+  const aside = h('aside', { class: 'aside' }, h('div', { class: 'panel' },
+    !active ? h('div', { class: 'banner' }, l.status === 'rented' ? 'Автомобиль сейчас сдан' : 'Объявление приостановлено владельцем') : null,
+    h('div', { class: 'prices' }, price('В сутки', l.price_day, true), price('В неделю', l.price_week, !l.price_day && !!l.price_week), price('В месяц', l.price_month, !l.price_day && !l.price_week)),
+    h('div', { class: 'pills' }, l.deposit > 0 ? h('span', { class: 'pill y' }, 'Залог ' + money(l.deposit)) : h('span', { class: 'pill' }, 'Залог не указан')),
+    cb.length ? h('div', { class: 'contacts', id: 'contacts' }, cb, h('p', { class: 'note' }, 'Контакты откроются после нажатия. Скажите, что нашли объявление на TaxiRent.')) : null,
+    active && !cb.length ? h('p', { class: 'note' }, 'Владелец не указал способ связи.') : null,
+    h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: share }, 'Поделиться')));
+
+  const head = h('div', { class: 'c-head' },
+    h('div', { style: 'margin-bottom:14px' }, h('h1', {}, title), h('div', { class: 'loc', style: 'margin-top:8px' }, h('span', {}, '📍 ' + l.city), l.owner_name ? h('span', {}, 'Арендодатель: ' + l.owner_name) : null)),
+    gallery(l, title));
+  const info = h('div', { class: 'info c-info' },
+    h('section', {}, h('h2', {}, 'Условия аренды'), h('div', { class: 'pills' }, conditionBadges(l).map((b) => h('span', { class: 'pill' + (b.y ? ' y' : '') }, b.t)))),
+    l.fleet_terms ? h('section', {}, h('h2', {}, 'Условия парка'), h('p', { class: 'txt' }, l.fleet_terms)) : null,
+    h('section', {}, h('h2', {}, 'Характеристики'), h('dl', { class: 'specs' }, specs.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, String(v)))))),
+    l.description ? h('section', {}, h('h2', {}, 'Описание'), h('p', { class: 'txt' }, l.description)) : null,
+    h('section', {}, h('p', { class: 'note' }, 'TaxiRent публикует объявления арендодателей. Условия, документы и оплата согласуются напрямую с владельцем.')));
+  aside.classList.add('c-aside');
+  view.replaceChildren(h('div', { class: 'car' }, head, aside, info));
+
+  if (cb.length) document.body.append(h('div', { class: 'mbar', id: 'mbar' }, contactButtons(l, '')));
+  void p;
+}
+
+async function share() {
+  const data = { title: document.title, url: location.href };
+  try {
+    if (navigator.share) await navigator.share(data);
+    else { await navigator.clipboard.writeText(location.href); toast('Ссылка скопирована'); }
+  } catch { /* пользователь закрыл окно «Поделиться» */ }
+}
+
+init();
