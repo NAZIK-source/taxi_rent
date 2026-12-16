@@ -12,6 +12,7 @@ import {
 import { approveListing, blockListing, blockUser, getStats, listAudit, listPending, rejectListing, retryChannelJob, unblockUser } from '../services/moderation.js';
 import { listJobs } from '../services/channelQueue.js';
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
+import { registerAuthRoutes } from './authRoutes.js';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 
@@ -111,6 +112,9 @@ export function buildServer(bot?: Bot) {
     pub.get('/api/photos/:id', lim(120, '1 minute'), async (req, reply) =>
       sendTelegramPhoto(bot, await getPhoto(idOf(req)), reply, true));
   });
+
+  // ---------- сессии и профиль (без CORS: браузерная схема с cookie — на этапе сайта) ----------
+  app.register(registerAuthRoutes);
 
   // ---------- админ (без CORS; Bearer-токен конкретного администратора) ----------
   app.register(async (admin) => {
