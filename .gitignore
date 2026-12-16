@@ -5,6 +5,8 @@ dist
 .env.*
 !.env.example
 !.env.production.example
+!.env.oidc-test.example
+/scripts/oidc-probe/out/
 # резервные копии БД и дампы
 /backups/
 *.dump
