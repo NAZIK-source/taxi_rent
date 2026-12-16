@@ -1,7 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { config } from '../config.js';
+import type { Bot } from 'grammy';
 import { FailureLimiter } from './authGuard.js';
+import { describeClient } from '../services/clientContext.js';
+import { notifyAuthEvent } from '../bot/authNotice.js';
 import { tokenBody } from './authRoutes.js';
 import { LastIdentityError } from '../services/authErrors.js';
 import { unlinkIdentity } from '../services/authIdentities.js';
@@ -14,17 +17,17 @@ import {
 const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
 const AUTH_FAILED = { error: 'auth_failed' };           // единый ответ на любую неудачу входа: причина и существование аккаунта не раскрываются
 const FAIL_LIMIT = 20, FAIL_WINDOW = 15 * 60_000;
-const DeviceBody = z.object({ device_label: z.string().max(100).optional() }).optional();
 const PollBody = z.object({ poll_secret: z.string().min(20).max(100) });
 const WidgetBody = z.record(z.string(), z.union([z.string(), z.number()]));
-const MiniAppBody = z.object({ init_data: z.string().min(10).max(8192), device_label: z.string().max(100).optional() });
+const MiniAppBody = z.object({ init_data: z.string().min(10).max(8192) });
 
 /**
  * Вход и привязка Telegram. Все три способа входа выдают сессию через createSession (этап 1.3): токены, refresh, logout — общие.
  * Защита от перебора и спама — счётчики в БД (общие для экземпляров сервиса).
  */
-export async function registerTelegramAuthRoutes(app: FastifyInstance, needAuth: { preHandler: any }, _failures: FailureLimiter) {
-  const ctxOf = (req: FastifyRequest, label?: string) => ({ ip: req.ip, userAgent: String(req.headers['user-agent'] ?? ''), deviceLabel: label });
+export async function registerTelegramAuthRoutes(app: FastifyInstance, needAuth: { preHandler: any }, _failures: FailureLimiter, bot?: Bot) {
+  // Подпись сессии/устройства определяет сервер (User-Agent/IP); свободная метка устройства от клиента игнорируется.
+  const ctxOf = (req: FastifyRequest) => { const ua = String(req.headers['user-agent'] ?? ''); return { ip: req.ip, userAgent: ua, deviceLabel: describeClient(ua, req.ip).summary }; };
   const failKey = (req: FastifyRequest) => ipKey('tgfail', req.ip);
   const tooMany = async (req: FastifyRequest) => (await throttleCount(failKey(req), FAIL_WINDOW)) >= FAIL_LIMIT;
   const noteFail = (req: FastifyRequest) => throttleHit(failKey(req), FAIL_WINDOW);
@@ -47,8 +50,7 @@ export async function registerTelegramAuthRoutes(app: FastifyInstance, needAuth:
   app.post('/api/auth/telegram/challenge', lim(30, '1 minute'), async (req, reply) => {
     if (!linkable()) return unavailable(reply);
     if ((await throttleHit(ipKey('chal', req.ip), 10 * 60_000)) > 10) return reply.code(429).send({ error: 'Слишком много запросов' });
-    const b = DeviceBody.safeParse(req.body);
-    const c = await createChallenge('login', { deviceLabel: b.success ? b.data?.device_label : undefined, ip: req.ip });
+    const c = await createChallenge('login', { ip: req.ip, userAgent: String(req.headers['user-agent'] ?? '') });
     return reply.code(201).send(challengeBody(c));
   });
 
@@ -58,7 +60,9 @@ export async function registerTelegramAuthRoutes(app: FastifyInstance, needAuth:
     if (!b.success) { await noteFail(req); return reply.code(404).send({ error: 'not_found' }); }
     const r = await pollLogin((req.params as any).id, b.data.poll_secret, ctxOf(req));
     switch (r.status) {
-      case 'ok': return { status: 'ok', ...tokenBody(r.tokens) };
+      case 'ok':
+        if (r.notice && !r.replayed) void notifyAuthEvent(bot?.api, 'login', r.notice);   // уведомление владельцу Telegram-аккаунта; на вход не влияет
+        return { status: 'ok', ...tokenBody(r.tokens) };
       case 'pending': case 'denied': case 'expired': return { status: r.status };
       case 'failed': return reply.code(401).send(AUTH_FAILED);
       default: await noteFail(req); return reply.code(404).send({ error: 'not_found' });
@@ -66,29 +70,28 @@ export async function registerTelegramAuthRoutes(app: FastifyInstance, needAuth:
   });
 
   // ───── Вход: Login Widget и Mini App ─────
-  const payloadLogin = (verify: (body: unknown) => VerifyResult, parse: (body: unknown) => { ok: boolean; label?: string }) =>
+  const payloadLogin = (verify: (body: unknown) => VerifyResult, parse: (body: unknown) => { ok: boolean }) =>
     async (req: FastifyRequest, reply: FastifyReply) => {
       if (!botReady()) return unavailable(reply);
       if (await tooMany(req)) return reply.code(429).send({ error: 'Слишком много неудачных попыток' });
       const p = parse(req.body);
       const v = p.ok ? verify(req.body) : null;
       if (!v || !v.ok) { await noteFail(req); return reply.code(401).send(AUTH_FAILED); }
-      const r = await loginWithPayload(v.payload, ctxOf(req, p.label));
+      const r = await loginWithPayload(v.payload, ctxOf(req));
       if (!r.ok) { await noteFail(req); return reply.code(401).send(AUTH_FAILED); }
       return tokenBody(r.tokens);
     };
   app.post('/api/auth/telegram/widget', lim(30, '1 minute'), payloadLogin(
     (b) => verifyWidget(b as Record<string, unknown>, config.botToken), (b) => ({ ok: WidgetBody.safeParse(b).success })));
   app.post('/api/auth/telegram/miniapp', lim(30, '1 minute'), payloadLogin(
-    (b) => verifyMiniApp((b as any).init_data, config.botToken), (b) => { const x = MiniAppBody.safeParse(b); return { ok: x.success, label: x.success ? x.data.device_label : undefined }; }));
+    (b) => verifyMiniApp((b as any).init_data, config.botToken), (b) => ({ ok: MiniAppBody.safeParse(b).success })));
 
   // ───── Привязка Telegram к текущему аккаунту: только из действующей JWT-сессии со свежим входом ─────
   app.post('/api/auth/telegram/link/challenge', { ...needAuth, ...lim(20, '1 minute') }, async (req, reply) => {
     if (!linkable()) return unavailable(reply);
     if (!(await stepUp(req, reply))) return;
     if ((await throttleHit(`linkchal:${uid(req)}`, 10 * 60_000)) > 10) return reply.code(429).send({ error: 'Слишком много запросов' });
-    const b = DeviceBody.safeParse(req.body);
-    const c = await createChallenge('link', { linkUserId: uid(req), deviceLabel: b.success ? b.data?.device_label : undefined, ip: req.ip });
+    const c = await createChallenge('link', { linkUserId: uid(req), ip: req.ip, userAgent: String(req.headers['user-agent'] ?? '') });
     return reply.code(201).send(challengeBody(c));
   });
 
@@ -106,7 +109,9 @@ export async function registerTelegramAuthRoutes(app: FastifyInstance, needAuth:
     if (!b.success) { await noteFail(req); return reply.code(404).send({ error: 'not_found' }); }
     const r = await completeLink((req.params as any).id, b.data.poll_secret, uid(req));
     switch (r.status) {
-      case 'ok': return { status: 'ok', linked: true };
+      case 'ok':
+        if (r.notice) void notifyAuthEvent(bot?.api, 'link', r.notice);
+        return { status: 'ok', linked: true };
       case 'pending': case 'denied': case 'expired': return { status: r.status };
       case 'not_found': await noteFail(req); return reply.code(404).send({ error: 'not_found' });
       default: return linkFailure(reply, r.status);

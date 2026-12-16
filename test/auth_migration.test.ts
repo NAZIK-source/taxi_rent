@@ -69,11 +69,11 @@ test('перенос старых ролей/Telegram: соответствие,
     assert.equal((await c.query(`SELECT count(*)::int n FROM telegram_accounts t JOIN auth_identities i ON i.provider='telegram' AND i.provider_uid=t.tg_id::text AND i.user_id=t.user_id`)).rows[0].n, 1509);
 
     assert.equal(migrate('auth_legacy_test').status, 0, 'повторный запуск раннера');
-    for (const f of ['004_auth_roles_identities', '005_auth_sessions', '006_auth_challenges', '008_auth_challenge_session']) await runFile(c, `db/migrations/${f}.sql`); // повторное исполнение SQL
+    for (const f of ['004_auth_roles_identities', '005_auth_sessions', '006_auth_challenges', '008_auth_challenge_session', '009_auth_challenge_context']) await runFile(c, `db/migrations/${f}.sql`); // повторное исполнение SQL
     assert.equal((await c.query(`SELECT count(*)::int n FROM user_roles`)).rows[0].n, 1517 /* 1510 user + 5 landlord (2,4,5,7,8) + 2 admin (6,7) */, 'повторное исполнение не плодит строки');
 
     // откат
-    for (const f of ['008', '007', '006', '005', '004']) await runFile(c, `db/rollback/${f}_down.sql`);
+    for (const f of ['009', '008', '007', '006', '005', '004']) await runFile(c, `db/rollback/${f}_down.sql`);
     assert.equal((await c.query(`SELECT count(*)::int n FROM pg_tables WHERE schemaname='public' AND tablename IN ${newTables}`)).rows[0].n, 0);
     assert.deepEqual((await c.query(`SELECT name FROM schema_migrations ORDER BY name`)).rows.map((r) => r.name), ['001_init.sql', '002_taxirent.sql', '003_stability.sql']);
     assert.deepEqual(await sums(c), before, 'после отката данные идентичны исходным');

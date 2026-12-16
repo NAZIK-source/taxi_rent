@@ -31,11 +31,10 @@ const miniapp = (id: number, over: Record<string, string> = {}, token = FAKE_TOK
   return new URLSearchParams({ ...f, hash }).toString();
 };
 
-const app = buildServer();
 let ipn = 1, tgSeq = 8_100_000;
 const ip = () => `10.88.${Math.floor(ipn / 250)}.${(ipn++ % 250) + 1}`;
-const post = (url: string, payload?: any, o: { token?: string; ip?: string } = {}, a = app) =>
-  a.inject({ method: 'POST', url, payload, headers: o.token ? { authorization: `Bearer ${o.token}` } : {}, remoteAddress: o.ip ?? ip() });
+const post = (url: string, payload?: any, o: { token?: string; ip?: string; ua?: string } = {}, a = app) =>
+  a.inject({ method: 'POST', url, payload, headers: { ...(o.token ? { authorization: `Bearer ${o.token}` } : {}), ...(o.ua ? { 'user-agent': o.ua } : {}) }, remoteAddress: o.ip ?? ip() });
 const get = (url: string, token?: string) => app.inject({ method: 'GET', url, headers: token ? { authorization: `Bearer ${token}` } : {}, remoteAddress: ip() });
 const del = (url: string, token?: string) => app.inject({ method: 'DELETE', url, headers: token ? { authorization: `Bearer ${token}` } : {}, remoteAddress: ip() });
 const newTg = () => ++tgSeq;
@@ -47,6 +46,7 @@ const calls: { method: string; payload: any }[] = [];
 const bot = createBot(FAKE_TOKEN);
 (bot as any).botInfo = { id: 1, is_bot: true, first_name: 'T', username: 'taxirent_test_bot', can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false };
 bot.api.config.use(async (_p, method, payload: any) => { calls.push({ method, payload }); return { ok: true, result: method.startsWith('send') ? { message_id: 1, chat: { id: payload.chat_id, type: 'private' }, date: 0 } : true } as any; });
+const app = buildServer(bot);   // с ботом-заглушкой: уведомления после входа уходят в calls
 let upd = 900_000;
 const from = (id: number) => ({ id, is_bot: false, first_name: 'U' + id, username: 'user' + id });
 const startMsg = (id: number, tok: string) => ({ update_id: ++upd, message: { message_id: 1, date: 0, chat: { id, type: 'private' as const, first_name: 'U' }, from: from(id), text: `/start ${tok}`, entities: [{ type: 'bot_command' as const, offset: 0, length: 6 }] } });
@@ -55,8 +55,8 @@ const lastReply = (chat: number) => [...calls].reverse().find((c) => c.payload?.
 const optionsOf = (chat: number): { text: string; callback_data: string }[] => lastReply(chat)?.payload?.reply_markup?.inline_keyboard?.flat() ?? [];
 const tokenOf = (deepLink: string) => new URL(deepLink).searchParams.get('start')!;
 
-async function newChallenge(label = 'Pixel 8', o: { ip?: string } = {}) {
-  const r = await post('/api/auth/telegram/challenge', { device_label: label }, { ip: o.ip });
+async function newChallenge(o: { ip?: string; ua?: string } = {}) {
+  const r = await post('/api/auth/telegram/challenge', {}, { ip: o.ip, ua: o.ua });
   assert.equal(r.statusCode, 201, r.body);
   return r.json() as { challenge_id: string; deep_link: string; poll_secret: string; match_number: number };
 }
@@ -253,59 +253,6 @@ test('без токена бота (BOT_TOKEN не задан) Widget/Mini App �
 
 // ═════════════ C. Deep-link challenge через бота ═════════════
 
-test('challenge: в БД только хэши токена и секрета; число 10–99; TTL 5 минут; в ответе ссылка на бота', async () => {
-  const c = await newChallenge('Моя Pixel <script>');
-  assert.match(c.deep_link, /^https:\/\/t\.me\/taxirent_test_bot\?start=[A-Za-z0-9_-]{43}$/);
-  assert.ok(c.match_number >= 10 && c.match_number <= 99);
-  const row = (await q('SELECT * FROM auth_challenges WHERE id=$1', [c.challenge_id]))[0];
-  assert.equal(JSON.stringify(row).includes(tokenOf(c.deep_link)), false); assert.equal(JSON.stringify(row).includes(c.poll_secret), false);
-  assert.equal(row.start_token_hash, createHash('sha256').update(tokenOf(c.deep_link)).digest('hex'));
-  assert.equal(new Date(row.expires_at).getTime() - new Date(row.created_at).getTime(), 5 * MIN);
-  assert.equal(row.device_label, 'Моя Pixel script', 'подпись устройства очищена от спецсимволов');
-});
-
-test('вход через бота: новый Telegram-пользователь; аккаунт появляется только после верного числа; poll → сессия 1.3', async () => {
-  const tg = newTg(); const c = await newChallenge('Pixel 8');
-  assert.deepEqual((await poll(c)).json(), { status: 'pending' });
-  await bot.handleUpdate(startMsg(tg, tokenOf(c.deep_link)));
-  assert.equal(await count(`SELECT count(*)::int n FROM auth_identities WHERE provider_uid=$1`, [String(tg)]), 0, 'просто открыть ссылку — аккаунт не создаёт');
-  const opts = optionsOf(tg); assert.equal(opts.length, 3); assert.equal(new Set(opts.map((o) => o.text)).size, 3);
-  assert.ok(opts.some((o) => o.text === String(c.match_number)));
-  assert.match(lastReply(tg)!.payload.text, /Pixel 8/); assert.ok(!lastReply(tg)!.payload.text.includes(String(c.match_number)), 'число-ответ в тексте бота не показывается');
-  assert.deepEqual((await poll(c)).json(), { status: 'pending' });
-  await bot.handleUpdate(press(tg, opts.find((o) => o.text === String(c.match_number))!.callback_data));
-  const r = await poll(c); assert.equal(r.statusCode, 200);
-  const t = r.json(); assert.equal(t.status, 'ok');
-  const me = (await get('/api/me', t.access_token)).json();
-  assert.deepEqual(me.roles, ['user']); assert.equal(me.identities[0].uid, String(tg));
-  assert.equal(me.identities[0].verified, true);
-  assert.equal((await q('SELECT device_label d FROM auth_sessions WHERE id=$1', [t.session_id]))[0].d, 'Pixel 8');
-});
-
-test('число-сверка: верное число есть всегда, неверные случайны; 3 ошибки → denied, дальше даже верное число не помогает', async () => {
-  const tg = newTg(); const c = await newChallenge();
-  await bot.handleUpdate(startMsg(tg, tokenOf(c.deep_link)));
-  const wrong = optionsOf(tg).filter((o) => o.text !== String(c.match_number));
-  assert.equal(wrong.length, 2);
-  await bot.handleUpdate(press(tg, wrong[0].callback_data)); await bot.handleUpdate(press(tg, wrong[1].callback_data));
-  assert.deepEqual((await poll(c)).json(), { status: 'pending' }, '2 ошибки — ещё не отказ');
-  await bot.handleUpdate(press(tg, wrong[0].callback_data));
-  assert.deepEqual((await poll(c)).json(), { status: 'denied' });
-  const right = `ac:${c.challenge_id}:${c.match_number}`;
-  await bot.handleUpdate(press(tg, right));
-  assert.deepEqual((await poll(c)).json(), { status: 'denied' }, 'после отказа подтвердить нельзя');
-  assert.equal(await count(`SELECT count(*)::int n FROM auth_sessions s JOIN auth_identities i ON i.user_id=s.user_id WHERE i.provider_uid=$1`, [String(tg)]), 0);
-});
-
-test('две ошибки и верное число → подтверждено (счётчик не блокирует законного пользователя)', async () => {
-  const tg = newTg(); const c = await newChallenge();
-  const wrong = [10, 11, 12, 13].filter((n) => n !== c.match_number);
-  await bot.handleUpdate(startMsg(tg, tokenOf(c.deep_link)));
-  for (const n of wrong.slice(0, 2)) await bot.handleUpdate(press(tg, `ac:${c.challenge_id}:${n}`));
-  await bot.handleUpdate(press(tg, `ac:${c.challenge_id}:${c.match_number}`));
-  assert.equal((await poll(c)).json().status, 'ok');
-});
-
 test('токен /start: неизвестный, мусорный, истёкший и уже использованный дают ОДИН И ТОТ ЖЕ ответ бота', async () => {
   const tg = newTg(); const replies: string[] = [];
   const ask = async (tok: string) => { calls.length = 0; await bot.handleUpdate(startMsg(tg, tok)); replies.push(lastReply(tg)!.payload.text); };
@@ -390,14 +337,6 @@ test('создание challenge: не больше 10 за 10 минут с о�
   for (let i = 0; i < 10; i++) assert.equal((await post('/api/auth/telegram/challenge', {}, { ip: a })).statusCode, 201);
   assert.equal((await post('/api/auth/telegram/challenge', {}, { ip: a })).statusCode, 429);
   assert.equal((await post('/api/auth/telegram/challenge', {}, { ip: ip() })).statusCode, 201);
-});
-
-test('фишинг: жертва открывает ссылку злоумышленника, но не знает число с его экрана → не может подтвердить вход злоумышленнику', async () => {
-  const victim = newTg(); const c = await newChallenge('Windows Chrome');   // challenge создал злоумышленник; число видит только он
-  await bot.handleUpdate(startMsg(victim, tokenOf(c.deep_link)));
-  const wrong = optionsOf(victim).filter((o) => o.text !== String(c.match_number));
-  for (const o of [wrong[0], wrong[1], wrong[0]]) await bot.handleUpdate(press(victim, o.callback_data));   // «наугад» — максимум 3 попытки
-  assert.equal((await poll(c)).json().status, 'denied');
 });
 
 // ═════════════ D. Привязка Telegram к существующему аккаунту ═════════════
@@ -564,4 +503,131 @@ test('сессия из challenge создаётся тем же createSession: 
   const rid = randomUUID();
   const a = await refreshSession(t.refresh_token, rid), b = await refreshSession(t.refresh_token, rid);
   assert.ok(a.ok && b.ok && a.tokens.refreshToken === b.tokens.refreshToken);
+});
+
+// ═════════════ Усиление 1.4: challenge, контекст клиента, уведомление, лимит полей ═════════════
+
+const UA_WEB = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
+const hasButton = (chat: number, text: string) => optionsOf(chat).some((o) => o.text === text);
+
+test('challenge: 6 разных чисел, верное среди них, плюс «Это не я»; в БД только хэши', async () => {
+  const tg = newTg(); const c = await newChallenge();
+  await bot.handleUpdate(startMsg(tg, tokenOf(c.deep_link)));
+  const nums = optionsOf(tg).filter((o) => /^\d{2}$/.test(o.text));
+  assert.equal(nums.length, 6); assert.equal(new Set(nums.map((o) => o.text)).size, 6);
+  assert.ok(nums.some((o) => o.text === String(c.match_number)));
+  assert.ok(hasButton(tg, '❌ Это не я'));
+  const r = (await q(`SELECT start_token_hash, poll_secret_hash FROM auth_challenges WHERE id=$1`, [c.challenge_id]))[0];
+  assert.ok(!JSON.stringify(r).includes(tokenOf(c.deep_link)) && !JSON.stringify(r).includes(c.poll_secret));
+  const txt = lastReply(tg)!.payload.text as string;
+  assert.match(txt, /только вход, который вы начали сами/);
+});
+
+test('challenge: ОДНА неверная кнопка отклоняет запрос; верное число после этого не помогает (перебор 6 кнопок невозможен)', async () => {
+  const tg = newTg(); const c = await newChallenge();
+  await bot.handleUpdate(startMsg(tg, tokenOf(c.deep_link)));
+  const opts = optionsOf(tg).filter((o) => /^\d{2}$/.test(o.text));
+  const wrong = opts.find((o) => o.text !== String(c.match_number))!, right = opts.find((o) => o.text === String(c.match_number))!;
+  await bot.handleUpdate(press(tg, wrong.callback_data));
+  await bot.handleUpdate(press(tg, right.callback_data));
+  const r = await poll(c);
+  assert.equal(r.statusCode, 200); assert.equal(r.json().status, 'denied');
+  assert.equal(await count(`SELECT count(*)::int n FROM auth_sessions WHERE id IN (SELECT session_id FROM auth_challenges WHERE id=$1)`, [c.challenge_id]), 0);
+  assert.equal(await count(`SELECT count(*)::int n FROM audit_log WHERE action='auth.challenge_denied' AND details->>'reason'='wrong_number' AND details->>'challenge_id'=$1`, [c.challenge_id]), 1);
+});
+
+test('challenge: «Это не я» отклоняет сразу и навсегда; повторное открытие ссылки — «устарела»', async () => {
+  const tg = newTg(); const c = await newChallenge();
+  await bot.handleUpdate(startMsg(tg, tokenOf(c.deep_link)));
+  await bot.handleUpdate(press(tg, `ac:${c.challenge_id}:no`));
+  assert.equal((await poll(c)).json().status, 'denied');
+  assert.equal(await count(`SELECT count(*)::int n FROM audit_log WHERE action='auth.challenge_denied' AND details->>'reason'='not_me'`), 1);
+  const before = calls.length; await bot.handleUpdate(startMsg(newTg(), tokenOf(c.deep_link)));
+  assert.ok(calls.length > before); // ответ один и тот же «ссылка недействительна»
+  // подтверждение верным числом после отказа невозможно
+  await bot.handleUpdate(press(tg, `ac:${c.challenge_id}:${c.match_number}`));
+  assert.equal((await poll(c)).json().status, 'denied');
+});
+
+test('фишинг-ретрансляция: жертва нажимает вслепую — шанс 1/6 на кнопку, любая ошибка убивает запрос; без ошибки вслепую вход возможен (ограничение, не защита)', async () => {
+  // детерминированно: для 20 запросов жертва жмёт ПЕРВУЮ кнопку; вход проходит не чаще чем в тех случаях, где первая кнопка верна
+  let ok = 0, denied = 0;
+  for (let i = 0; i < 20; i++) {
+    const tg = newTg(); const c = await newChallenge();
+    await bot.handleUpdate(startMsg(tg, tokenOf(c.deep_link)));
+    const first = optionsOf(tg).find((o) => /^\d{2}$/.test(o.text))!;
+    await bot.handleUpdate(press(tg, first.callback_data));
+    const st = (await poll(c)).json().status;
+    if (st === 'ok') { ok++; assert.equal(first.text, String(c.match_number)); } else { denied++; assert.equal(st, 'denied'); }
+  }
+  assert.equal(ok + denied, 20); assert.ok(denied >= 8, `denied=${denied}`);   // вероятность обратного ≈ 1e-6
+});
+
+test('контекст клиента определяет сервер: свободный device_label игнорируется, UA-типы android/ios/web/unknown, IP маскируется', async () => {
+  const mk = async (ua?: string, ip_?: string) => { const c = await newChallenge({ ua, ip: ip_ }); return (await q(`SELECT client_kind, client_summary, ip_hint, user_agent FROM auth_challenges WHERE id=$1`, [c.challenge_id]))[0]; };
+  const spoof = await post('/api/auth/telegram/challenge', { device_label: 'Банк Казахстана — официальный вход' }, { ua: UA_WEB, ip: '203.0.113.77' });
+  const row = (await q(`SELECT client_kind, client_summary, ip_hint FROM auth_challenges WHERE id=$1`, [spoof.json().challenge_id]))[0];
+  assert.equal(row.client_kind, 'web'); assert.equal(row.client_summary, 'Сайт · Chrome, Windows'); assert.equal(row.ip_hint, '203.0.x.x');
+  assert.ok(!JSON.stringify(row).includes('Банк'));
+  assert.equal((await mk('TaxiRent-Android/1.2 (Pixel 8)')).client_kind, 'android');
+  assert.equal((await mk('TaxiRent-iOS/1.0')).client_kind, 'ios');
+  assert.equal((await mk('curl/8.0')).client_kind, 'unknown');
+  assert.equal((await mk(undefined)).client_kind, 'unknown');
+  const long = await mk('Mozilla/5.0 ' + 'A'.repeat(5000) + '\u0000\u0007'); assert.ok(long.user_agent.length <= 200 && !/[\u0000-\u001f]/.test(long.user_agent));
+});
+
+test('бот показывает серверный контекст (клиент, маска IP), а не клиентскую метку; сессия получает серверную подпись', async () => {
+  const tg = newTg();
+  const r = await post('/api/auth/telegram/challenge', { device_label: 'FAKE-LABEL' }, { ua: 'TaxiRent-Android/1.2', ip: '198.51.100.9' });
+  const c = r.json();
+  await bot.handleUpdate(startMsg(tg, tokenOf(c.deep_link)));
+  const txt = lastReply(tg)!.payload.text as string;
+  assert.match(txt, /Приложение Android/); assert.match(txt, /198\.51\.x\.x/); assert.ok(!txt.includes('FAKE-LABEL')); assert.ok(!txt.includes('198.51.100.9'));
+  await bot.handleUpdate(press(tg, optionsOf(tg).find((o) => o.text === String(c.match_number))!.callback_data));
+  assert.equal((await poll(c)).json().status, 'ok');
+  assert.equal(await count(`SELECT count(*)::int n FROM auth_sessions WHERE device_label='Приложение Android' AND user_id=(SELECT user_id FROM auth_identities WHERE provider='telegram' AND provider_uid=$1)`, [String(tg)]), 1);
+});
+
+test('после успешного входа владельцу уходит уведомление с кнопкой «Завершить все сессии»; повторный poll второго уведомления не шлёт; кнопка отзывает сессии', async () => {
+  const tg = newTg(); const c = await newChallenge({ ua: UA_WEB });
+  await botConfirm(c, tg);
+  const n0 = calls.filter((x) => x.method === 'sendMessage' && x.payload.chat_id === tg).length;
+  const p1 = await poll(c); assert.equal(p1.json().status, 'ok');
+  await new Promise((r) => setTimeout(r, 50));
+  const msgs = calls.filter((x) => x.method === 'sendMessage' && x.payload.chat_id === tg);
+  assert.equal(msgs.length, n0 + 1);
+  assert.match(msgs.at(-1)!.payload.text, /Выполнен вход/); assert.match(msgs.at(-1)!.payload.text, /Chrome, Windows/);
+  assert.ok(optionsOf(tg).some((o) => o.callback_data === 'la'));
+  await poll(c); await new Promise((r) => setTimeout(r, 50));
+  assert.equal(calls.filter((x) => x.method === 'sendMessage' && x.payload.chat_id === tg).length, n0 + 1, 'повтор poll не шлёт второе уведомление');
+  const access = p1.json().access_token as string;
+  assert.equal((await get('/api/me', access)).statusCode, 200);
+  await bot.handleUpdate(press(tg, 'la'));
+  assert.equal((await get('/api/me', access)).statusCode, 401, 'все сессии завершены');
+});
+
+test('сбой отправки уведомления (Telegram недоступен) не ломает вход', async () => {
+  const tg = newTg(); const c = await newChallenge(); await botConfirm(c, tg);
+  const prev = bot.api.config.use; void prev;
+  let fail = true;
+  bot.api.config.use(async (p, m, pl: any) => { if (fail && m === 'sendMessage' && pl.chat_id === tg) throw new Error('blocked'); return p(m, pl); });
+  const r = await poll(c); fail = false;
+  assert.equal(r.json().status, 'ok');
+});
+
+test('Mini App: 16 и 32 поля принимаются, 33 — bad_format; общий размер initData ограничен 8192 байтами', () => {
+  const mk = (n: number) => { const extra: Record<string, string> = {}; for (let i = 0; i < n - 4; i++) extra['f' + String(i).padStart(2, '0')] = 'v' + i; return miniapp(9100 + n, extra); };   // + auth_date, user, query_id, hash = n полей
+  const fields = (s: string) => [...new URLSearchParams(s).keys()].length;
+  const a = mk(15), b = mk(32), c = mk(33);
+  assert.equal(fields(a), 15);
+  const m16 = mk(16); assert.equal(fields(m16), 16); assert.equal(verifyMiniApp(m16, FAKE_TOKEN).ok, true, '16 полей');
+  assert.equal(fields(b), 32); assert.equal(verifyMiniApp(b, FAKE_TOKEN).ok, true, '32 поля');
+  assert.equal(fields(c), 33); assert.equal((verifyMiniApp(c, FAKE_TOKEN) as any).reason, 'bad_format', '33 поля');
+  const big = miniapp(9200, { pad: 'x'.repeat(2000), pad2: 'x'.repeat(2000), pad3: 'x'.repeat(2000), pad4: 'x'.repeat(2000) });
+  assert.ok(big.length > 8192); assert.equal((verifyMiniApp(big, FAKE_TOKEN) as any).reason, 'bad_format');
+});
+
+test('Mini App: реальный состав initData (signature, chat_type, chat_instance, start_param, chat, can_send_after) проходит HMAC-проверку', () => {
+  const extra = { chat_type: 'sender', chat_instance: '-123456789', start_param: 'ref_1', can_send_after: '30', chat: JSON.stringify({ id: -100123, type: 'supergroup', title: 'T' }), receiver: JSON.stringify({ id: 5, first_name: 'R' }), signature: 'AAAA' + 'b'.repeat(80) };
+  const r = verifyMiniApp(miniapp(9300, extra), FAKE_TOKEN); assert.ok(r.ok && r.payload.tg.id === 9300);
 });

@@ -114,7 +114,7 @@ export function buildServer(bot?: Bot) {
   });
 
   // ---------- сессии и профиль (без CORS: браузерная схема с cookie — на этапе сайта) ----------
-  app.register(registerAuthRoutes);
+  app.register(registerAuthRoutes, { bot });
 
   // ---------- админ (без CORS; Bearer-токен конкретного администратора) ----------
   app.register(async (admin) => {

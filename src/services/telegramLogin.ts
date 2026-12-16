@@ -4,6 +4,7 @@ import { writeAudit } from './audit.js';
 import { resolveTelegramUser, linkIdentity, unlinkIdentity } from './authIdentities.js';
 import { IdentityConflictError, ProviderAlreadyLinkedError, UserBlockedError } from './authErrors.js';
 import { authNow } from './clock.js';
+import { describeClient } from './clientContext.js';
 import { createSession, recoverInitialSession, ROTATION_RETRY_WINDOW_MS, SessionDeniedError, type AuthMethod, type SessionTokens } from './sessions.js';
 import type { TgProfile, VerifiedPayload } from './telegramAuth.js';
 
@@ -13,52 +14,54 @@ import type { TgProfile, VerifiedPayload } from './telegramAuth.js';
  * Telegram ID берётся только из проверенного источника: подписанного апдейта бота или подписанного payload (HMAC).
  */
 export const CHALLENGE_TTL_MS = 5 * 60_000;
-export const CHALLENGE_MAX_WRONG = 3;
+export const CHALLENGE_OPTIONS = 6;               // кнопок с числами: шанс угадать вслепую 1/6
+export const CHALLENGE_MAX_WRONG = 1;             // одна неверная попытка (или «Это не я») отклоняет challenge сразу
 export const STEP_UP_MAX_AGE_MS = 15 * 60_000;     // привязка/отвязка — только при «свежем» входе в этой сессии
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const eqHex = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const START_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
-export const cleanDeviceLabel = (s?: string | null) => (s ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 40) || null;
 
 export type NewChallenge = { id: string; startToken: string; pollSecret: string; matchNumber: number; expiresAt: Date };
+/** deviceLabel — подпись сессии, вычисленная СЕРВЕРОМ (clientContext); от клиента не принимается. */
 export type Ctx = { ip?: string; userAgent?: string; deviceLabel?: string | null };
 
-export async function createChallenge(purpose: 'login' | 'link', input: { linkUserId?: number; deviceLabel?: string | null; ip?: string }): Promise<NewChallenge> {
+export async function createChallenge(purpose: 'login' | 'link', input: { linkUserId?: number; ip?: string; userAgent?: string }): Promise<NewChallenge> {
   const startToken = randomBytes(32).toString('base64url');
   const pollSecret = randomBytes(32).toString('base64url');
   const matchNumber = randomInt(10, 100);
   const now = authNow();
   const expiresAt = new Date(now.getTime() + CHALLENGE_TTL_MS);
+  const cx = describeClient(input.userAgent, input.ip);     // контекст определяет сервер; свободной метки устройства от клиента нет
   const r = await q<{ id: string }>(
-    `INSERT INTO auth_challenges (purpose, start_token_hash, poll_secret_hash, link_user_id, match_number, device_label, created_at, expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-    [purpose, sha(startToken), sha(pollSecret), input.linkUserId ?? null, matchNumber, cleanDeviceLabel(input.deviceLabel), now, expiresAt]);
+    `INSERT INTO auth_challenges (purpose, start_token_hash, poll_secret_hash, link_user_id, match_number, client_kind, user_agent, client_summary, ip_hint, created_at, expires_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+    [purpose, sha(startToken), sha(pollSecret), input.linkUserId ?? null, matchNumber, cx.kind, cx.userAgent, cx.summary, cx.ipHint, now, expiresAt]);
   return { id: r[0].id, startToken, pollSecret, matchNumber, expiresAt };
 }
 
 // ───────────────────────────── сторона бота ─────────────────────────────
 
-export type StartInfo = { id: string; purpose: 'login' | 'link'; deviceLabel: string | null; options: number[] };
-/** Открытие deep-link в боте: активный challenge и три числа для выбора (верное — то, что видно на экране клиента). */
+export type StartInfo = { id: string; purpose: 'login' | 'link'; summary: string | null; ipHint: string | null; createdAt: Date; options: number[] };
+/** Открытие deep-link в боте: активный challenge, серверный контекст запроса и 6 чисел для выбора (верное — на экране клиента). */
 export async function challengeForStart(startToken: string): Promise<StartInfo | null> {
   if (!START_TOKEN_RE.test(startToken)) return null;
-  const c = (await q(`SELECT id, purpose, device_label, match_number FROM auth_challenges WHERE start_token_hash=$1 AND status='pending' AND expires_at > $2`, [sha(startToken), authNow()]))[0];
+  const c = (await q(`SELECT id, purpose, client_summary, ip_hint, created_at, match_number FROM auth_challenges WHERE start_token_hash=$1 AND status='pending' AND expires_at > $2`, [sha(startToken), authNow()]))[0];
   if (!c) return null;
   const set = new Set<number>([c.match_number]);
-  while (set.size < 3) set.add(randomInt(10, 100));
+  while (set.size < CHALLENGE_OPTIONS) set.add(randomInt(10, 100));
   const options = [...set];
   for (let i = options.length - 1; i > 0; i--) { const j = randomInt(0, i + 1); [options[i], options[j]] = [options[j], options[i]]; }   // Fisher–Yates
-  return { id: c.id, purpose: c.purpose, deviceLabel: c.device_label, options };
+  return { id: c.id, purpose: c.purpose, summary: c.client_summary, ipHint: c.ip_hint, createdAt: c.created_at, options };
 }
 
-export type ConfirmResult = 'confirmed' | 'wrong' | 'denied' | 'invalid';
+export type ConfirmResult = 'confirmed' | 'denied' | 'invalid';
 /**
- * Нажатие кнопки с числом. tgId — из подписанного апдейта бота. Верное число → confirmed; неверное — счётчик попыток,
- * после CHALLENGE_MAX_WRONG ошибок challenge отклоняется. Один challenge подтверждается один раз (строка под блокировкой).
+ * Нажатие кнопки с числом или «Это не я». tgId — из подписанного апдейта бота. Верное число → confirmed; любое другое нажатие
+ * отклоняет challenge сразу. Один challenge подтверждается один раз (строка под блокировкой).
  */
-export async function confirmChallengeByBot(challengeId: string, tgId: number, picked: number): Promise<{ result: ConfirmResult; purpose: 'login' | 'link' | null }> {
+export async function confirmChallengeByBot(challengeId: string, tgId: number, picked: number | 'deny'): Promise<{ result: ConfirmResult; purpose: 'login' | 'link' | null }> {
   if (!UUID_RE.test(challengeId)) return { result: 'invalid', purpose: null };
   return withTx(async (tx) => {
     const c = (await tx.query('SELECT * FROM auth_challenges WHERE id=$1 FOR UPDATE', [challengeId])).rows[0];
@@ -66,23 +69,24 @@ export async function confirmChallengeByBot(challengeId: string, tgId: number, p
     const res = (result: ConfirmResult) => ({ result, purpose: (c?.purpose ?? null) as 'login' | 'link' | null });
     if (!c || c.status !== 'pending') return res('invalid');
     if (c.expires_at <= now) { await tx.query(`UPDATE auth_challenges SET status='expired' WHERE id=$1`, [c.id]); return res('invalid'); }
-    if (picked === c.match_number) {
+    if (picked !== 'deny' && picked === c.match_number) {
       await tx.query(`UPDATE auth_challenges SET status='confirmed', tg_id=$2, confirmed_at=$3 WHERE id=$1`, [c.id, tgId, now]);
       return res('confirmed');
     }
-    const attempts = c.attempts + 1;
-    const denied = attempts >= CHALLENGE_MAX_WRONG;
-    await tx.query(`UPDATE auth_challenges SET attempts=$2, status=$3 WHERE id=$1`, [c.id, attempts, denied ? 'denied' : 'pending']);
-    if (denied) await writeAudit(tx, null, 'auth.challenge_denied', 'challenge', null, { challenge_id: c.id, purpose: c.purpose });
-    return res(denied ? 'denied' : 'wrong');
+    // Неверное число или «Это не я»: challenge отклоняется сразу и навсегда. Перебор кнопок невозможен.
+    await tx.query(`UPDATE auth_challenges SET attempts=attempts+1, status='denied' WHERE id=$1`, [c.id]);
+    await writeAudit(tx, null, 'auth.challenge_denied', 'challenge', null, { challenge_id: c.id, purpose: c.purpose, reason: picked === 'deny' ? 'not_me' : 'wrong_number' });
+    return res('denied');
   });
 }
 
 // ───────────────────────────── сторона клиента ─────────────────────────────
 
+/** Данные для уведомления пользователя в Telegram о состоявшемся входе (только при первой выдаче, не при повторе). */
+export type LoginNotice = { tgId: number; summary: string | null; ipHint: string | null; at: Date };
 export type PollResult =
   | { status: 'pending' | 'denied' | 'expired' }
-  | { status: 'ok'; tokens: SessionTokens; replayed: boolean }
+  | { status: 'ok'; tokens: SessionTokens; replayed: boolean; notice?: LoginNotice }
   | { status: 'not_found' }                                   // неизвестный id, чужой секрет или не тот тип — не различаются
   | { status: 'failed' };                                     // подтверждено, но войти нельзя (например, пользователь заблокирован)
 
@@ -123,9 +127,9 @@ export async function pollLogin(id: string, pollSecret: string, ctx: Ctx): Promi
       if (c.expires_at <= now) { await tx.query(`UPDATE auth_challenges SET status='expired' WHERE id=$1`, [c.id]); return { status: 'expired' }; }
       const user = (await tx.query(`SELECT i.user_id FROM auth_identities i WHERE i.provider='telegram' AND i.provider_uid=$1 AND i.verified_at IS NOT NULL`, [String(c.tg_id)])).rows[0];
       if (!user) throw new SessionDeniedError();
-      const tokens = await createSession(user.user_id, { method: 'telegram_bot', deviceLabel: c.device_label ?? ctx.deviceLabel ?? undefined, ip: ctx.ip, userAgent: ctx.userAgent }, tx);
+      const tokens = await createSession(user.user_id, { method: 'telegram_bot', deviceLabel: c.client_summary ?? undefined, ip: ctx.ip, userAgent: c.user_agent ?? ctx.userAgent }, tx);
       await tx.query(`UPDATE auth_challenges SET status='consumed', consumed_at=$2, session_id=$3 WHERE id=$1`, [c.id, now, tokens.sessionId]);
-      return { status: 'ok', tokens, replayed: false };
+      return { status: 'ok', tokens, replayed: false, notice: { tgId: c.tg_id, summary: c.client_summary, ipHint: c.ip_hint, at: now } };
     });
   } catch (e) {
     if (e instanceof SessionDeniedError) return { status: 'failed' };
@@ -135,7 +139,7 @@ export async function pollLogin(id: string, pollSecret: string, ctx: Ctx): Promi
 
 export type LinkResult =
   | { status: 'pending' | 'denied' | 'expired' | 'not_found' }
-  | { status: 'ok'; created: boolean }
+  | { status: 'ok'; created: boolean; notice?: LoginNotice }
   | { status: 'conflict' | 'provider_already_linked' | 'blocked' };
 
 /**
@@ -154,7 +158,7 @@ export async function completeLink(id: string, pollSecret: string, userId: numbe
   try {
     const r = await linkIdentity(userId, 'telegram', c.tg_id, { verifiedVia: 'telegram_bot' });   // идемпотентно: повтор — «уже привязан к этому пользователю»
     await q(`UPDATE auth_challenges SET status='consumed', consumed_at=COALESCE(consumed_at,$2) WHERE id=$1 AND status='confirmed'`, [c.id, now]);
-    return { status: 'ok', created: r.created };
+    return { status: 'ok', created: r.created, notice: r.created ? { tgId: c.tg_id, summary: c.client_summary, ipHint: c.ip_hint, at: now } : undefined };
   } catch (e) {
     if (e instanceof IdentityConflictError) return { status: 'conflict' };
     if (e instanceof ProviderAlreadyLinkedError) return { status: 'provider_already_linked' };
@@ -181,7 +185,7 @@ export async function loginWithPayload(p: VerifiedPayload, ctx: Ctx): Promise<Pa
   const user = await resolveTelegramUser({ id: p.tg.id, username: p.tg.username, name: p.tg.name });
   const method: AuthMethod = p.kind === 'widget' ? 'telegram_widget' : 'telegram_miniapp';
   try {
-    return { ok: true, tokens: await createSession(user.id, { method, deviceLabel: cleanDeviceLabel(ctx.deviceLabel) ?? undefined, ip: ctx.ip, userAgent: ctx.userAgent }) };
+    return { ok: true, tokens: await createSession(user.id, { method, deviceLabel: ctx.deviceLabel ?? undefined, ip: ctx.ip, userAgent: ctx.userAgent }) };
   } catch (e) {
     if (e instanceof SessionDeniedError) return { ok: false, reason: 'denied' };
     throw e;

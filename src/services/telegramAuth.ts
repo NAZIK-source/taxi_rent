@@ -11,7 +11,10 @@ import { authNow } from './clock.js';
 export const WIDGET_MAX_AGE_SEC = 5 * 60;
 export const MINIAPP_MAX_AGE_SEC = 15 * 60;
 export const FUTURE_SKEW_SEC = 60;
-const MAX_FIELDS = 16, MAX_VALUE = 2048;
+/** Не больше 32 полей (initData растёт: signature, chat_instance, chat_type, start_param, receiver, chat, can_send_after, chat_join_request_query_id…); общий размер строки initData — до 8192 символов. */
+export const MAX_FIELDS = 32;                      // включая hash
+export const MAX_INIT_DATA_BYTES = 8192;
+const MAX_VALUE = 2048;
 
 export type TgProfile = { id: number; username: string | null; name: string | null };
 export type VerifiedPayload = { kind: 'widget' | 'miniapp'; tg: TgProfile; authDate: number; hash: string; replayKey: string };
@@ -64,7 +67,7 @@ export function verifyWidget(fields: Record<string, unknown>, botToken: string, 
 /** Mini App: строка initData (query-string) из Telegram.WebApp.initData. */
 export function verifyMiniApp(initData: unknown, botToken: string, now: Date = authNow()): VerifyResult {
   if (!botToken) return fail('no_token');
-  if (typeof initData !== 'string' || !initData || initData.length > 8192) return fail('bad_format');
+  if (typeof initData !== 'string' || !initData || Buffer.byteLength(initData, 'utf8') > MAX_INIT_DATA_BYTES) return fail('bad_format');
   const m = new Map<string, string>();
   let params: URLSearchParams;
   try { params = new URLSearchParams(initData); } catch { return fail('bad_format'); }

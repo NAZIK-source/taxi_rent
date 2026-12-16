@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { Bot } from 'grammy';
 import { z } from 'zod';
 import { FailureLimiter, authenticate } from './authGuard.js';
 import { listIdentities } from '../services/authIdentities.js';
@@ -17,7 +18,7 @@ const INVALID = { error: 'invalid_token' };           // единый ответ
  * API сессий. Ответы с токенами не кэшируются; токены не пишутся в логи (логгер выключен, тела запросов не логируются);
  * для обновления любая причина отказа (неизвестный, истёкший, отозванный, повторно использованный токен) возвращается одинаково.
  */
-export async function registerAuthRoutes(app: FastifyInstance) {
+export async function registerAuthRoutes(app: FastifyInstance, opts: { bot?: Bot } = {}) {
   const failures = new FailureLimiter();
   const needAuth = { preHandler: authenticate(failures, { jwtOnly: true }) };
   const sid = (req: FastifyRequest) => req.auth!.sessionId!;
@@ -72,5 +73,5 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     };
   });
 
-  await registerTelegramAuthRoutes(app, needAuth, failures);
+  await registerTelegramAuthRoutes(app, needAuth, failures, opts.bot);
 }

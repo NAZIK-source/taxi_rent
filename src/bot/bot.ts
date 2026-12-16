@@ -11,7 +11,9 @@ import { approveListing, rejectListing } from '../services/moderation.js';
 import { listAdminTelegramIds } from '../services/adminAuth.js';
 import { confirmPhoneViaTelegramContact, findUserByIdentity } from '../services/authIdentities.js';
 import { IdentityConflictError, InvalidIdentityError } from '../services/authErrors.js';
-import { challengeForStart, confirmChallengeByBot, START_TOKEN_RE, CHALLENGE_MAX_WRONG } from '../services/telegramLogin.js';
+import { challengeForStart, confirmChallengeByBot, START_TOKEN_RE } from '../services/telegramLogin.js';
+import { startMessage } from './authNotice.js';
+import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 
 type State = { step: string; data: Record<string, any> };
@@ -55,7 +57,7 @@ const ownerKeyboard = (l: any) => {
 
 /** /start <токен challenge> или нажатие кнопки с числом сверки. */
 const isAuthFlowUpdate = (ctx: any): boolean =>
-  /^\/start(@\w+)? [A-Za-z0-9_-]{43}$/.test(ctx.message?.text ?? '') || /^ac:[0-9a-f-]{36}:\d{2}$/.test(ctx.callbackQuery?.data ?? '');
+  /^\/start(@\w+)? [A-Za-z0-9_-]{43}$/.test(ctx.message?.text ?? '') || /^ac:[0-9a-f-]{36}:(\d{2}|no)$/.test(ctx.callbackQuery?.data ?? '');
 
 export function createBot(token: string) {
   const bot = new Bot(token);
@@ -127,21 +129,29 @@ export function createBot(token: string) {
     if ((await throttleHit(`tgstart:${ctx.from.id}`, 10 * 60_000)) > 20) return invalid();
     const info = await challengeForStart(payload);
     if (!info) return invalid();
-    const kb = new InlineKeyboard();
-    for (const n of info.options) kb.text(String(n), `ac:${info.id}:${n}`);
-    const what = info.purpose === 'link' ? '🔗 Привязка этого Telegram к вашему аккаунту TaxiRent' : '🔐 Вход в TaxiRent';
-    const dev = info.deviceLabel ? `\nУстройство: ${info.deviceLabel}` : '';
-    await ctx.reply(`${what}${dev}\n\nВыберите число, которое показано на экране входа. Если вы ничего не запрашивали — просто закройте это сообщение.`, { reply_markup: kb });
+    const m = startMessage(info);
+    await ctx.reply(m.text, { reply_markup: m.kb });
   }
-  bot.callbackQuery(/^ac:([0-9a-f-]{36}):(\d{2})$/, async (ctx) => {
-    const { result: r, purpose } = await confirmChallengeByBot(ctx.match[1], ctx.from.id, Number(ctx.match[2]));
+  bot.callbackQuery(/^ac:([0-9a-f-]{36}):(\d{2}|no)$/, async (ctx) => {
+    const picked = ctx.match[2] === 'no' ? 'deny' : Number(ctx.match[2]);
+    const { result: r, purpose } = await confirmChallengeByBot(ctx.match[1], ctx.from.id, picked);
     // Вход: аккаунт создаётся (или находится) ТОЛЬКО после верного числа; привязка к существующему аккаунту новый аккаунт не создаёт.
     if (r === 'confirmed' && purpose === 'login') await upsertTelegramUser({ id: ctx.from.id, username: ctx.from.username, name: [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') });
     const done = (t: string) => ctx.editMessageText(t).catch(() => {});
     if (r === 'confirmed') { await ctx.answerCallbackQuery({ text: 'Подтверждено' }); return done('✅ Подтверждено. Вернитесь на сайт или в приложение.'); }
-    if (r === 'wrong') return ctx.answerCallbackQuery({ text: 'Неверное число. Сверьте с экраном входа.', show_alert: true });
-    if (r === 'denied') { await ctx.answerCallbackQuery({ text: 'Вход отклонён', show_alert: true }); return done(`⛔ Слишком много неверных попыток (${CHALLENGE_MAX_WRONG}). Начните вход заново.`); }
+    if (r === 'denied') {
+      await ctx.answerCallbackQuery({ text: picked === 'deny' ? 'Запрос отклонён' : 'Неверное число — запрос отклонён', show_alert: true });
+      return done(picked === 'deny' ? '⛔ Запрос отклонён. Если вы его не начинали — ничего больше делать не нужно.' : '⛔ Неверное число — запрос отклонён. Если вы не начинали вход, всё в порядке; иначе начните вход заново.');
+    }
     await ctx.answerCallbackQuery({ text: 'Ссылка устарела', show_alert: true });
+  });
+
+  // «Завершить все сессии» из уведомления о входе: только для самого владельца Telegram-аккаунта.
+  bot.callbackQuery('la', async (ctx) => {
+    const u = await me(ctx);
+    const n = await revokeAllSessions(u.id);
+    await ctx.answerCallbackQuery({ text: 'Сессии завершены', show_alert: true });
+    await ctx.editMessageText(`🚪 Все сессии завершены (${n}). При необходимости войдите заново.`).catch(() => {});
   });
 
   bot.on('message:contact', async (ctx) => {
