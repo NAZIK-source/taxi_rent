@@ -30,9 +30,12 @@ test('админ-API: нет токена / мусор / токен не-адм�
   assert.equal((await go({ authorization: 'Bearer nope' })).statusCode, 401);
   assert.equal((await go({ authorization: 'Bearer trx_' + 'A'.repeat(43) })).statusCode, 401);
   const t = await createAdminToken(admin.user.id, 'x');
-  await q(`UPDATE users SET role='owner' WHERE id=$1`, [admin.user.id]);
+  // роль снимается через user_roles (понижение users.role напрямую запрещено); пока есть второй админ — это разрешено
+  const second = await makeAdmin(700077);
+  await q(`DELETE FROM user_roles WHERE user_id=$1 AND role='admin'`, [admin.user.id]);
   assert.equal((await go({ authorization: `Bearer ${t.token}` })).statusCode, 401, 'снят статус админа → токен не работает');
-  await q(`UPDATE users SET role='admin' WHERE id=$1`, [admin.user.id]);
+  await q(`INSERT INTO user_roles (user_id, role, granted_via) VALUES ($1,'admin','test')`, [admin.user.id]);
+  void second;
   assert.equal((await go(admin.headers)).statusCode, 200);
 });
 

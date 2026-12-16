@@ -37,3 +37,8 @@
 по всем таблицам, удаляет её; код выхода ≠ 0 при расхождении. Запускайте по cron ежедневно и храните копии вне сервера.
 
 **Очередь публикаций в канал.** `GET /api/admin/channel-jobs?status=failed`, повтор: `POST /api/admin/channel-jobs/:listingId/retry`.
+
+## Миграции авторизации (этап 1.1)
+`004_auth_roles_identities`, `005_auth_sessions`, `006_auth_challenges` — только добавляют таблицы/триггеры; `users`, `telegram_accounts`, `api_tokens` не меняются.
+Откат (на копии БД, затем при необходимости на боевой после бэкапа): `for n in 006 005 004; do psql -v ON_ERROR_STOP=1 -1 -f db/rollback/${n}_down.sql "$DATABASE_URL"; done`.
+Перед миграцией на боевой БД: `bash scripts/backup.sh`, затем `bash scripts/verify-restore.sh <дамп>`.
