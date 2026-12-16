@@ -50,3 +50,19 @@
 - **Refresh Token** — 256 бит (`rt_…`), в БД только SHA-256. Бездействие 30 дней, абсолютный срок сессии 90 дней (не продлевается). Ротация при каждом обновлении, `request_id` (uuid) обязателен: повтор той же операции в течение 5 минут возвращает тот же токен (потеря ответа), любое другое повторное использование отзывает сессию.
 - **Ключи** — только окружение: `AUTH_JWT_KEYS=kid2:секрет,kid1:секрет` (первый подписывает, остальные только проверяют; секрет ≥ 32 символов) и `AUTH_REFRESH_KEY` (≥ 32 символов; смена отзывает все refresh-токены). Ротация JWT-ключа: добавить новый первым → через 15 минут убрать старый. В production ключи обязательны.
 - **API**: `POST /api/auth/refresh`, `POST /api/auth/logout`, `POST /api/auth/logout-all`, `GET /api/auth/sessions`, `DELETE /api/auth/sessions/:id`, `GET /api/me`. Админ-API принимает JWT-сессии и прежние `trx_`-токены; права: moderator — очередь, одобрить/отклонить, блокировка объявлений, фото; admin — всё.
+
+## Вход через Telegram (этап 1.4)
+Три способа входа создают одну и ту же сессию (этап 1.3, `auth_sessions`), аккаунт один: `resolveTelegramUser` находит или создаёт его по Telegram ID.
+Требуются `BOT_TOKEN` и `BOT_USERNAME` (имя бота без `@`). Без них Widget/Mini App отвечают 503.
+
+| Способ | Эндпоинты | Проверки |
+|---|---|---|
+| Deep-link через бота | `POST /api/auth/telegram/challenge` → ссылка `t.me/<bot>?start=…`, `match_number`, `poll_secret`; `POST …/challenge/:id/poll` | в БД только хэши; в боте 3 кнопки с числами, верное — на экране клиента; 3 ошибки → отказ; TTL 5 мин; итог выдаётся один раз; потерянный ответ опроса можно повторить 5 мин, пока нет первой ротации |
+| Login Widget | `POST /api/auth/telegram/widget` (поля виджета как есть) | HMAC с ключом SHA256(токен бота); `auth_date` ≤ 5 мин; одноразовость (`telegram_auth_replay`) |
+| Mini App | `POST /api/auth/telegram/miniapp` `{init_data}` | HMAC с ключом HMAC("WebAppData", токен); `auth_date` ≤ 15 мин; одноразовость |
+
+Привязка Telegram к существующему аккаунту — только из действующей JWT-сессии, вход в которой не старше 15 минут (иначе `403 step_up_required`; нужен новый вход):
+`POST /api/auth/telegram/link/challenge` + `…/link/challenge/:id/complete`, `…/link/widget`, `…/link/miniapp`. Отвязка: `DELETE /api/auth/identities/telegram` (последний способ входа не отвязывается).
+Telegram ID другого аккаунта → `409 identity_conflict`; автоматического объединения по имени/телефону нет.
+Любая неудача входа — `401 {"error":"auth_failed"}`: причина и существование аккаунта не раскрываются. Счётчики неудач — в БД (`auth_throttle`).
+Для Widget используйте режим JS-callback + POST (не `data-auth-url`): подписанные данные не должны попадать в URL и журналы.
