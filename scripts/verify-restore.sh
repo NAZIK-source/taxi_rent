@@ -6,8 +6,11 @@ set -euo pipefail
 : "${DATABASE_URL:?нужна DATABASE_URL}"
 dump="${1:?укажите файл дампа}"
 tmp="restore_check_$$_$(date +%s)"
-admin_url="$(echo "$DATABASE_URL" | sed -E 's#/[^/?]+(\?.*)?$#/postgres#')"
-tmp_url="$(echo "$DATABASE_URL" | sed -E "s#/[^/?]+(\?.*)?\$#/$tmp#")"
+# Меняем только имя БД в URL; все параметры подключения после «?» (sslmode, sslrootcert, connect_timeout…) сохраняются.
+with_db() { echo "$DATABASE_URL" | sed -E "s#/[^/?]+(\?.*)?\$#/$1\1#"; }
+admin_url="$(with_db postgres)"
+tmp_url="$(with_db "$tmp")"
+if [ "${VERIFY_DRY_URLS:-}" = 1 ]; then echo "$admin_url"; echo "$tmp_url"; exit 0; fi
 cleanup() { psql "$admin_url" -qc "DROP DATABASE IF EXISTS \"$tmp\"" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 psql "$admin_url" -qc "CREATE DATABASE \"$tmp\"" >/dev/null

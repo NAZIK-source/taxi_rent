@@ -196,8 +196,10 @@ check('API: просмотры не накручиваются повторны�
 
 const inj = await app.inject({ url: `/api/listings?city=${encodeURIComponent("' OR 1=1 --")}&make=${encodeURIComponent("x'; DROP TABLE listings;--")}` });
 check('API: SQL-инъекции через фильтры не проходят', inj.statusCode === 200 && inj.json().total === 0 && !!(await q(`SELECT to_regclass('listings') r`))[0].r);
-const wild = (await app.inject({ url: '/api/listings?make=%25&limit=50' })).json();
-check('API: спецсимволы LIKE в фильтрах экранируются', wild.total === 0, `make=% вернул ${wild.total} объявл.`);
+const all = (await app.inject({ url: '/api/listings?limit=50' })).json();
+const wild = (await app.inject({ url: '/api/listings?model=%25&limit=50' })).json();
+const wild2 = (await app.inject({ url: '/api/listings?model=_&limit=50' })).json();
+check('API: спецсимволы LIKE в model экранируются (% и _), проверка не пустая', all.total > 0 && wild.total === 0 && wild2.total === 0, `опубликовано ${all.total}; model=% → ${wild.total}; model=_ → ${wild2.total}`);
 
 // ============ 12. Конфигурация (статический разбор) ============
 const fs = await import('node:fs');

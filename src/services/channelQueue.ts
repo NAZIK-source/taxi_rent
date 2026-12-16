@@ -76,11 +76,21 @@ export async function runJob(api: Api, job: Job): Promise<JobOutcome> {
     const attempts = job.attempts + 1;
     const dead = info.permanent || attempts >= MAX_ATTEMPTS;
     const delay = info.retryAfterSec ?? backoffSec(attempts);
-    await q(
-      `UPDATE channel_jobs SET status = $2::job_status, attempts = $3, last_error = $4, locked_at = NULL,
-         next_attempt_at = now() + make_interval(secs => $5), updated_at = now() WHERE listing_id = $1`,
-      [job.listing_id, dead ? 'failed' : 'pending', attempts, info.message.slice(0, 500), delay],
+    // Если пока шла эта попытка пришёл более свежий запрос (version изменилась), ошибка относится к устаревшей версии:
+    // не помечаем задачу failed и не откладываем её backoff'ом — свежая версия получает чистую попытку сразу.
+    const r = await q<{ superseded: boolean }>(
+      `UPDATE channel_jobs SET
+         status = CASE WHEN version <> $6 THEN 'pending'::job_status WHEN $2::boolean THEN 'failed'::job_status ELSE 'pending'::job_status END,
+         attempts = CASE WHEN version <> $6 THEN 0 ELSE $3 END,
+         next_attempt_at = CASE WHEN version <> $6 THEN now() ELSE now() + make_interval(secs => $5) END,
+         last_error = $4, locked_at = NULL, updated_at = now()
+       WHERE listing_id = $1 RETURNING (version <> $6) AS superseded`,
+      [job.listing_id, dead, attempts, info.message.slice(0, 500), delay, job.version],
     );
+    if (r[0]?.superseded) {
+      console.error(`channel job ${job.listing_id}: попытка не удалась (${info.message}), но пришла новая версия — повтор сразу`);
+      return 'requeued';
+    }
     console.error(`channel job ${job.listing_id}: ${dead ? 'FAILED' : 'retry in ' + delay + 's'} — ${info.message}`);
     return dead ? 'failed' : 'retry';
   }

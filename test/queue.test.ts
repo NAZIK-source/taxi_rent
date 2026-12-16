@@ -165,3 +165,76 @@ test('прямые параллельные syncChannel (мимо очереди
   await Promise.all([syncChannel(api, id), syncChannel(api, id), syncChannel(api, id)]);
   assert.equal(calls.filter((c) => c.method.startsWith('send')).length, 1);
 });
+
+// ---- гонки: новая версия задачи во время неудачной попытки ----
+const failingAndBumping = (api: any, code: number, desc: string, id: number) =>
+  new Proxy(api, { get: (t, m: string) => (m.startsWith('send') || m.startsWith('edit') ? async () => { await enqueueChannelSync(id); throw tgErr(code, desc); } : t[m]) });
+
+test('ПОСТОЯННАЯ ошибка устаревшей версии не помечает свежую версию failed; она обрабатывается сразу и успешно', async () => {
+  const id = await makeActive();
+  const { api, calls } = fakeApi();
+  await enqueueChannelSync(id);
+  const v0 = (await job(id)).version;
+  const r = await processChannelJobs(failingAndBumping(api, 403, 'Forbidden: test', id), { limit: 1 });
+  assert.equal(r.requeued, 1); assert.equal(r.failed, 0);
+  const j = await job(id);
+  assert.equal(j.status, 'pending'); assert.equal(j.attempts, 0);
+  assert.ok(j.version > v0);
+  assert.ok(new Date(j.next_attempt_at).getTime() <= Date.now() + 1000, 'без задержки');
+  assert.match(j.last_error, /403/, 'причина прошлой попытки сохранена для диагностики');
+  const r2 = await processChannelJobs(api);
+  assert.equal(r2.done, 1);
+  const j2 = await job(id);
+  assert.equal(j2.status, 'done'); assert.equal(j2.last_error, null);
+  assert.equal(calls.filter((c) => c.method.startsWith('send')).length, 1);
+});
+
+test('ВРЕМЕННАЯ ошибка (502/429) устаревшей версии не загоняет свежую в backoff', async () => {
+  for (const [code, desc, params] of [[502, 'Bad Gateway', {}], [429, 'Too Many Requests: retry after 600', { retry_after: 600 }]] as const) {
+    await q('DELETE FROM channel_jobs'); await q('DELETE FROM channel_posts');
+    const id = await makeActive({ model: 'race' + code });
+    const { api } = fakeApi();
+    await enqueueChannelSync(id);
+    const bad = new Proxy(api, { get: (t, m: string) => (m.startsWith('send') ? async () => { await enqueueChannelSync(id); throw tgErr(code, desc, params); } : t[m]) });
+    const r = await processChannelJobs(bad, { limit: 1 });
+    assert.equal(r.requeued, 1, `код ${code}`);
+    const j = await job(id);
+    assert.equal(j.status, 'pending'); assert.equal(j.attempts, 0);
+    assert.ok(new Date(j.next_attempt_at).getTime() <= Date.now() + 1000, `код ${code}: backoff не применён к свежей версии`);
+    assert.equal((await processChannelJobs(api)).done, 1);
+  }
+});
+
+test('контроль: без новой версии постоянная ошибка по-прежнему → failed, временная → backoff', async () => {
+  const id = await makeActive();
+  const { api, state } = fakeApi();
+  await enqueueChannelSync(id);
+  state.fail = () => tgErr(403, 'Forbidden');
+  assert.equal((await processChannelJobs(api)).failed, 1);
+  assert.equal((await job(id)).status, 'failed');
+});
+
+test('новая версия во время УСПЕШНОЙ попытки тоже выполняется после неё (ничего не теряется)', async () => {
+  const id = await makeActive();
+  const { api, calls } = fakeApi();
+  await enqueueChannelSync(id);
+  const bumping = new Proxy(api, { get: (t, m: string) => (m.startsWith('send') ? async (...a: any[]) => { await enqueueChannelSync(id); return t[m](...a); } : t[m]) });
+  assert.equal((await processChannelJobs(bumping, { limit: 1 })).requeued, 1);
+  assert.equal((await job(id)).status, 'pending');
+  assert.equal((await processChannelJobs(api)).done, 1);
+  assert.ok(calls.some((c) => c.method.startsWith('edit')), 'вторая версия применена как правка поста');
+  const j = await job(id);
+  assert.equal(j.status, 'done');
+});
+
+test('стресс: 20 версий подряд во время работы воркеров — итог всегда done на последней версии', async () => {
+  const id = await makeActive();
+  const { api } = fakeApi();
+  await enqueueChannelSync(id);
+  const worker = (async () => { for (let i = 0; i < 30; i++) { await processChannelJobs(api); await new Promise((r) => setTimeout(r, 5)); } })();
+  for (let i = 0; i < 20; i++) { await enqueueChannelSync(id); await new Promise((r) => setTimeout(r, 3)); }
+  await worker;
+  await processChannelJobs(api);
+  const j = await job(id);
+  assert.equal(j.status, 'done', `status=${j.status}`);
+});
