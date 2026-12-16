@@ -1,0 +1,8 @@
+{
+  "name": "oidc-probe-deploy",
+  "private": true,
+  "type": "module",
+  "description": "Только зависимости OIDC-пробы (тестовый бот). Версии зафиксированы точно и совпадают с теми, на которых пройдены selftest и e2e-fake.",
+  "engines": { "node": ">=24.24.0 <25" },
+  "dependencies": { "jose": "6.3.1", "tsx": "4.23.16" }
+}

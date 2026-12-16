@@ -2,6 +2,8 @@
 import { createRemoteJWKSet, jwtVerify, decodeProtectedHeader, type JWTPayload } from 'jose';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 const e = (k: string, d = '') => process.env[k] ?? d;
 export const cfg = {
@@ -12,6 +14,8 @@ export const cfg = {
   algs: e('OIDC_TEST_ALLOWED_ALGS', 'RS256,ES256,EdDSA,ES256K')!.split(',').map((s) => s.trim()).filter(Boolean),
   scope: e('OIDC_TEST_SCOPE', 'openid profile')!, tol: Number(e('OIDC_TEST_CLOCK_TOLERANCE_SEC', '60')), maxAge: Number(e('OIDC_TEST_MAX_TOKEN_AGE_SEC', '600')),
   dbUrl: e('OIDC_TEST_DATABASE_URL', ''),
+  outDir: e('OIDC_TEST_OUT_DIR', ''),
+  keepRaw: e('OIDC_TEST_KEEP_RAW', '') === '1',   // только для локальной отладки: сохранять значения id/sub без маскирования
 };
 
 export function requireTestConfig(need: ('clientId' | 'secret' | 'origin' | 'redirect')[]) {
@@ -28,6 +32,18 @@ export function assertTestDb(url: string) {
 export const b64u = (b: Buffer) => b.toString('base64url');
 export const newRandom = () => b64u(randomBytes(32));
 export const pkceChallenge = (verifier: string) => b64u(createHash('sha256').update(verifier).digest());
+
+/** Обезличивание: значение превращается в маску + длину + короткий хэш (хэш позволяет владельцу теста сверить своё значение). */
+export const sha12 = (v: unknown) => createHash('sha256').update(String(v)).digest('hex').slice(0, 12);
+export function mask(v: unknown): string {
+  if (v === undefined || v === null) return 'нет';
+  const t = String(v); if (cfg.keepRaw) return t;
+  const m = t.length <= 4 ? '*'.repeat(t.length) : t.slice(0, 2) + '*'.repeat(Math.min(t.length - 4, 12)) + t.slice(-2);
+  return `${m} (тип ${typeof v}, длина ${t.length}, sha256:${sha12(t)})`;
+}
+const PERSONAL = new Set(['name', 'given_name', 'family_name', 'preferred_username', 'picture', 'phone_number', 'phone_number_verified']);
+const SECRETISH = new Set(['nonce']);
+const IDLIKE = new Set(['id', 'sub', 'jti']);
 
 export type Check = { name: string; ok: boolean; detail?: string };
 export type Report = { at: string; flow: string; header?: Record<string, unknown>; claimKeys?: string[]; claims?: Record<string, unknown>; checks: Check[]; telegramId?: string | null; findings: string[] };
@@ -61,7 +77,7 @@ export async function inspectIdToken(idToken: string, opt: { flow: string; expec
   else if (Array.isArray(p.aud) && p.aud.length > 1) add('azp обязателен при нескольких aud', false);
   else r.findings.push('azp в токене отсутствует (для одного aud допустимо)');
   if (typeof p.exp === 'number' && typeof p.iat === 'number') add('срок жизни exp−iat ≤ 24 ч и > 0', p.exp - p.iat > 0 && p.exp - p.iat <= 86400, `${p.exp - p.iat}s`);
-  r.findings.push(`jti ${p.jti === undefined ? 'отсутствует → ключ одноразовости строим из claims' : 'присутствует: ' + String(p.jti).slice(0, 8) + '…'}; replayKey=${replayKey(p as any).slice(0, 16)}…`);
+  r.findings.push(`jti ${p.jti === undefined ? 'отсутствует → ключ одноразовости строим из claims' : 'присутствует: ' + mask(p.jti)}; replayKey=${replayKey(p as any).slice(0, 16)}…`);
   // aud/Client ID/Bot ID
   const audList = Array.isArray(p.aud) ? p.aud : [p.aud];
   r.findings.push(`aud=${JSON.stringify(p.aud)}; Client ID совпадает с aud: ${audList.map(String).includes(cfg.clientId!)}; Bot ID совпадает с aud: ${cfg.botId ? audList.map(String).includes(cfg.botId) : 'OIDC_TEST_BOT_ID не задан'}`);
@@ -71,12 +87,12 @@ export async function inspectIdToken(idToken: string, opt: { flow: string; expec
   else r.findings.push(`Поток без серверного nonce: claim nonce ${p.nonce === undefined ? 'отсутствует' : 'присутствует (значение не контролируется сервером)'}`);
   // sub vs id (не считаем их взаимозаменяемыми)
   const rawId = (p as any).id, sub = p.sub;
-  r.findings.push(`sub: тип=${typeof sub}, значение=${JSON.stringify(sub)}`);
-  r.findings.push(`id: тип=${typeof rawId}, значение=${JSON.stringify(rawId)}`);
+  r.findings.push(`sub: ${mask(sub)}`);
+  r.findings.push(`id: ${mask(rawId)}`);
   if (rawId === undefined) r.findings.push('claim id ОТСУТСТВУЕТ (нужен scope profile) — Telegram ID определить нельзя');
   else {
     const idStr = String(rawId);
-    add('id — положительное целое ≤ 2^53−1 (без потери точности)', typeof rawId === 'number' ? Number.isSafeInteger(rawId) && rawId > 0 : /^[1-9][0-9]{0,18}$/.test(idStr), idStr);
+    add('id — положительное целое ≤ 2^53−1 (без потери точности)', typeof rawId === 'number' ? Number.isSafeInteger(rawId) && rawId > 0 : /^[1-9][0-9]{0,18}$/.test(idStr), `тип ${typeof rawId}, длина ${idStr.length}`);
     add('id подходит под CHECK auth_identities (^[1-9][0-9]{0,18}$)', /^[1-9][0-9]{0,18}$/.test(idStr));
     r.telegramId = idStr;
   }
@@ -95,13 +111,26 @@ export function replayKey(p: JWTPayload & Record<string, unknown>): string {
   return createHash('sha256').update(canon).digest('hex');
 }
 
-export function saveReport(r: Report) {
-  mkdirSync(new URL('./out/', import.meta.url), { recursive: true });
-  const f = new URL(`./out/${r.flow}-${Date.now()}.json`, import.meta.url);
-  writeFileSync(f, JSON.stringify(r, null, 2)); // токен и секрет не сохраняются, только заголовок, claims и результаты проверок
-  return f.pathname;
+/** Безопасное для хранения представление отчёта: персональные данные и одноразовые значения не раскрываются. */
+export function publicView(r: Report): Report {
+  const claims: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(r.claims ?? {})) {
+    if (PERSONAL.has(k)) claims[k] = { present: true, length: String(v).length };
+    else if (SECRETISH.has(k)) claims[k] = { present: true, length: String(v).length };
+    else if (IDLIKE.has(k)) claims[k] = mask(v);
+    else claims[k] = v;
+  }
+  return { ...r, claims, telegramId: r.telegramId ? mask(r.telegramId) : null };
 }
-export function printReport(r: Report) {
+const outBase = () => cfg.outDir || join(fileURLToPath(new URL('.', import.meta.url)), 'out');
+export function saveReport(r: Report) {
+  const dir = outBase(); mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const f = join(dir, `${r.flow.replace(/[^A-Za-z0-9._-]/g, '_')}-${Date.now()}.json`);
+  writeFileSync(f, JSON.stringify(publicView(r), null, 2), { mode: 0o600 });   // без токенов, секретов, code, verifier, state и nonce; персональные данные обезличены
+  return f;
+}
+export function printReport(r0: Report) {
+  const r = publicView(r0);
   console.log(`\n=== ${r.flow} @ ${r.at}`);
   console.log('header:', JSON.stringify(r.header)); console.log('claims:', r.claimKeys?.join(', '));
   for (const c of r.checks) console.log(`${c.ok ? 'OK  ' : 'FAIL'} ${c.name}${c.detail ? ' — ' + c.detail : ''}`);
