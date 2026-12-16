@@ -11,11 +11,9 @@ import {
 } from '../services/listings.js';
 import { approveListing, blockListing, blockUser, getStats, listAudit, listPending, rejectListing, retryChannelJob, unblockUser } from '../services/moderation.js';
 import { listJobs } from '../services/channelQueue.js';
-import { verifyAdminToken } from '../services/adminAuth.js';
+import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
-const FAIL_LIMIT = 10;                 // неудачных попыток входа админа с одного IP…
-const FAIL_WINDOW_MS = 15 * 60_000;    // …за 15 минут, после чего IP блокируется до конца окна
 
 function corsAllowed(origin: string): boolean {
   const list = new Set(config.corsOrigins);
@@ -116,56 +114,42 @@ export function buildServer(bot?: Bot) {
 
   // ---------- админ (без CORS; Bearer-токен конкретного администратора) ----------
   app.register(async (admin) => {
-    const failures = new Map<string, { n: number; reset: number }>();
+    // Единый middleware: JWT-сессия или прежний trx_-токен; роли — из user_roles. Права по маршрутам: матрица ниже.
+    admin.addHook('preHandler', authenticate(new FailureLimiter()));
+    const ADMIN = { preHandler: requireRoles('admin') };
+    const STAFF = { preHandler: requireRoles('admin', 'moderator') };   // модератор: очередь, одобрить/отклонить, блокировка объявления, фото
 
-    admin.addHook('preHandler', async (req: FastifyRequest, reply: FastifyReply) => {
-      const now = Date.now();
-      const f = failures.get(req.ip);
-      if (f && f.reset > now && f.n >= FAIL_LIMIT) return reply.code(429).send({ error: 'Слишком много неудачных попыток' });
-
-      const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? '');
-      const who = m ? await verifyAdminToken(m[1]) : null;
-      if (!who) {
-        const cur = f && f.reset > now ? f : { n: 0, reset: now + FAIL_WINDOW_MS };
-        cur.n++;
-        failures.set(req.ip, cur);
-        return reply.code(401).send({ error: 'Нет доступа' });
-      }
-      failures.delete(req.ip);
-      (req as any).adminId = who.userId;
-    });
-
-    const adminId = (req: FastifyRequest): number => (req as any).adminId;
+    const adminId = (req: FastifyRequest): number => req.auth!.userId;
     const idOf = (req: FastifyRequest) => z.coerce.number().int().positive().parse((req.params as any).id);
     const reason = (req: FastifyRequest) => z.object({ reason: z.string().trim().min(3).max(500) }).parse(req.body).reason;
     const notFound = (reply: FastifyReply, msg: string) => reply.code(404).send({ error: msg });
 
-    admin.get('/api/admin/pending', async () => ({ items: await listPending() }));
-    admin.get('/api/admin/stats', async () => getStats());
-    admin.get('/api/admin/audit', async (req) => {
+    admin.get('/api/admin/pending', STAFF, async () => ({ items: await listPending() }));
+    admin.get('/api/admin/stats', ADMIN, async () => getStats());
+    admin.get('/api/admin/audit', ADMIN, async (req) => {
       const { limit, entity } = z.object({ limit: z.coerce.number().int().min(1).max(500).default(100), entity: z.string().max(30).optional() }).parse(req.query);
       return { items: await listAudit(limit, entity) };
     });
-    admin.get('/api/admin/channel-jobs', async (req) => {
+    admin.get('/api/admin/channel-jobs', ADMIN, async (req) => {
       const { status } = z.object({ status: z.enum(['pending', 'processing', 'done', 'failed']).optional() }).parse(req.query);
       return { items: await listJobs(status) };
     });
-    admin.post('/api/admin/channel-jobs/:id/retry', async (req, reply) =>
+    admin.post('/api/admin/channel-jobs/:id/retry', ADMIN, async (req, reply) =>
       (await retryChannelJob(idOf(req), adminId(req))) ? { ok: true } : notFound(reply, 'Нет упавшей задачи'));
 
-    admin.post('/api/admin/listings/:id/approve', async (req, reply) =>
+    admin.post('/api/admin/listings/:id/approve', STAFF, async (req, reply) =>
       (await approveListing(idOf(req), adminId(req), bot?.api)) ? { ok: true } : notFound(reply, 'Не на модерации'));
-    admin.post('/api/admin/listings/:id/reject', async (req, reply) =>
+    admin.post('/api/admin/listings/:id/reject', STAFF, async (req, reply) =>
       (await rejectListing(idOf(req), adminId(req), reason(req), bot?.api)) ? { ok: true } : notFound(reply, 'Не на модерации'));
-    admin.post('/api/admin/listings/:id/block', async (req, reply) =>
+    admin.post('/api/admin/listings/:id/block', STAFF, async (req, reply) =>
       (await blockListing(idOf(req), adminId(req), reason(req))) ? { ok: true } : notFound(reply, 'Не найдено'));
-    admin.post('/api/admin/users/:id/block', async (req, reply) =>
+    admin.post('/api/admin/users/:id/block', ADMIN, async (req, reply) =>
       (await blockUser(idOf(req), adminId(req), reason(req))) ? { ok: true } : notFound(reply, 'Не найден, уже заблокирован или администратор'));
-    admin.post('/api/admin/users/:id/unblock', async (req, reply) =>
+    admin.post('/api/admin/users/:id/unblock', ADMIN, async (req, reply) =>
       (await unblockUser(idOf(req), adminId(req))) ? { ok: true } : notFound(reply, 'Не заблокирован'));
 
     // Админ видит фото любых объявлений (для модерации).
-    admin.get('/api/admin/photos/:id', async (req, reply) => sendTelegramPhoto(bot, await getPhoto(idOf(req), true), reply, false));
+    admin.get('/api/admin/photos/:id', STAFF, async (req, reply) => sendTelegramPhoto(bot, await getPhoto(idOf(req), true), reply, false));
   });
 
   return app;
