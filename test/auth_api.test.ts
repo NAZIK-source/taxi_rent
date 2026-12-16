@@ -247,3 +247,107 @@ test('Cache-Control: no-store на всех ответах сессионных 
   const u = await mk(); const t = await login(u.id);
   for (const r of [await call('GET', '/api/me', { token: t.accessToken }), await call('GET', '/api/auth/sessions', { token: t.accessToken }), await call('GET', '/api/me'), await refresh('bad')]) assert.equal(r.headers['cache-control'], 'no-store');
 });
+
+// ───── Дополнительная проверка 1.3: контракт refresh, восстановление после потери ответа, границы сроков ─────
+
+const rawRefresh = (headers: Record<string, string>, payload: any) =>
+  app.inject({ method: 'POST', url: '/api/auth/refresh', headers, payload, remoteAddress: ip() });
+
+test('refresh не требует Access Token: истёкший, мусорный и чужой Authorization не влияют; trx_ не заменяет refresh', async () => {
+  const u = await mk(); const t = await login(u.id);
+  setAuthClockOffset(16 * 60_000);
+  assert.equal((await call('GET', '/api/me', { token: t.accessToken })).statusCode, 401, 'access истёк');
+  const r1 = await rawRefresh(bearer(t.accessToken), { refresh_token: t.refreshToken, request_id: randomUUID() });   // истёкший access в заголовке
+  assert.equal(r1.statusCode, 200);
+  const r2 = await rawRefresh({ authorization: 'Bearer garbage' }, { refresh_token: r1.json().refresh_token, request_id: randomUUID() });
+  assert.equal(r2.statusCode, 200, 'мусор в Authorization игнорируется');
+  const adm = await makeAdmin(790010);
+  const r3 = await rawRefresh(adm.headers, { refresh_token: 'rt_' + 'A'.repeat(43), request_id: randomUUID() });
+  assert.equal(r3.statusCode, 401, 'trx_ не подменяет проверку refresh-токена');
+  assert.deepEqual(r3.json(), { error: 'invalid_token' });
+  assert.equal((await rawRefresh(adm.headers, { request_id: randomUUID() })).statusCode, 401, 'без refresh_token — отказ, trx_ не помогает');
+  // доступ по новому access после истёкшего старого
+  assert.equal((await call('GET', '/api/me', { token: r2.json().access_token })).statusCode, 200);
+});
+
+test('контракт request_id: обязателен, только UUID; регистр не важен; без него — 401 invalid_token', async () => {
+  const u = await mk(); const t = await login(u.id);
+  for (const bad of [undefined, '', 'abc', 123, null, '11111111-1111-1111-1111-11111111111']) {
+    const r = await rawRefresh({}, { refresh_token: t.refreshToken, request_id: bad });
+    assert.equal(r.statusCode, 401, String(bad)); assert.deepEqual(r.json(), { error: 'invalid_token' });
+  }
+  const rid = randomUUID();
+  const a = await refresh(t.refreshToken, rid.toUpperCase() as any);
+  const b = await refresh(t.refreshToken, rid.toLowerCase() as any);
+  assert.equal(a.statusCode, 200); assert.equal(b.statusCode, 200);
+  assert.equal(a.json().refresh_token, b.json().refresh_token, 'UUID в разном регистре — та же операция');
+});
+
+test('повтор после «перезапуска»: новый экземпляр сервера, тот же refresh+request_id → тот же результат; окно 5 минут считается от первой ротации', async () => {
+  const u = await mk(); const t = await login(u.id); const rid = randomUUID();
+  const first = await refresh(t.refreshToken, rid);
+  const app2 = buildServer();                                        // «процесс перезапущен»: состояния в памяти нет
+  const again = await app2.inject({ method: 'POST', url: '/api/auth/refresh', payload: { refresh_token: t.refreshToken, request_id: rid }, remoteAddress: ip() });
+  assert.equal(again.statusCode, 200);
+  assert.equal(again.json().refresh_token, first.json().refresh_token);
+  assert.equal(again.json().refresh_expires_at, first.json().refresh_expires_at, 'срок refresh не продлевается повтором');
+  assert.equal(again.json().session_expires_at, first.json().session_expires_at);
+  await app2.close();
+  const st = (await q(`SELECT s.generation, (SELECT count(*)::int FROM refresh_tokens WHERE session_id=s.id) n FROM auth_sessions s WHERE s.user_id=$1`, [u.id]))[0];
+  assert.deepEqual([st.generation, st.n], [1, 2], 'повторы не плодят токены');
+  // граница окна: +4:50 ещё можно, +5:10 — уже reuse
+  setAuthClockOffset(4 * 60_000 + 50_000);
+  assert.equal((await refresh(t.refreshToken, rid)).statusCode, 200);
+  setAuthClockOffset(5 * 60_000 + 10_000);
+  assert.equal((await refresh(t.refreshToken, rid)).statusCode, 401);
+  assert.equal((await refresh(first.json().refresh_token)).statusCode, 401, 'сессия отозвана (refresh_reuse)');
+  assert.equal((await q(`SELECT revoke_reason r FROM auth_sessions WHERE user_id=$1`, [u.id]))[0].r, 'refresh_reuse');
+});
+
+test('сроки: ротация сдвигает idle, но не абсолютный срок; refresh_expires_at ограничен абсолютным', async () => {
+  const u = await mk(); const t = await login(u.id);
+  const abs0 = (await q('SELECT expires_at, created_at FROM auth_sessions WHERE user_id=$1', [u.id]))[0];
+  assert.equal(new Date(abs0.expires_at).getTime() - new Date(abs0.created_at).getTime(), 90 * DAY, 'absolute = created_at + 90d');
+  assert.equal(new Date(t.refreshExpiresAt).getTime() - new Date(abs0.created_at).getTime(), 30 * DAY, 'idle-срок первого токена = issued + 30d');
+  let tok = t.refreshToken;
+  for (const d of [20, 45, 70]) {
+    setAuthClockOffset(d * DAY);
+    const r = await refresh(tok); assert.equal(r.statusCode, 200); tok = r.json().refresh_token;
+    const s = (await q('SELECT expires_at, last_used_at FROM auth_sessions WHERE user_id=$1', [u.id]))[0];
+    assert.equal(new Date(s.expires_at).getTime(), new Date(abs0.expires_at).getTime(), `день ${d}: абсолютный срок не изменился`);
+    assert.equal(new Date(r.json().session_expires_at).getTime(), new Date(abs0.expires_at).getTime());
+    const idle = new Date(r.json().refresh_expires_at).getTime() - new Date(s.last_used_at).getTime();
+    const want = d === 70 ? 20 * DAY : 30 * DAY;      // на 70-й день refresh обрезан абсолютным сроком (осталось 20 дней)
+    assert.ok(Math.abs(idle - want) < 2000, `день ${d}: refresh_expires − last_used = ${idle} мс, ожидалось ≈ ${want}`);
+  }
+});
+
+test('границы 30 дней (idle): за 10 с до — можно, через 10 с после — нельзя; после ротации отсчёт идёт от ротации', async () => {
+  const u = await mk();
+  const a = await login(u.id); setAuthClockOffset(30 * DAY - 10_000);
+  assert.equal((await refresh(a.refreshToken)).statusCode, 200, '30д − 10с');
+  setAuthClockOffset(0);
+  const b = await login(u.id); setAuthClockOffset(30 * DAY + 10_000);
+  assert.equal((await refresh(b.refreshToken)).statusCode, 401, '30д + 10с');
+  setAuthClockOffset(0);
+  const c = await login(u.id); setAuthClockOffset(20 * DAY);
+  const c1 = await refresh(c.refreshToken); assert.equal(c1.statusCode, 200);
+  setAuthClockOffset(50 * DAY - 10_000); const c2 = await refresh(c1.json().refresh_token); assert.equal(c2.statusCode, 200, 'ротация на 20-й день → живёт до 50-го');
+  setAuthClockOffset(0);
+  const d = await login(u.id); setAuthClockOffset(20 * DAY);
+  const d1 = await refresh(d.refreshToken);
+  setAuthClockOffset(50 * DAY + 10_000); assert.equal((await refresh(d1.json().refresh_token)).statusCode, 401, '50д + 10с после ротации на 20-й');
+});
+
+test('границы 90 дней (absolute): регулярные ротации не продлевают; за 10 с до — можно, через 10 с после — нельзя', async () => {
+  const u = await mk(); const t = await login(u.id);
+  let tok = t.refreshToken;
+  for (const d of [29, 58, 87]) { setAuthClockOffset(d * DAY); const r = await refresh(tok); assert.equal(r.statusCode, 200, `день ${d}`); tok = r.json().refresh_token; }
+  setAuthClockOffset(90 * DAY - 10_000);
+  const last = await refresh(tok); assert.equal(last.statusCode, 200, '90д − 10с');
+  assert.equal(new Date(last.json().refresh_expires_at).getTime(), new Date(last.json().session_expires_at).getTime(), 'refresh обрезан по абсолютному сроку');
+  setAuthClockOffset(90 * DAY + 10_000);
+  assert.equal((await refresh(last.json().refresh_token)).statusCode, 401, '90д + 10с');
+  // и access токен последней ротации после абсолютного срока не работает, пока не истёк по своему exp? — сессия просрочена → 401
+  assert.equal((await call('GET', '/api/me', { token: last.json().access_token })).statusCode, 401);
+});
