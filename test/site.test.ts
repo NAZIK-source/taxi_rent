@@ -50,11 +50,13 @@ test('site: данные из API вставляются как текст (не
 });
 
 test('site-dev: отдаёт страницы, не выходит за site/, при недоступном API отвечает 502', async () => {
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = await new Promise<number>((res) => { const l = net.createServer(); l.listen(0, '127.0.0.1', () => { const p = (l.address() as net.AddressInfo).port; l.close(() => res(p)); }); });
   const srv = spawn(process.execPath, ['scripts/site-dev.mjs'], { env: { ...process.env, SITE_PORT: String(port), API_URL: 'http://127.0.0.1:9' }, stdio: 'ignore' });
   try {
     const base = `http://127.0.0.1:${port}`;
-    for (let i = 0; i < 40; i++) { try { await fetch(base + '/'); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+    let up = false;
+    for (let i = 0; i < 150 && !up; i++) { try { await fetch(base + '/'); up = true; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+    assert.ok(up, 'dev-сервер не поднялся за 15 с');
     assert.equal((await fetch(base + '/')).status, 200);
     assert.equal((await fetch(base + '/cars/')).status, 200);
     assert.equal((await fetch(base + '/cars', { redirect: 'manual' })).status, 301);

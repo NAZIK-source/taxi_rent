@@ -19,6 +19,7 @@
       <a href="/#how" aria-current="page">Как это работает</a>
       <a href="/#owners" aria-current="page">Арендодателям</a>
     </nav>
+    <a class="hdr-tg" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener" aria-label="Telegram-бот TaxiRent"><i class="ico ico-tg"></i></a>
     <a class="btn btn-y btn-sm hdr-cta" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Разместить авто</a>
     <button class="burger" id="burger" type="button" aria-label="Меню" aria-expanded="false" aria-controls="mnav"><span></span></button>
   </div>
@@ -37,9 +38,9 @@
       <h1>Найди автомобиль для работы в <mark>такси</mark> в Казахстане</h1>
       <p class="lead">Объявления от владельцев и автопарков: сравнивайте цены, условия и связывайтесь напрямую.</p>
       <form class="search" id="search" action="/cars/" method="get" aria-label="Поиск автомобиля">
-        <label class="field"><span>Город</span><select class="sel" name="city" id="s-city"><option value="">Любой город</option></select></label>
-        <label class="field"><span>Марка</span><select class="sel" name="make" id="s-make"><option value="">Любая марка</option></select></label>
-        <label class="field"><span>Цена в сутки до</span><input class="inp" name="priceMax" id="s-price" type="number" inputmode="numeric" min="0" step="500" placeholder="15 000"></label>
+        <label class="field ic-pin"><span>Город</span><select class="sel" name="city" id="s-city"><option value="">Любой город</option></select></label>
+        <label class="field ic-car"><span>Марка</span><select class="sel" name="make" id="s-make"><option value="">Любая марка</option></select></label>
+        <label class="field ic-coin"><span>Цена в сутки до</span><input class="inp" name="priceMax" id="s-price" type="number" inputmode="numeric" min="0" step="500" placeholder="15 000"></label>
         <button class="btn btn-y" type="submit">Найти авто</button>
       </form>
       <div class="chips" aria-label="Быстрые фильтры">
@@ -52,6 +53,14 @@
       </div>
     </div>
     <div class="hero-photo" id="hero-photo" hidden></div>
+  </div>
+</section>
+
+<section class="strip" aria-label="Преимущества">
+  <div class="wrap">
+    <div class="strip-i"><i class="ico ico-bolt"></i><div><b>Прямой контакт</b><span>Звонок, WhatsApp или Telegram прямо из объявления</span></div></div>
+    <div class="strip-i"><i class="ico ico-check"></i><div><b>Условия под такси</b><span>Без взноса, с выкупом, Yandex Go, inDrive</span></div></div>
+    <div class="strip-i"><i class="ico ico-coin"></i><div><b>Цены в объявлении</b><span>В сутки, неделю или месяц</span></div></div>
   </div>
 </section>
 

@@ -68,19 +68,22 @@ export function carCard(l) {
   if (l.price_day != null && l.price_week != null) extra.push(`${money(l.price_week)} / неделя`);
   if (l.price_day != null && l.price_month != null) extra.push(`${money(l.price_month)} / месяц`);
   const badges = conditionBadges(l);
+  const acc = badges.filter((b) => b.y), rest = badges.filter((b) => !b.y);
+  const ic = (n) => h('i', { class: 'ico ico-' + n, 'aria-hidden': 'true' });
   return h('a', { class: 'card', href: `/car/?id=${Number(l.id)}`, 'aria-label': title },
-    h('div', { class: 'card-img' }, photos.length ? photoImg(photos[0], title) : placeholder()),
+    h('div', { class: 'card-img' }, photos.length ? photoImg(photos[0], title) : placeholder(),
+      acc.length ? h('div', { class: 'tags' }, acc.map((b) => h('span', { class: 'tag' }, b.t))) : null),
     h('div', { class: 'card-body' },
+      h('h3', {}, title),
       h('div', { class: 'price-row' },
         p ? h('div', { class: 'price' }, h('b', {}, money(p.value)), h('small', {}, p.unit)) : null,
         extra.length ? h('div', { class: 'alt' }, extra.join(' · ')) : null),
-      h('h3', {}, title),
       h('div', { class: 'spec' },
-        h('span', {}, '📍 ' + l.city),
-        gearLabel(l.gearbox) ? h('span', {}, gearLabel(l.gearbox)) : null,
-        fuelLabel(l.fuel) ? h('span', {}, fuelLabel(l.fuel)) : null),
+        h('span', {}, ic('pin'), l.city),
+        gearLabel(l.gearbox) ? h('span', {}, ic('gear'), gearLabel(l.gearbox)) : null,
+        fuelLabel(l.fuel) ? h('span', {}, ic('fuel'), fuelLabel(l.fuel)) : null),
       h('div', { class: 'pills' },
-        badges.map((b) => h('span', { class: 'pill' + (b.y ? ' y' : '') }, b.t)),
+        rest.map((b) => h('span', { class: 'pill' }, b.t)),
         l.deposit > 0 ? h('span', { class: 'pill' }, 'Залог ' + money(l.deposit)) : null)));
 }
 

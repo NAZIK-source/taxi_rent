@@ -5,6 +5,7 @@ import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, 
 initChrome();
 
 const $ = (id) => document.getElementById(id);
+const applyBtn = $('f-apply');
 const form = $('ff'), grid = $('grid'), moreBtn = $('more'), countEl = $('count'), sortEl = $('sort');
 const FIELDS = ['city', 'make', 'model', 'priceMin', 'priceMax', 'priceWeekMax', 'priceMonthMax', 'depositMax', 'taxiApp', 'yearMin', 'gearbox', 'fuel'];
 const FLAGS = ['noDownpayment', 'buyout', 'unlimitedMileage', 'delivery'];
@@ -33,9 +34,30 @@ function pushUrl(p, replace) {
   const url = location.pathname + (qs ? '?' + qs : '');
   (replace ? history.replaceState : history.pushState).call(history, null, '', url);
 }
+const ADV = ['model', 'priceWeekMax', 'priceMonthMax', 'depositMax', 'taxiApp', 'yearMin', 'gearbox', 'fuel'];
+const LABELS = { city: 'Город', make: 'Марка', model: 'Модель', priceMin: 'От', priceMax: 'До', priceWeekMax: 'В неделю до', priceMonthMax: 'В месяц до', depositMax: 'Залог до', yearMin: 'Год от', gearbox: 'Коробка', fuel: 'Топливо', taxiApp: 'Такси' };
+const FLAG_LABELS = { noDownpayment: 'Без первого взноса', buyout: 'С выкупом', unlimitedMileage: 'Без лимита пробега', delivery: 'Доставка' };
+const adv = $('f-adv');
+const isDesktop = () => matchMedia('(min-width: 980px)').matches;
+function activeLabel(k, p) {
+  if (FLAG_LABELS[k]) return FLAG_LABELS[k];
+  const el = form.elements[k];
+  const v = el && el.tagName === 'SELECT' ? (el.selectedOptions[0] ? el.selectedOptions[0].textContent.replace(/\s*\(\d+\)$/, '') : p[k]) : p[k];
+  const num = /^(priceMin|priceMax|priceWeekMax|priceMonthMax|depositMax)$/.test(k);
+  return `${LABELS[k]}: ${num ? new Intl.NumberFormat('ru-RU').format(Number(p[k])) + ' ₸' : v}`;
+}
+function renderActive(p) {
+  const box = $('active-f'); const keys = Object.keys(p).filter((k) => k !== 'sort');
+  box.hidden = keys.length === 0;
+  box.replaceChildren(...keys.map((k) => h('button', { class: 'af', type: 'button', 'aria-label': 'Убрать фильтр: ' + activeLabel(k, p), onclick: () => { const q = readForm(); delete q[k]; writeForm(q); apply(); } }, activeLabel(k, p), h('span', { 'aria-hidden': 'true' }, '×'))),
+    ...(keys.length > 1 ? [h('button', { class: 'af af-reset', type: 'button', onclick: reset }, 'Сбросить всё')] : []));
+}
 function badge(p) {
   const n = Object.keys(p).filter((k) => k !== 'sort').length;
   const b = $('f-badge'); b.hidden = n === 0; b.textContent = n;
+  const na = ADV.filter((k) => p[k]).length; const ab = $('f-adv-badge'); ab.hidden = na === 0; ab.textContent = na;
+  if (na > 0 || isDesktop()) adv.open = true;
+  renderActive(p);
 }
 
 // ── загрузка ──
@@ -58,6 +80,7 @@ async function load({ append = false } = {}) {
       grid.append(...r.items.map(carCard));
       offset += r.items.length;
       countEl.textContent = `Найдено: ${total}`;
+      applyBtn.textContent = `Показать результаты (${total})`;
     }
     moreBtn.hidden = offset >= total;
   } catch (err) {
@@ -84,13 +107,34 @@ window.addEventListener('popstate', () => { writeForm(urlParams()); badge(readFo
 
 // ── мобильная шторка ──
 const panel = $('filters');
-const openF = () => { panel.classList.add('open'); document.body.classList.add('lock'); };
-const closeF = () => { panel.classList.remove('open'); document.body.classList.remove('lock'); };
+let fPrev = null;
+const sheetOpen = () => panel.classList.contains('open');
+function openF() {
+  fPrev = document.activeElement; panel.classList.add('open'); document.body.classList.add('lock');
+  panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true');
+  $('f-close').focus();
+}
+function closeF() {
+  if (!sheetOpen()) return;
+  panel.classList.remove('open'); document.body.classList.remove('lock');
+  panel.removeAttribute('role'); panel.removeAttribute('aria-modal');
+  if (fPrev && fPrev.focus) fPrev.focus();
+}
 $('f-open').addEventListener('click', openF);
 $('f-close').addEventListener('click', closeF);
 $('f-apply').addEventListener('click', () => { clearTimeout(t); apply(); closeF(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
 panel.addEventListener('click', (e) => { if (e.target === panel) closeF(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeF(); });
+document.addEventListener('keydown', (e) => {
+  if (!sheetOpen()) return;
+  if (e.key === 'Escape') { closeF(); return; }
+  if (e.key !== 'Tab') return;           // ловушка фокуса внутри шторки
+  const f = [...panel.querySelectorAll('button, input, select, summary, a[href]')].filter((n) => !n.disabled && n.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
+matchMedia('(min-width: 980px)').addEventListener('change', () => { if (isDesktop()) { closeF(); adv.open = true; } });
 
 // ── старт: справочники из API, затем фильтры из URL ──
 (async () => {

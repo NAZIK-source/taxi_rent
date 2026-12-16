@@ -65,12 +65,13 @@ async function contact(kind, btn) {
   document.querySelectorAll('.cerr').forEach((n) => n.remove());
   try {
     const r = await getContact(id, kind);
+    closeSheet();
     if (r.url.startsWith('tel:')) location.href = r.url;
     else if (!window.open(r.url, '_blank', 'noopener')) location.href = r.url;
   } catch (e) {
     const msg = e instanceof ApiError && e.status === 429 ? 'Слишком много обращений. Попробуйте через несколько минут.'
       : e instanceof ApiError && e.status === 404 ? 'Этот способ связи сейчас недоступен.' : 'Не удалось получить контакт. Попробуйте ещё раз.';
-    const box = document.getElementById('contacts');
+    const box = btn.closest('.contacts, .sheet-list') || document.getElementById('contacts');
     box && box.append(h('p', { class: 'err cerr', role: 'alert' }, msg));
     toast(msg);
   } finally { btn.disabled = false; btn.textContent = prev; busy = false; }
@@ -97,7 +98,7 @@ function render(l) {
     h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: share }, 'Поделиться')));
 
   const head = h('div', { class: 'c-head' },
-    h('div', { style: 'margin-bottom:14px' }, h('h1', {}, title), h('div', { class: 'loc', style: 'margin-top:8px' }, h('span', {}, '📍 ' + l.city), l.owner_name ? h('span', {}, 'Арендодатель: ' + l.owner_name) : null)),
+    h('div', { style: 'margin-bottom:14px' }, h('h1', {}, title), h('div', { class: 'loc', style: 'margin-top:8px' }, h('span', {}, '📍 ' + l.city), h('span', { class: 'idline' }, 'ID: ' + Number(l.id)), l.owner_name ? h('span', {}, 'Арендодатель: ' + l.owner_name) : null)),
     gallery(l, title));
   const info = h('div', { class: 'info c-info' },
     h('section', {}, h('h2', {}, 'Условия аренды'), h('div', { class: 'pills' }, conditionBadges(l).map((b) => h('span', { class: 'pill' + (b.y ? ' y' : '') }, b.t)))),
@@ -108,8 +109,31 @@ function render(l) {
   aside.classList.add('c-aside');
   view.replaceChildren(h('div', { class: 'car' }, head, aside, info));
 
-  if (cb.length) document.body.append(h('div', { class: 'mbar', id: 'mbar' }, contactButtons(l, '')));
+  if (cb.length) document.body.append(h('div', { class: 'mbar', id: 'mbar' },
+    h('button', { class: 'btn btn-y', type: 'button', onclick: () => openSheet(l) }, 'Связаться с владельцем')));
   void p;
+}
+
+let sheetEl = null, sheetPrevFocus = null;
+function closeSheet() {
+  if (!sheetEl) return;
+  sheetEl.remove(); sheetEl = null; document.removeEventListener('keydown', sheetKey);
+  if (sheetPrevFocus && sheetPrevFocus.focus) sheetPrevFocus.focus();
+}
+function sheetKey(e) { if (e.key === 'Escape') closeSheet(); }
+function openSheet(l) {
+  if (sheetEl) return;
+  sheetPrevFocus = document.activeElement;
+  const list = h('div', { class: 'sheet-list' }, contactButtons(l, 'cbtn'));
+  sheetEl = h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target === sheetEl) closeSheet(); } },
+    h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Связаться с владельцем' },
+      h('h3', {}, 'Связаться с владельцем'),
+      h('p', { class: 'note' }, 'Выберите удобный способ. Скажите, что нашли объявление на TaxiRent.'),
+      list,
+      h('button', { class: 'btn btn-line sheet-x', type: 'button', onclick: closeSheet }, 'Закрыть')));
+  document.body.append(sheetEl);
+  document.addEventListener('keydown', sheetKey);
+  const first = list.querySelector('button'); first && first.focus();
 }
 
 async function share() {

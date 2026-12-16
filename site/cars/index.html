@@ -19,6 +19,7 @@
       <a href="/#how">Как это работает</a>
       <a href="/#owners">Арендодателям</a>
     </nav>
+    <a class="hdr-tg" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener" aria-label="Telegram-бот TaxiRent"><i class="ico ico-tg"></i></a>
     <a class="btn btn-y btn-sm hdr-cta" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Разместить авто</a>
     <button class="burger" id="burger" type="button" aria-label="Меню" aria-expanded="false" aria-controls="mnav"><span></span></button>
   </div>
@@ -32,33 +33,34 @@
 <main class="wrap">
   <div class="page-h"><div class="crumbs"><a href="/">Главная</a> / Каталог</div><h1>Автомобили для работы в такси</h1></div>
   <div class="cat">
-    <aside class="filters" id="filters" aria-label="Фильтры">
+    <aside class="filters" id="filters" aria-labelledby="f-title">
       <form class="fp" id="ff" autocomplete="off">
-        <div class="fp-head"><h2>Фильтры</h2><button class="x" type="button" id="f-close" aria-label="Закрыть фильтры">×</button></div>
-        <fieldset><legend>Где и что</legend>
+        <div class="fp-head"><h2 id="f-title">Фильтры</h2><button class="x" type="button" id="f-close" aria-label="Закрыть фильтры">×</button></div>
+        <fieldset><legend>Основные</legend>
           <label class="field"><span>Город</span><select class="sel" name="city" id="f-city"></select></label>
           <label class="field"><span>Марка</span><select class="sel" name="make" id="f-make"></select></label>
-          <label class="field"><span>Модель</span><input class="inp" name="model" type="text" maxlength="40" placeholder="например, Camry"></label>
-        </fieldset>
-        <fieldset><legend>Цена, ₸</legend>
-          <div class="two"><label class="field"><span>В сутки от</span><input class="inp" name="priceMin" type="number" inputmode="numeric" min="0" step="500"></label>
-          <label class="field"><span>В сутки до</span><input class="inp" name="priceMax" type="number" inputmode="numeric" min="0" step="500"></label></div>
-          <div class="two"><label class="field"><span>В неделю до</span><input class="inp" name="priceWeekMax" type="number" inputmode="numeric" min="0" step="1000"></label>
-          <label class="field"><span>В месяц до</span><input class="inp" name="priceMonthMax" type="number" inputmode="numeric" min="0" step="5000"></label></div>
-          <label class="field"><span>Залог до</span><input class="inp" name="depositMax" type="number" inputmode="numeric" min="0" step="5000"></label>
+          <div class="two"><label class="field"><span>В сутки от, ₸</span><input class="inp" name="priceMin" type="number" inputmode="numeric" min="0" step="500"></label>
+          <label class="field"><span>В сутки до, ₸</span><input class="inp" name="priceMax" type="number" inputmode="numeric" min="0" step="500"></label></div>
         </fieldset>
         <fieldset><legend>Условия аренды</legend>
           <label class="chk"><input type="checkbox" name="noDownpayment" value="true">Без первого взноса</label>
           <label class="chk"><input type="checkbox" name="buyout" value="true">С выкупом</label>
           <label class="chk"><input type="checkbox" name="unlimitedMileage" value="true">Без лимита пробега</label>
           <label class="chk"><input type="checkbox" name="delivery" value="true">Доставка</label>
-          <label class="field"><span>Приложение такси</span><select class="sel" name="taxiApp" id="f-app"></select></label>
         </fieldset>
-        <fieldset><legend>Автомобиль</legend>
-          <label class="field"><span>Год выпуска от</span><select class="sel" name="yearMin" id="f-year"></select></label>
-          <div class="two"><label class="field"><span>Коробка</span><select class="sel" name="gearbox"><option value="">Любая</option><option value="auto">Автомат</option><option value="manual">Механика</option></select></label>
-          <label class="field"><span>Топливо</span><select class="sel" name="fuel"><option value="">Любое</option><option value="petrol">Бензин</option><option value="gas">Газ</option><option value="hybrid">Гибрид</option><option value="diesel">Дизель</option><option value="electric">Электро</option></select></label></div>
-        </fieldset>
+        <details class="adv" id="f-adv">
+          <summary>Дополнительные параметры <span class="badge" id="f-adv-badge" hidden>0</span></summary>
+          <div class="adv-body">
+            <label class="field"><span>Модель</span><input class="inp" name="model" type="text" maxlength="40" placeholder="например, Camry"></label>
+            <div class="two"><label class="field"><span>В неделю до, ₸</span><input class="inp" name="priceWeekMax" type="number" inputmode="numeric" min="0" step="1000"></label>
+            <label class="field"><span>В месяц до, ₸</span><input class="inp" name="priceMonthMax" type="number" inputmode="numeric" min="0" step="5000"></label></div>
+            <label class="field"><span>Залог до, ₸</span><input class="inp" name="depositMax" type="number" inputmode="numeric" min="0" step="5000"></label>
+            <label class="field"><span>Приложение такси</span><select class="sel" name="taxiApp" id="f-app"></select></label>
+            <label class="field"><span>Год выпуска от</span><select class="sel" name="yearMin" id="f-year"></select></label>
+            <div class="two"><label class="field"><span>Коробка</span><select class="sel" name="gearbox"><option value="">Любая</option><option value="auto">Автомат</option><option value="manual">Механика</option></select></label>
+            <label class="field"><span>Топливо</span><select class="sel" name="fuel"><option value="">Любое</option><option value="petrol">Бензин</option><option value="gas">Газ</option><option value="hybrid">Гибрид</option><option value="diesel">Дизель</option><option value="electric">Электро</option></select></label></div>
+          </div>
+        </details>
         <div class="fp-acts"><button class="btn btn-y" type="button" id="f-apply">Показать результаты</button><button class="btn btn-line" type="button" id="f-reset">Сбросить фильтры</button></div>
       </form>
     </aside>
@@ -71,6 +73,7 @@
           <select class="sel" id="sort"><option value="new">Сначала новые</option><option value="price_asc">Сначала дешевле</option><option value="price_desc">Сначала дороже</option><option value="updated">Недавно обновлённые</option></select>
         </div>
       </div>
+      <div class="active-f" id="active-f" aria-label="Активные фильтры" hidden></div>
       <div class="grid" id="grid" style="margin-top:16px" aria-live="polite"></div>
       <div class="more"><button class="btn btn-dark" type="button" id="more" hidden>Показать ещё</button></div>
     </section>
