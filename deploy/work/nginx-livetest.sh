@@ -15,7 +15,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=taxirent.kz" -addex
 echo work > "$T/www/current/index.html"; chmod -R a+rX "$T/www"; chmod 777 "$T/cache" "$T/prefix"   # воркеры nginx работают от www-data, а не от текущего пользователя
 # копия скриптов с портами/путями песочницы (IPv6-listen убираем только потому, что в контейнерах его часто нет)
 cp -r "$HERE/." "$T/dw/"; rm -f "$T/dw/.env.work"
-sed -i -e 's/listen 80;/listen 18080;/; s/listen 443 ssl http2;/listen 18443 ssl http2;/; /\[::\]/d' -e "s#/etc/letsencrypt/live/taxirent.kz/fullchain.pem#$T/cert.pem#; s#/etc/letsencrypt/live/taxirent.kz/privkey.pem#$T/key.pem#" \
+sed -i -e 's/listen 80;/listen 18080;/; s/listen 443 ssl;/listen 18443 ssl;/; /\[::\]/d' -e "s#/etc/letsencrypt/live/taxirent.kz/fullchain.pem#$T/cert.pem#; s#/etc/letsencrypt/live/taxirent.kz/privkey.pem#$T/key.pem#" \
   -e "s#/var/www/taxirent/current#$T/www/current#; s#127.0.0.1:3200#127.0.0.1:13200#g" "$T/dw/nginx/taxirent.kz.conf"
 sed -i "s#/var/cache/nginx/taxirent_photos#$T/cache#" "$T/dw/nginx/taxirent-cache.conf"
 cat > "$T/etc/nginx.conf" <<C
@@ -43,7 +43,7 @@ git -C "$REPO" show e6f7ff1:deploy/dev/nginx/dev.taxirent.kz.conf >/dev/null 2>&
 
 echo "== 2. Демо (отвечает 403 на /api/health) → реальный switch-to-work.sh → откат"
 cat > "$T/etc/sites-available/taxirent.kz" <<C
-server { listen 18443 ssl; server_name taxirent.kz www.taxirent.kz; ssl_certificate $T/cert.pem; ssl_certificate_key $T/key.pem;
+server { listen 18443 ssl reuseport; server_name taxirent.kz www.taxirent.kz; ssl_certificate $T/cert.pem; ssl_certificate_key $T/key.pem;
   root $T/www/current; location = /api/health { return 403; } location / { try_files \$uri \$uri/ =404; } }
 C
 ln -s "$T/etc/sites-available/taxirent.kz" "$T/etc/sites-enabled/taxirent.kz"
@@ -82,7 +82,7 @@ export SKIP_ROOT_CHECK=1 NGINX_DIR="$T/etc" NGINX_BIN="$T/bin/nginx" SYSTEMCTL="
   APP_HEALTH_URL=http://127.0.0.1:13200/api/health PROBE_URL=$B/api/health PROBE_RESOLVE=taxirent.kz:18443:127.0.0.1 PROBE_CURL_OPTS="--cacert $T/cert.pem" PROBE_SLEEP=0.2
 bash "$T/dw/switch-to-work.sh" >"$T/sw.out" 2>&1; ok "switch-to-work.sh завершился успешно (без отката)" "$?" 0
 sed -n '/Reload выполнен/,/Готово/p' "$T/sw.out" | sed 's/^/     /' | cut -c1-160
-ok "после переключения /api/health = 200" "$(code $B/api/health)" 200
+sleep 0.5; ok "после переключения /api/health = 200" "$(code $B/api/health)" 200
 bash "$T/dw/switch-to-work.sh" >"$T/sw2.out" 2>&1; ok "повторный запуск безопасен" "$?" 0
 bash "$T/dw/rollback.sh" demo >"$T/rb.out" 2>&1; ok "rollback.sh demo выполнен" "$?" 0
 sleep 0.5   # старые воркеры ещё отвечают после reload (то самое окно гонки)
@@ -111,7 +111,12 @@ ok "http → 301 на https" "$(hd 'http://taxirent.kz:18080/a?b=1' | grep -i '^
 ok "robots.txt закрыт" "$(curl -s "${R[@]}" $B/robots.txt | tr '\n' ' ')" "User-agent: * Disallow: / "
 ok "X-Robots-Tag: noindex" "$(hd $B/ | grep -ic 'x-robots-tag: noindex')" 1
 ok "главная 200" "$(code $B/)" 200
-ok "HTTP/2 по ALPN" "$(curl -s -o /dev/null -w '%{http_version}' --http2 "${R[@]}" $B/api/health)" 2
+ok "в error.log нет «protocol options redefined»" "$(grep -c 'protocol options redefined' "$T/error.log")" 0
+ok "в выводе switch-to-work.sh нет «protocol options redefined»" "$(cat "$T"/sw*.out | grep -c 'protocol options redefined')" 0
+# контроль: тот же конфиг с «http2» на общем сокете с reuseport реально даёт это предупреждение (воспроизведение журнала сервера)
+sed 's/listen 18443 ssl;/listen 18443 ssl http2;/' "$T/etc/sites-available/taxirent.kz.work" > "$T/ctl.conf"
+printf 'worker_processes 1; pid %s/c.pid; error_log %s/c.log;\nevents{}\nhttp{ include %s/etc/conf.d/*.conf; include %s/etc/sites-available/taxirent.kz; include %s/ctl.conf; }\n' "$T" "$T" "$T" "$T" "$T" > "$T/ctl-main.conf"
+"$NG" -t -c "$T/ctl-main.conf" -p "$T/prefix" >"$T/ctl.out" 2>&1; grep -q 'protocol options redefined' "$T/ctl.out"; ok "контроль: с «ssl http2» предупреждение воспроизводится" "$?" 0
 xc $B/api/photos/5 >/dev/null; ok "фото с max-age=2: второй запрос из кэша" "$(xc $B/api/photos/5)" HIT
 sleep 3; kill "$BPID" 2>/dev/null; sleep 0.5
 ok "после истечения срока и недоступного приложения — 502, устаревшее фото не отдаётся" "$(code $B/api/photos/5)" 502
