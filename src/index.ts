@@ -40,7 +40,9 @@ if (bot) {
     bot.start({ onStart: (me) => console.log(`Бот запущен (polling): @${me.username}`) });
   }
 } else {
-  console.log('BOT_TOKEN не задан — бот выключен, работает только API');
+  console.log(config.apiOnly
+    ? 'API_ONLY=true — Telegram отключён: бот не создаётся, webhook не регистрируется и не удаляется, публикации в канал не запускаются'
+    : 'BOT_TOKEN не задан — бот выключен, работает только API');
 }
 
 // Корректное завершение: дожидаемся текущей задачи очереди, закрываем HTTP и пул БД.

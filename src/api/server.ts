@@ -15,6 +15,9 @@ import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+/** Публичные фото кэшируются 5 минут (браузер и nginx): снятое/заблокированное объявление пропадает быстро. Закрытые — никогда. */
+export const PUBLIC_PHOTO_CACHE = 'public, max-age=300';
+export const PRIVATE_PHOTO_CACHE = 'private, no-store';
 
 function corsAllowed(origin: string): boolean {
   const list = new Set(config.corsOrigins);
@@ -35,7 +38,7 @@ async function sendTelegramPhoto(bot: Bot | undefined, photo: { tg_file_id: stri
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length > MAX_PHOTO_BYTES) return reply.code(502).send({ error: 'Фото недоступно' });
     reply.header('Content-Type', type);
-    reply.header('Cache-Control', isPublic ? 'public, max-age=86400' : 'private, no-store');
+    reply.header('Cache-Control', isPublic ? PUBLIC_PHOTO_CACHE : PRIVATE_PHOTO_CACHE);
     return reply.send(buf);
   } catch {
     return reply.code(502).send({ error: 'Фото недоступно' });

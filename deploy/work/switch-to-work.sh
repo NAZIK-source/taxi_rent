@@ -23,14 +23,18 @@ case "$SAN" in *DNS:www.taxirent.kz*) ;; *) echo "ПРЕДУПРЕЖДЕНИЕ: 
 probe() { curl -fsS --max-time 10 --resolve taxirent.kz:443:127.0.0.1 https://taxirent.kz/api/health >/dev/null; }
 fail_revert() { echo "ОШИБКА: $1"; revert_nginx "$B" || true; exit 1; }
 
-# ---- повторный запуск: рабочий конфиг уже включён → обновляем только его ----
+# ---- повторный запуск: рабочий конфиг уже включён → обновляем только его (и файл кэша), при ошибке возвращаем ОБА прежних файла ----
 if [ -L "$NEW_EN" ] && [ "$(readlink "$NEW_EN")" = "$NEW_AV" ] && [ -f "$STATE/last" ]; then
-  B="$(cat "$STATE/last")"; echo "Рабочий конфиг уже включён — обновляю только его (бэкап демо: $B)"
+  B="$(cat "$STATE/last")"; echo "Рабочий конфиг уже включён — обновляю только его и файл кэша (бэкап демо: $B)"
   cp -a "$NEW_AV" "$B/work.prev"
+  if [ -e "$CACHE_CONF" ]; then echo present > "$B/cache.work.state"; cp -a "$CACHE_CONF" "$B/cache.work.prev"; else echo absent > "$B/cache.work.state"; fi
   install -m 644 "$HERE/nginx/taxirent.kz.conf" "$NEW_AV"; install -m 644 "$HERE/nginx/taxirent-cache.conf" "$CACHE_CONF"
   if ! "$NGINX_BIN" -t || ! "$SYSTEMCTL" reload nginx || ! probe; then
-    echo "Обновление не удалось — возвращаю предыдущий рабочий конфиг"; cp -a "$B/work.prev" "$NEW_AV"
-    "$NGINX_BIN" -t && "$SYSTEMCTL" reload nginx || echo "ВНИМАНИЕ: проверьте nginx вручную"; exit 1
+    echo "Обновление не удалось — возвращаю предыдущие рабочий конфиг и файл кэша"
+    cp -a "$B/work.prev" "$NEW_AV"
+    if [ "$(cat "$B/cache.work.state")" = present ]; then cp -a "$B/cache.work.prev" "$CACHE_CONF"; else rm -f "$CACHE_CONF"; fi
+    { "$NGINX_BIN" -t && "$SYSTEMCTL" reload nginx; } || echo "ВНИМАНИЕ: после возврата проверьте nginx вручную (systemctl status nginx)"
+    exit 1
   fi
   echo "Обновлено."; exit 0
 fi

@@ -1,11 +1,13 @@
 # ЭТАП A: проверка приложения и БД БЕЗ Telegram. Подключается вторым файлом:
 #   docker compose --env-file .env.work -f docker-compose.work.yml -f docker-compose.work.apionly.yml up -d --build
-# Токен и канал обнуляются, режим development => приложение не вызывает ни setWebhook, ни deleteWebhook, ни getWebhookInfo.
-# Миграции применяются к рабочей БД (те же 001–009). Этап B (боевой режим) — тот же compose без этого файла.
+# NODE_ENV остаётся production со всеми проверками безопасности (из .env.work). API_ONLY=true отключает Telegram целиком:
+# бот не создаётся, setWebhook/deleteWebhook/getWebhookInfo не вызываются, публикации в канал не запускаются, токен не нужен.
+# Токен и канал дополнительно обнуляются, чтобы их не было в окружении контейнера.
+# Этап B (боевой режим) — тот же compose без этого файла:  docker compose --env-file .env.work -f docker-compose.work.yml up -d --no-deps app
 services:
   app:
     environment:
-      NODE_ENV: development
+      API_ONLY: "true"
       BOT_TOKEN: ""
       BOT_USERNAME: ""
       CHANNEL_ID: ""

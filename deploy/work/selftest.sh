@@ -83,6 +83,30 @@ echo "   8b. повторный запуск с ошибкой reload возвр
 fresh; echo "$DEMO_CONF" > "$T/nginx/conf.d/taxirent.conf"; sw >/dev/null 2>&1; echo "# marker" >> "$T/nginx/sites-available/taxirent.kz.work"; S1="$(snap)"; touch "$T/FAIL_RELOAD"
 sw >/dev/null 2>&1; [ $? != 0 ]; ok "ошибка сообщена" $?; [ "$(snap)" = "$S1" ]; ok "прежний рабочий конфиг возвращён" $?
 
+echo "   8c. повторный запуск с ошибкой возвращает и рабочий конфиг, и файл кэша"
+fresh; echo "$DEMO_CONF" > "$T/nginx/conf.d/taxirent.conf"; sw >/dev/null 2>&1
+echo "# мой кэш-конфиг" >> "$T/nginx/conf.d/taxirent-cache.conf"; echo "# мой рабочий" >> "$T/nginx/sites-available/taxirent.kz.work"; S1="$(snap)"
+for mode in FAIL_RELOAD FAIL_T_NEW FAIL_PROBE; do
+  touch "$T/$mode"; sw >/dev/null 2>&1; [ $? != 0 ]; ok "ошибка ($mode) сообщена" $?
+  [ "$(snap)" = "$S1" ]; ok "($mode) прежние рабочий конфиг и файл кэша возвращены побайтно" $?; rm -f "$T/$mode"
+done
+rb demo >/dev/null 2>&1; [ -z "$(grep -l 'мой' "$T"/nginx/conf.d/* 2>/dev/null)" ]; ok "после rollback demo наших файлов нет" $?
+
+echo "10. indexing.sh работает с именем taxirent.kz.work"
+fresh; bash "$HERE/indexing.sh" on >"$T/out" 2>&1; [ $? != 0 ] && grep -q "switch-to-work" "$T/out"; ok "без рабочего конфига — понятный отказ" $?
+echo "$DEMO_CONF" > "$T/nginx/conf.d/taxirent.conf"; sw >/dev/null 2>&1; S1="$(snap)"; W="$T/nginx/sites-available/taxirent.kz.work"
+grep -q 'noindex' "$W"; ok "по умолчанию индексация закрыта" $?
+bash "$HERE/indexing.sh" on >/dev/null 2>&1; ok "indexing on выполнен" $?
+! grep -q 'noindex' "$W" && grep -q 'Allow: /' "$W"; ok "noindex убран, robots.txt открыт" $?
+[ "$(ls "$T/nginx/sites-available")" = "taxirent.kz.work" ]; ok "лишних файлов в sites-available нет (старый путь taxirent.kz не создан)" $?
+grep -qE 'systemctl|reload' "$T/systemctl.log"; ok "nginx перезагружен" $?
+bash "$HERE/indexing.sh" off >/dev/null 2>&1; [ "$(snap)" = "$S1" ]; ok "indexing off возвращает конфиг побайтно" $?
+for mode in FAIL_T_NEW FAIL_RELOAD; do
+  touch "$T/$mode"; bash "$HERE/indexing.sh" on >/dev/null 2>&1; [ $? != 0 ]; ok "($mode) ошибка сообщена" $?
+  [ "$(snap)" = "$S1" ]; ok "($mode) конфиг остался прежним" $?; rm -f "$T/$mode"
+done
+sed -i '/#ROBOTS-BEGIN/d' "$W"; S2="$(snap)"; bash "$HERE/indexing.sh" on >/dev/null 2>&1; [ $? != 0 ]; ok "без маркеров — отказ" $?; [ "$(snap)" = "$S2" ]; ok "и файл не тронут" $?
+
 echo "9. rollback.sh cache очищает кэш фото"
 fresh; touch "$T/cache/a" "$T/cache/b"; rb cache >/dev/null 2>&1; [ -z "$(ls -A "$T/cache")" ]; ok "кэш пуст" $?
 
