@@ -400,27 +400,50 @@ export function createBot(token: string) {
     };
   };
 
+  // Кнопки предпросмотра привязаны к draftId (UUID, 36 символов): «pub:ok:<uuid>» = 43 байта < лимита Telegram в 64.
+  const PUB_RE = /^pub:(ok|no):([\w-]{1,50})$/;
+  const STALE_PREVIEW = 'Этот предпросмотр уже неактуален';
+  const dropKeyboard = (ctx: any) => ctx.editMessageReplyMarkup({ reply_markup: new InlineKeyboard() }).catch(() => {});
+
   async function showPreview(ctx: any, d: Record<string, any>) {
     const u = await me(ctx);
+    if (!d.draftId) {   // черновик очень старой версии без идентификатора: присваиваем и сохраняем (только пока он в preview)
+      d.draftId = randomUUID();
+      await q(`UPDATE bot_state SET data=jsonb_set(data,'{draftId}',to_jsonb($2::text)) WHERE tg_id=$1 AND step='preview' AND data->>'draftId' IS NULL`, [ctx.from.id, d.draftId]);
+      d.draftId = (await q(`SELECT data->>'draftId' AS id FROM bot_state WHERE tg_id=$1 AND step='preview'`, [ctx.from.id]))[0]?.id ?? d.draftId;
+    }
     const l = await draftToListing(d, u.phone, ctx.from.username);
     const caption = `👀 Предпросмотр:\n\n${listingCaption(l, { forChannel: true })}\n\nНажимая «Отправить», вы соглашаетесь, что кнопки связи с вами будут видны водителям в канале и на сайте.`;
-    const kb = new InlineKeyboard().text('✅ Отправить на модерацию', 'pub:ok').row().text('❌ Отменить', 'pub:no');
+    const kb = new InlineKeyboard().text('✅ Отправить на модерацию', `pub:ok:${d.draftId}`).row().text('❌ Отменить', `pub:no:${d.draftId}`);
     const first = (d.photos ?? [])[0];
     if (first) await ctx.replyWithPhoto(first, { caption, reply_markup: kb });
     else await ctx.reply(caption, { reply_markup: kb });
   }
 
-  bot.callbackQuery('pub:no', async (ctx) => {
-    await clearState(ctx.from.id);
+  // Старые кнопки без draftId (до обновления) ничего не меняют; актуальный предпросмотр показывается заново с новыми кнопками.
+  bot.callbackQuery(/^pub:(ok|no)$/, async (ctx) => {
+    await ctx.answerCallbackQuery({ text: STALE_PREVIEW });
+    await dropKeyboard(ctx);
+    const cur = (await q(`SELECT data FROM bot_state WHERE tg_id=$1 AND step='preview'`, [ctx.from.id]))[0];
+    if (cur) await showPreview(ctx, cur.data).catch((e) => console.error('preview', e));
+  });
+
+  bot.callbackQuery(/^pub:no:/, async (ctx) => {
+    const m = PUB_RE.exec(ctx.callbackQuery.data);
+    // Атомарно: тот же пользователь, шаг preview и тот же draftId. Иначе — устаревшая кнопка, ничего не удаляется.
+    const claimed = m && (await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='preview' AND data->>'draftId'=$2 RETURNING 1`, [ctx.from.id, m[2]]))[0];
+    if (!claimed) { await ctx.answerCallbackQuery({ text: STALE_PREVIEW }); return void (await dropKeyboard(ctx)); }
     await ctx.answerCallbackQuery();
+    await dropKeyboard(ctx);
     await ctx.reply('Отменено.', { reply_markup: mainMenu });
   });
 
-  bot.callbackQuery('pub:ok', async (ctx) => {
+  bot.callbackQuery(/^pub:ok:/, async (ctx) => {
+    const m = PUB_RE.exec(ctx.callbackQuery.data);
+    // Атомарно «забираем» именно этот предпросмотр: параллельное/повторное/устаревшее нажатие ничего не найдёт и ничего не создаст.
+    const claimed = m && (await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='preview' AND data->>'draftId'=$2 RETURNING data`, [ctx.from.id, m[2]]))[0];
+    if (!claimed) { await ctx.answerCallbackQuery({ text: STALE_PREVIEW }); return void (await dropKeyboard(ctx)); }
     await ctx.answerCallbackQuery();
-    // Атомарно «забираем» черновик: второе (параллельное) нажатие уже ничего не найдёт и ничего не создаст.
-    const claimed = (await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='preview' RETURNING data`, [ctx.from.id]))[0];
-    if (!claimed) return;
     const d = claimed.data;
     const u = await me(ctx);
     const photoIds: string[] = (d.photos ?? []).slice(0, photoLimit());   // черновик старой версии с >лимита фото не должен застревать на PhotoLimitError
@@ -432,6 +455,7 @@ export function createBot(token: string) {
         gearbox: d.gearbox, fuel: d.fuel, taxiApps: d.apps ?? [], noDownpayment: !!d.nodp, buyout: !!d.buyout,
         delivery: !!d.delivery, fleetTerms: d.terms, contactPhone: u.phone ?? undefined, contactTelegram: ctx.from.username,
       }, { source: 'bot', idempotencyKey: `bot:${d.draftId ?? randomUUID()}`, photoFileIds: photoIds });
+      await dropKeyboard(ctx);   // обработанный предпросмотр больше нельзя нажать
       if (!created) return void (await ctx.reply(`Объявление #${id} уже отправлено на модерацию.`, { reply_markup: mainMenu }));
       await ctx.reply(`⏳ Объявление #${id} отправлено на модерацию. Мы сообщим, когда оно будет опубликовано.`, { reply_markup: mainMenu });
       await notifyAdmins(id);
@@ -498,13 +522,22 @@ export function createBot(token: string) {
           const fin = await finishPhotos(ctx.from.id);
           if (!fin) return;
           if (fin.trimmedTo) await ctx.reply(`📷 В объявление войдут первые ${fin.trimmedTo} фото.`);
-          await ctx.reply('Формирую предпросмотр…', { reply_markup: { remove_keyboard: true } });
-          return showPreview(ctx, fin.data);
+          try {
+            await ctx.reply('Формирую предпросмотр…', { reply_markup: { remove_keyboard: true } });
+            return await showPreview(ctx, fin.data);
+          } catch (e) {
+            // Telegram не принял предпросмотр: возвращаем шаг «фото» с теми же данными — «Готово» можно нажать снова
+            console.error('preview', e);
+            await q(`UPDATE bot_state SET step='photos' WHERE tg_id=$1 AND step='preview' AND data->>'draftId' IS NOT DISTINCT FROM $2::text`, [ctx.from.id, fin.data.draftId ?? null]);
+            return ctx.reply('Не удалось показать предпросмотр. Черновик сохранён — нажмите «✅ Готово» ещё раз.', { reply_markup: new Keyboard().text('✅ Готово').resized() }).catch(() => {});
+          }
         }
         return ctx.reply('Отправьте фото или нажмите «✅ Готово».');
       }
       case 'preview':
-        return ctx.reply('Предпросмотр уже сформирован. Нажмите «✅ Отправить на модерацию» или «❌ Отменить» под ним.');
+        // «Готово»/«Пропустить» после перехода — повтор, дубль не создаём; любой другой текст повторно показывает актуальный предпросмотр
+        if (text === '✅ Готово' || SKIP_LABELS.has(text)) return ctx.reply('Предпросмотр уже сформирован. Нажмите «✅ Отправить на модерацию» или «❌ Отменить» под ним.');
+        return showPreview(ctx, d);
       case 'new_price': {
         // Ввод привязан к конкретному запросу (объявление + сообщение-запрос). Ответ на другое сообщение — неоднозначен: отклоняем.
         const replyTo = ctx.message.reply_to_message?.message_id;

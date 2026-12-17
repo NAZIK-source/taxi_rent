@@ -34,3 +34,9 @@ export function fakeApi() {
   const api = new Proxy({}, { get: (_t, m: string) => handler(m) }) as any;
   return { api, calls, state };
 }
+
+/** callback_data кнопок предпросмотра для текущего черновика пользователя: pub:ok:<draftId> / pub:no:<draftId>. */
+export async function pubData(tgId: number, kind: 'ok' | 'no' = 'ok'): Promise<string> {
+  const r = (await q(`SELECT data->>'draftId' AS id FROM bot_state WHERE tg_id=$1`, [tgId]))[0];
+  return `pub:${kind}:${r?.id}`;
+}

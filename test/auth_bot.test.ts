@@ -5,7 +5,7 @@ import { pool, q } from '../src/db.js';
 import { createBot } from '../src/bot/bot.js';
 import { bootstrapAdmins } from '../src/services/adminAuth.js';
 import { blockUser } from '../src/services/moderation.js';
-import { resetDb, makeAdmin } from './helpers.js';
+import { resetDb, makeAdmin, pubData } from './helpers.js';
 
 const ADMIN_TG = 777001, MOD_TG = 777002;
 let mid = 5000, uid = 1, msgId = 1000;
@@ -71,7 +71,7 @@ test('бот: повторный /start и параллельные апдейт
 
 test('бот: полный сценарий создания → landlord выдан, объявление pending, админу и модератору ушла карточка', async () => {
   await dialog(9003);
-  await send(cb(9003, 'pub:ok'));
+  await send(cb(9003, await pubData(9003)));
   const u = await uidOf(9003);
   assert.equal(await count(9003), 1);
   assert.deepEqual((await q('SELECT role FROM user_roles WHERE user_id=$1 ORDER BY role', [u])).map((r) => r.role), ['landlord', 'user']);
@@ -108,7 +108,7 @@ test('бот: чужой номер (contact.user_id ≠ отправитель)
 test('бот: заблокированный сразу теряет доступ, включая права модератора; админа через бота заблокировать нельзя', async () => {
   const adm = await uidOf(ADMIN_TG);
   assert.equal(await blockUser(await uidOf(MOD_TG), adm, 'тест'), true);
-  const l = await (async () => { await dialog(9006); await send(cb(9006, 'pub:ok')); return (await q(`SELECT id FROM listings WHERE owner_id=$1`, [await uidOf(9006)]))[0].id; })();
+  const l = await (async () => { await dialog(9006); await send(cb(9006, await pubData(9006))); return (await q(`SELECT id FROM listings WHERE owner_id=$1`, [await uidOf(9006)]))[0].id; })();
   await send(cb(MOD_TG, `mod_ok:${l}`));
   assert.equal((await q('SELECT status FROM listings WHERE id=$1', [l]))[0].status, 'pending');
   assert.equal(await blockUser(adm, adm, 'x'), false);

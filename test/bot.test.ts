@@ -5,7 +5,7 @@ import { pool, q } from '../src/db.js';
 import { createBot } from '../src/bot/bot.js';
 import { bootstrapAdmins } from '../src/services/adminAuth.js';
 import { blockUser } from '../src/services/moderation.js';
-import { resetDb, makeAdmin } from './helpers.js';
+import { resetDb, makeAdmin, pubData } from './helpers.js';
 
 const ADMIN_TG = 777001;
 let mid = 5000, uid = 1, msgId = 1000;
@@ -53,7 +53,7 @@ test('диалог → предпросмотр с фото и согласие�
   const prev = to(1001, 'sendPhoto').at(-1)!;
   assert.ok(JSON.stringify(prev.payload.reply_markup).includes('pub:ok'));
   assert.match(prev.payload.caption, /будут видны/);
-  await send(cb(1001, 'pub:ok'));
+  await send(cb(1001, await pubData(1001)));
   assert.equal(await count(1001), 1);
   const l = (await q('SELECT id, status FROM listings'))[0];
   assert.equal(l.status, 'pending');
@@ -65,14 +65,14 @@ test('двойной тап «Отправить» ×10 (параллельно)
   for (let k = 0; k < 10; k++) {
     const tg = 2000 + k;
     await dialog(tg);
-    await Promise.all([send(cb(tg, 'pub:ok')), send(cb(tg, 'pub:ok'))]);
+    await Promise.all([send(cb(tg, await pubData(tg))), send(cb(tg, await pubData(tg)))]);
     assert.equal(await count(tg), 1, `попытка ${k}`);
   }
 });
 
 test('повторная доставка того же update_id игнорируется', async () => {
   await dialog(3001);
-  const dup = cb(3001, 'pub:ok', 987654);
+  const dup = cb(3001, await pubData(3001), 987654);
   await Promise.all([send(dup), send(dup)]);
   await send(dup);
   assert.equal(await count(3001), 1);
@@ -92,7 +92,7 @@ test('заблокированный пользователь не может с
   const u = (await q(`SELECT user_id FROM telegram_accounts WHERE tg_id=4001`))[0];
   const adm = await makeAdmin(700009);
   await blockUser(u.user_id, adm.user.id, 'тест');
-  await send(cb(4001, 'pub:ok'));
+  await send(cb(4001, await pubData(4001)));
   assert.equal(await count(4001), 0);
   assert.ok(to(4001, 'sendMessage').some((c) => /ограничен/.test(c.payload.text)));
 });

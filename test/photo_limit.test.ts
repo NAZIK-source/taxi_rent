@@ -11,7 +11,7 @@ import { FREE_PHOTO_LIMIT, photoLimit, PhotoLimitError } from '../src/services/p
 import { addDraftPhoto, albumCounters, finishPhotos, placePhoto, type PhotoSet } from '../src/services/draftPhotos.js';
 import { albumText, photoAddedText, photoOverLimitText, photoPromptText, photoWord, photoWordGen } from '../src/bot/photoTexts.js';
 import { addPhoto, createCarListing, createCarListingEx, upsertTelegramUser } from '../src/services/listings.js';
-import { car, fakeApi, makeAdmin, resetDb } from './helpers.js';
+import { car, fakeApi, makeAdmin, pubData, resetDb } from './helpers.js';
 
 // ---------- имитация Telegram (сеть не используется) ----------
 const ADMIN_TG = 890001;
@@ -250,7 +250,7 @@ test('старый черновик в preview с >3 фото публикует
   await q('UPDATE users SET phone=$2 WHERE id=$1', [u.id, '+77015550003']);
   await q(`INSERT INTO bot_state (tg_id, step, data) VALUES ($1,'preview',$2) ON CONFLICT (tg_id) DO UPDATE SET step='preview', data=$2`,
     [tg, { make: 'Kia', model: 'Rio', year: 2020, citySlug: 'almaty', priceDay: 12000, draftId: 'old-5', photos: ['o1', 'o2', 'o3', 'o4', 'o5'] }]);
-  await Promise.all([send(cb(tg, 'pub:ok')), send(cb(tg, 'pub:ok'))]);
+  await Promise.all([send(cb(tg, await pubData(tg))), send(cb(tg, await pubData(tg)))]);
   const ls = await q('SELECT id FROM listings WHERE owner_id=$1', [u.id]);
   assert.equal(ls.length, 1, 'одно объявление');
   assert.deepEqual((await q('SELECT tg_file_id FROM photos WHERE listing_id=$1 ORDER BY position', [ls[0].id])).map((x: any) => x.tg_file_id), ['o1', 'o2', 'o3']);
@@ -262,7 +262,7 @@ test('при сбое публикации черновик возвращает
   const u = await upsertTelegramUser({ id: tg, username: 'u893002', name: 'U' });
   await q('UPDATE users SET phone=$2 WHERE id=$1', [u.id, '+77015550004']);
   await q(`INSERT INTO bot_state (tg_id, step, data) VALUES ($1,'preview',$2) ON CONFLICT (tg_id) DO UPDATE SET step='preview', data=$2`, [tg, { make: 'K', model: 'R', year: 1800, citySlug: 'nowhere', draftId: 'bad' }]);
-  await send(cb(tg, 'pub:ok'));
+  await send(cb(tg, await pubData(tg)));
   assert.equal((await q(`SELECT step FROM bot_state WHERE tg_id=$1`, [tg]))[0].step, 'preview');
 });
 
