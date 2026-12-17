@@ -20,11 +20,13 @@
       <a href="/#owners">Арендодателям</a>
     </nav>
     <a class="hdr-tg" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener" aria-label="Telegram-бот TaxiRent"><i class="ico ico-tg"></i></a>
+    <div class="hdr-auth" id="hdr-auth"><button class="btn btn-line btn-sm hdr-login" type="button" data-login>Войти</button></div>
     <a class="btn btn-y btn-sm hdr-cta" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Разместить авто</a>
     <button class="burger" id="burger" type="button" aria-label="Меню" aria-expanded="false" aria-controls="mnav"><span></span></button>
   </div>
   <div class="mnav" id="mnav" hidden>
     <div class="wrap">
+      <div id="mnav-auth"></div>
       <a href="/cars/">Каталог</a><a href="/#how">Как это работает</a><a href="/#owners">Арендодателям</a>
       <a class="btn btn-y" href="https://t.me/TaxiRent_kz_bot" target="_blank" rel="noopener">Разместить авто</a>
     </div>
@@ -92,6 +94,7 @@
     <small>© <span id="year">2026</span> TaxiRent. Казахстан.</small>
   </div>
 </footer>
+<script type="module" src="/assets/js/auth.js"></script>
 <script type="module" src="/assets/js/cars.js"></script>
 </body>
 </html>

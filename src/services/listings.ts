@@ -313,6 +313,19 @@ export async function listByOwner(ownerId: number) {
   return q(`${SELECT_LISTING} WHERE l.owner_id=$1 AND l.status<>'archived' ORDER BY l.updated_at DESC`, [ownerId]);
 }
 
+/** Страница собственных объявлений владельца (без архивных). Явные limit/offset: у владельца с большим числом объявлений ответ не растёт без границ. */
+export async function listOwnerPage(ownerId: number, limit: number, offset: number) {
+  const total = (await q<{ n: number }>(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND status<>'archived'`, [ownerId]))[0].n;
+  const items = await q(`${SELECT_LISTING} WHERE l.owner_id=$1 AND l.status<>'archived' ORDER BY l.updated_at DESC, l.id DESC LIMIT $2 OFFSET $3`, [ownerId, limit, offset]);
+  return { total, items };
+}
+
+/** Фото своего объявления — в любом статусе (в отличие от getPhoto, которое отдаёт только опубликованные). */
+export async function getOwnPhoto(photoId: number, ownerId: number) {
+  return (await q<{ tg_file_id: string | null; storage_key: string | null }>(
+    `SELECT p.tg_file_id, p.storage_key FROM photos p JOIN listings l ON l.id=p.listing_id WHERE p.id=$1 AND l.owner_id=$2`, [photoId, ownerId]))[0] ?? null;
+}
+
 export async function getMeta() {
   const [cities, makes] = await Promise.all([
     q('SELECT slug, name FROM cities ORDER BY id'),

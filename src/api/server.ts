@@ -13,6 +13,7 @@ import { approveListing, blockListing, blockUser, getStats, listAudit, listPendi
 import { listJobs } from '../services/channelQueue.js';
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
+import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -30,7 +31,7 @@ function corsAllowed(origin: string): boolean {
 /** Причина отказа — одно слово без токена, URL, file_id и текста ошибок библиотек (в них может быть адрес с токеном). */
 const photoFail = (reason: string, extra = '') => console.error(`photo: отказ (${reason}${extra ? ' ' + extra : ''})`);
 
-async function sendTelegramPhoto(bot: Bot | undefined, photo: { tg_file_id: string | null } | null, reply: FastifyReply, isPublic: boolean) {
+export async function sendTelegramPhoto(bot: Bot | undefined, photo: { tg_file_id: string | null } | null, reply: FastifyReply, isPublic: boolean) {
   if (!photo?.tg_file_id || !bot) return reply.code(404).send({ error: 'Не найдено' });
   const fail = (reason: string, extra = '') => { photoFail(reason, extra); return reply.code(502).send({ error: 'Фото недоступно' }); };
   try {
@@ -125,6 +126,8 @@ export function buildServer(bot?: Bot) {
 
   // ---------- сессии и профиль (без CORS: браузерная схема с cookie — на этапе сайта) ----------
   app.register(registerAuthRoutes, { bot });
+  // ---------- сайт: вход через Telegram с HttpOnly-cookie и приватные данные владельца (без CORS) ----------
+  app.register(registerWebAuthRoutes, { bot });
 
   // ---------- админ (без CORS; Bearer-токен конкретного администратора) ----------
   app.register(async (admin) => {

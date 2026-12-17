@@ -137,6 +137,23 @@ export async function pollLogin(id: string, pollSecret: string, ctx: Ctx): Promi
   }
 }
 
+/**
+ * Отмена входа клиентом (закрыл окно / начал заново). Ожидающий или подтверждённый, но не выданный challenge закрывается (denied) —
+ * запоздавший опрос уже ничего не выдаст. Если опрос успел выдать сессию — она отзывается. Нужен poll_secret (знает только инициатор).
+ */
+export async function cancelLogin(id: string, pollSecret: string): Promise<{ found: boolean; revokedSession: boolean }> {
+  return withTx(async (tx) => {
+    const c = await loadOwned(id, pollSecret, 'login', tx, true);
+    if (!c) return { found: false, revokedSession: false };
+    if (c.status === 'pending' || c.status === 'confirmed') { await tx.query(`UPDATE auth_challenges SET status='denied' WHERE id=$1`, [c.id]); return { found: true, revokedSession: false }; }
+    if (c.status === 'consumed' && c.session_id) {
+      const r = await tx.query(`UPDATE auth_sessions SET revoked_at=$2, revoke_reason='logout' WHERE id=$1 AND revoked_at IS NULL RETURNING id`, [c.session_id, authNow()]);
+      return { found: true, revokedSession: r.rows.length > 0 };
+    }
+    return { found: true, revokedSession: false };
+  });
+}
+
 export type LinkResult =
   | { status: 'pending' | 'denied' | 'expired' | 'not_found' }
   | { status: 'ok'; created: boolean; notice?: LoginNotice }
