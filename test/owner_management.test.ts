@@ -330,7 +330,7 @@ test('цена: чужое объявление и неактивные стат
   assert.equal(lastAnswer().show_alert, true);
   assert.equal((await q('SELECT count(*)::int n FROM bot_state WHERE tg_id=881023'))[0].n, 0);
   // подделанное состояние чужого пользователя не даёт менять цену
-  await q(`INSERT INTO bot_state (tg_id, step, data) VALUES (881023,'new_price',$1)`, [{ id }]);
+  await q(`INSERT INTO bot_state (tg_id, step, data) VALUES (881023,'new_price',$1)`, [{ id, promptMsg: 5 }]);
   await send(text(881023, '1'.padEnd(5, '0')));
   assert.equal((await row(id)).price_day, 15000);
   assert.match(to(881023, 'sendMessage').at(-1)!.payload.text, /не найдено/);

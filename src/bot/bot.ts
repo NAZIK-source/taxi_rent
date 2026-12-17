@@ -17,7 +17,9 @@ import { startMessage } from './authNotice.js';
 import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
-import { addDraftPhoto, albumCounters, setAlbumMessage } from '../services/draftPhotos.js';
+import { addDraftPhoto, albumCounters, finishPhotos, setAlbumMessage } from '../services/draftPhotos.js';
+import { activeDraftStep, claimPriceInput, restorePriceInput } from '../services/botState.js';
+import { albumText, photoAddedText, photoOverLimitText, photoPromptText, SKIP_LABEL, SKIP_LABELS } from './photoTexts.js';
 
 type State = { step: string; data: Record<string, any> };
 
@@ -135,6 +137,9 @@ export function createBot(token: string) {
     const payload = String(ctx.match ?? '').trim();
     if (payload) return handleAuthStart(ctx, payload);
     const user = await me(ctx);
+    if (user.phone && await activeDraftStep(ctx.from!.id)) {     // /start не стирает незавершённое объявление
+      return ctx.reply('Выберите действие. У вас есть незавершённое объявление — продолжите ввод или отправьте /cancel.', { reply_markup: mainMenu });
+    }
     await clearState(ctx.from!.id);
     if (!user.phone) {
       await setState(ctx.from!.id, 'phone');
@@ -196,13 +201,14 @@ export function createBot(token: string) {
       if (e instanceof InvalidIdentityError) return ctx.reply('Не удалось распознать номер. Отправьте контакт кнопкой ещё раз.');
       throw e;
     }
-    await clearState(ctx.from.id);
+    await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='phone'`, [ctx.from.id]);
     await ctx.reply('Спасибо! Теперь можно добавлять автомобили.', { reply_markup: mainMenu });
   });
 
   async function startAdd(ctx: any) {
     const u = await me(ctx);
     if (!u.phone) return ctx.reply('Сначала отправьте номер телефона: /start');
+    if (await activeDraftStep(ctx.from.id)) return ctx.reply('У вас есть незавершённое объявление. Продолжите ввод по последнему вопросу или отправьте /cancel, чтобы начать заново.');
     await setState(ctx.from.id, 'make', { draftId: randomUUID() });
     await ctx.reply('Марка автомобиля? Например: Toyota', { reply_markup: { remove_keyboard: true } });
   }
@@ -228,6 +234,10 @@ export function createBot(token: string) {
     const id = Number(ctx.match[1]);
     const l = await getListing(id);
     if (!l || l.owner_id !== u.id || ['archived', 'blocked', 'rejected'].includes(l.status)) return ctx.answerCallbackQuery({ text: 'Объявление недоступно', show_alert: true });
+    if (await activeDraftStep(ctx.from.id)) {      // не затираем создаваемое объявление: шаг, данные и фото остаются
+      await ctx.answerCallbackQuery();
+      return void (await ctx.reply('У вас есть незавершённое объявление.\nЗавершите его создание или отмените ввод (/cancel), прежде чем изменять стоимость другого автомобиля.'));
+    }
     await ctx.answerCallbackQuery();
     const prompt = await ctx.reply(
       `💰 Изменение стоимости аренды\n\n🚕 ${brandDisplay(l.make)} ${l.model}, ${l.year}\nТекущая цена: ${l.price_day ? fmt(l.price_day) + ' ₸/сутки' : 'за сутки не указана'}\n\nВведите новую стоимость за сутки.\nНапример: 16000`,
@@ -289,6 +299,7 @@ export function createBot(token: string) {
       await ctx.answerCallbackQuery({ text: ok ? 'Одобрено' : 'Уже обработано' });
       return void (await ctx.reply(ok ? `✅ #${id} одобрено и опубликовано` : `#${id}: уже обработано`));
     }
+    if (await activeDraftStep(ctx.from.id)) return ctx.answerCallbackQuery({ text: 'Сначала завершите создание своего объявления или отправьте /cancel', show_alert: true });
     await setState(ctx.from.id, 'reject_reason', { id });
     await ctx.answerCallbackQuery();
     await ctx.reply(`Причина отклонения #${id} (напишите текстом, владелец её получит):`);
@@ -359,26 +370,22 @@ export function createBot(token: string) {
     const fileId = ctx.message.photo.at(-1)!.file_id; // самое большое разрешение
     const r = await addDraftPhoto(ctx.from.id, fileId, ctx.message.message_id, ctx.message.media_group_id);
     if (r.kind === 'nostate' || r.kind === 'dup') return;
-    const doneKb = new Keyboard().text('✅ Готово').text('Без фото').resized();
+    if (r.kind === 'late') return void (await ctx.reply('Предпросмотр уже сформирован, эта фотография не добавлена. Чтобы изменить фото, отмените предпросмотр и начните заново.'));
+    const doneKb = new Keyboard().text('✅ Готово').resized();           // после первой фотографии «Пропустить» убирается
     const lim = r.limit;
     if (!r.album) {
-      if (r.kind === 'full') return ctx.reply(`📷 Лимит — ${lim} из ${lim} фотографий. Эта фотография не добавлена, первые ${lim} сохранены.\nНажмите «✅ Готово», чтобы продолжить.`, { reply_markup: doneKb });
-      return ctx.reply(r.count >= lim ? `✅ Добавлено ${lim} из ${lim} фотографий.\nНажмите «Готово», чтобы продолжить.` : `✅ Добавлено фотографий: ${r.count} из ${lim}`, { reply_markup: doneKb });
+      return ctx.reply(r.kind === 'full' ? `${photoOverLimitText(lim)}\nНажмите «✅ Готово», чтобы продолжить.` : photoAddedText(r.count, lim), { reply_markup: doneKb });
     }
-    // Альбом: одно служебное сообщение на весь альбом, дальше оно только редактируется.
+    // Альбом: одно служебное сообщение на весь альбом, дальше оно только редактируется по актуальным счётчикам.
     const mg = ctx.message.media_group_id!;
-    const text = (c: { count: number; no: number; ok: number }) =>
-      c.no > 0
-        ? `✅ Добавлено ${c.count} из ${lim} фотографий.\nИз альбома принято первых: ${c.ok}, не добавлено: ${c.no} (лимит ${lim}).\nНажмите «Готово», чтобы продолжить.`
-        : c.count >= lim ? `✅ Добавлено ${lim} из ${lim} фотографий.\nНажмите «Готово», чтобы продолжить.` : `✅ Добавлено фотографий: ${c.count} из ${lim}`;
     if (r.album.first) {
-      const m = await ctx.reply(text({ count: r.count, ok: r.album.ok, no: r.album.no }), { reply_markup: doneKb });
+      const m = await ctx.reply(albumText({ count: r.count, ok: r.album.ok, no: r.album.no }, lim), { reply_markup: doneKb });
       const cur = await setAlbumMessage(ctx.from.id, mg, m.message_id);
-      if (cur && (cur.ok !== r.album.ok || cur.no !== r.album.no)) await ctx.api.editMessageText(ctx.chat.id, m.message_id, text(cur)).catch(() => {});
+      if (cur && (cur.ok !== r.album.ok || cur.no !== r.album.no || cur.count !== r.count)) await ctx.api.editMessageText(ctx.chat.id, m.message_id, albumText(cur, lim)).catch(() => {});
       return;
     }
     const cur = await albumCounters(ctx.from.id, mg);
-    if (cur?.msg) await ctx.api.editMessageText(ctx.chat.id, cur.msg, text(cur)).catch(() => {});
+    if (cur?.msg) await ctx.api.editMessageText(ctx.chat.id, cur.msg, albumText(cur, lim)).catch(() => {});
   });
 
   // ---- предпросмотр и публикация ----
@@ -399,7 +406,6 @@ export function createBot(token: string) {
     const caption = `👀 Предпросмотр:\n\n${listingCaption(l, { forChannel: true })}\n\nНажимая «Отправить», вы соглашаетесь, что кнопки связи с вами будут видны водителям в канале и на сайте.`;
     const kb = new InlineKeyboard().text('✅ Отправить на модерацию', 'pub:ok').row().text('❌ Отменить', 'pub:no');
     const first = (d.photos ?? [])[0];
-    await setState(ctx.from.id, 'preview', d);
     if (first) await ctx.replyWithPhoto(first, { caption, reply_markup: kb });
     else await ctx.reply(caption, { reply_markup: kb });
   }
@@ -417,6 +423,7 @@ export function createBot(token: string) {
     if (!claimed) return;
     const d = claimed.data;
     const u = await me(ctx);
+    const photoIds: string[] = (d.photos ?? []).slice(0, photoLimit());   // черновик старой версии с >лимита фото не должен застревать на PhotoLimitError
     try {
       // Ключ идемпотентности — вторая линия защиты: даже при повторе запроса дубликат не появится.
       const { id, created } = await createCarListingEx(u.id, {
@@ -424,13 +431,13 @@ export function createBot(token: string) {
         priceDay: d.priceDay || undefined, priceWeek: d.priceWeek || undefined, deposit: d.deposit ?? 0,
         gearbox: d.gearbox, fuel: d.fuel, taxiApps: d.apps ?? [], noDownpayment: !!d.nodp, buyout: !!d.buyout,
         delivery: !!d.delivery, fleetTerms: d.terms, contactPhone: u.phone ?? undefined, contactTelegram: ctx.from.username,
-      }, { source: 'bot', idempotencyKey: `bot:${d.draftId ?? randomUUID()}`, photoFileIds: d.photos ?? [] });
+      }, { source: 'bot', idempotencyKey: `bot:${d.draftId ?? randomUUID()}`, photoFileIds: photoIds });
       if (!created) return void (await ctx.reply(`Объявление #${id} уже отправлено на модерацию.`, { reply_markup: mainMenu }));
       await ctx.reply(`⏳ Объявление #${id} отправлено на модерацию. Мы сообщим, когда оно будет опубликовано.`, { reply_markup: mainMenu });
       await notifyAdmins(id);
     } catch (e) {
       console.error('publish', e);
-      await setState(ctx.from.id, 'preview', d); // вернуть черновик, чтобы можно было нажать ещё раз
+      await q(`INSERT INTO bot_state (tg_id, step, data) VALUES ($1,'preview',$2) ON CONFLICT (tg_id) DO NOTHING`, [ctx.from.id, d]); // вернуть черновик (если не начат другой), чтобы можно было нажать ещё раз
       await ctx.reply('Не удалось сохранить объявление. Нажмите «Отправить на модерацию» ещё раз.');
     }
   });
@@ -479,37 +486,41 @@ export function createBot(token: string) {
       }
       case 'terms': {
         if (text !== '-') d.terms = text.slice(0, 500);
-        return next('photos', `📷 Фотографии автомобиля\n\nДобавьте до ${photoLimit()} фотографий.\nПервая фотография станет главной.`, {
-          reply_markup: new Keyboard().text('✅ Готово').text('Без фото').resized(),
+        return next('photos', photoPromptText(), {
+          reply_markup: new Keyboard().text('✅ Готово').text(SKIP_LABEL).resized(),
         });
       }
       case 'photos': {
-        if (text === '✅ Готово' || text === 'Без фото') {
-          const lim = photoLimit();
-          if (text === 'Без фото') { d.photos = []; d.photoMsgs = []; }
-          else if ((d.photos ?? []).length > lim) {   // черновик, начатый до введения лимита: в объявление войдут первые фото
-            d.photos = d.photos.slice(0, lim);
-            await ctx.reply(`📷 В объявление войдут первые ${lim} фотографий.`);
-          }
+        if (SKIP_LABELS.has(text) && (d.photos ?? []).length > 0)      // устаревшая кнопка «Пропустить» не должна стереть загруженные фото
+          return ctx.reply(`Фотографии уже загружены (${d.photos.length}). Нажмите «✅ Готово», чтобы продолжить.`, { reply_markup: new Keyboard().text('✅ Готово').resized() });
+        if (text === '✅ Готово' || SKIP_LABELS.has(text)) {
+          // Согласованный переход photos → preview в БД (актуальные фото, без потерь); повторное «Готово» ничего не делает
+          const fin = await finishPhotos(ctx.from.id);
+          if (!fin) return;
+          if (fin.trimmedTo) await ctx.reply(`📷 В объявление войдут первые ${fin.trimmedTo} фото.`);
           await ctx.reply('Формирую предпросмотр…', { reply_markup: { remove_keyboard: true } });
-          return showPreview(ctx, d);
+          return showPreview(ctx, fin.data);
         }
         return ctx.reply('Отправьте фото или нажмите «✅ Готово».');
       }
+      case 'preview':
+        return ctx.reply('Предпросмотр уже сформирован. Нажмите «✅ Отправить на модерацию» или «❌ Отменить» под ним.');
       case 'new_price': {
+        // Ввод привязан к конкретному запросу (объявление + сообщение-запрос). Ответ на другое сообщение — неоднозначен: отклоняем.
+        const replyTo = ctx.message.reply_to_message?.message_id;
+        if (replyTo && d.promptMsg && replyTo !== d.promptMsg) return ctx.reply('Этот запрос цены устарел. Нажмите «💰 Изменить цену» у нужного автомобиля и введите сумму снова.');
         const n = parseMoney(text);
         if (!n || n <= 0 || n > 10_000_000) return ctx.reply(n && n > 10_000_000 ? 'Слишком большая сумма. Введите цену за сутки до 10 000 000, например 16000' : 'Введите сумму цифрами, например 16000');
         const u = await me(ctx);
-        // Атомарно «забираем» ввод: параллельный повтор сообщения уже ничего не найдёт.
-        const claimed = (await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='new_price' RETURNING data`, [ctx.from.id]))[0];
-        if (!claimed) return;
-        const sd = claimed.data;
+        // Атомарно «забираем» ровно тот запрос, который был актуален при чтении: если за это время открыт другой — ничего не применяем и не трогаем новый запрос.
+        const sd = await claimPriceInput(ctx.from.id, Number(d.id), Number(d.promptMsg ?? 0));
+        if (!sd) return ctx.reply('Запрос цены изменился. Нажмите «💰 Изменить цену» у нужного автомобиля и введите сумму снова.');
         let r;
         try { r = await changePrice(sd.id, u.id, n); }
         catch (e) {
           console.error('changePrice', e);
           // вернуть ввод, только если за это время не открыт другой (новое состояние не затираем)
-          await q(`INSERT INTO bot_state (tg_id, step, data) VALUES ($1,'new_price',$2) ON CONFLICT (tg_id) DO NOTHING`, [ctx.from.id, sd]);
+          await restorePriceInput(ctx.from.id, sd);
           return ctx.reply('Не удалось изменить цену. Отправьте сумму ещё раз.'); }
         if (sd.promptMsg) await ctx.api.editMessageReplyMarkup(ctx.chat.id, sd.promptMsg, { reply_markup: new InlineKeyboard() }).catch(() => {});
         if (!r) return ctx.reply('Объявление не найдено или недоступно.', { reply_markup: mainMenu });
@@ -519,7 +530,7 @@ export function createBot(token: string) {
         let edited = false;
         if (sd.cardChat && sd.cardMsg) edited = await ctx.api.editMessageText(sd.cardChat, sd.cardMsg, c.text, { reply_markup: c.reply_markup }).then(() => true, () => false);
         if (!edited) await ctx.reply(c.text, { reply_markup: c.reply_markup });
-        return ctx.reply(`✅ Цена обновлена: ${fmt(n)} ₸/сутки`, { reply_markup: mainMenu });
+        return ctx.reply(`✅ Цена обновлена: ${fmt(n)} ₸/сутки\n🚕 ${brandDisplay(r.listing.make)} ${r.listing.model}, ${r.listing.year}`, { reply_markup: mainMenu });
       }
       case 'reject_reason': {
         if (!isAdmin(ctx)) return;
