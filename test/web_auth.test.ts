@@ -9,7 +9,8 @@ import { upsertTelegramUser, createCarListing } from '../src/services/listings.j
 import { approveListing, blockUser } from '../src/services/moderation.js';
 import { setAuthClockOffset } from '../src/services/clock.js';
 import { revokeAllSessions } from '../src/services/sessions.js';
-import { serializeCookie, rotationRequestId, csrfOk } from '../src/api/webAuth.js';
+import Fastify from 'fastify';
+import { serializeCookie, rotationRequestId, csrfOk, setSessionCookies, clearSessionCookies, setPollCookie, clearPollCookie } from '../src/api/webAuth.js';
 import { car, makeAdmin, resetDb } from './helpers.js';
 
 config.botToken = '123456:FAKE_TOKEN_FOR_TESTS'; config.botUsername = 'taxirent_test_bot';
@@ -343,6 +344,89 @@ test('гонки: запоздавшие ответы отмены и опрос
     assert.equal((await br.call('POST', '/api/web/auth/challenge/..%2F..%2Fx/poll')).statusCode, 404);
     assert.equal((await br.call('POST', '/api/web/auth/challenge/bad id/cancel')).json().ok, true);
     await br.call('POST', '/api/web/auth/logout'); assert.ok(![...br.jar.keys()].some((k) => k.startsWith('tr_pc_'))); }
+});
+
+// ───── P1: дублирование Set-Cookie (15 заголовков вместо 4 → nginx «upstream sent too big header», 502) ─────
+const names = (r: any) => setCookies(r).map((c) => c.split('=')[0]);
+const isClear = (c: string) => /Max-Age=0/.test(c);
+const noDup = (r: any, what: string) => { const n = names(r); assert.equal(new Set(n).size, n.length, `${what}: имена Set-Cookie не повторяются: ${n.join(',')}`); };
+const headBytes = (r: any) => { let n = 0; for (const [k, v] of Object.entries(r.headers)) for (const x of ([] as string[]).concat(v as any)) n += k.length + 2 + String(x).length + 2; return n; };
+
+test('P1: Set-Cookie на каждом эндпоинте — точное число и без повторов имён', async () => {
+  const tg = newTg(); await upsertTelegramUser({ id: tg, username: 'sc', name: 'Сет Куки' });
+  const br = new Browser();
+  // challenge: ровно одна cookie — секрет этой попытки
+  const ch = await br.startLogin(); const id = ch.b.challenge_id;
+  assert.deepEqual(names(ch.r), ['tr_pc_' + id]); assert.equal(setCookies(ch.r).length, 1); noDup(ch.r, 'challenge');
+  assert.ok(!isClear(setCookies(ch.r)[0]));
+  // poll pending / gone: без cookie
+  assert.equal(setCookies(await br.poll(id)).length, 0);
+  assert.equal(setCookies(await new Browser().poll(id)).length, 0);
+  // poll ok: ровно 4 — tr_at, tr_rt, tr_s и стирание tr_pc_<id>
+  assert.equal((await confirmChallengeByBot(id, tg, ch.b.match_number)).result, 'confirmed');
+  const ok = await br.poll(id);
+  assert.equal(ok.json().status, 'ok'); assert.equal(setCookies(ok).length, 4, `ожидалось 4 Set-Cookie, пришло ${setCookies(ok).length}: ${names(ok).join(',')}`);
+  assert.deepEqual([...names(ok)].sort(), ['tr_at', 'tr_pc_' + id, 'tr_rt', 'tr_s'].sort()); noDup(ok, 'poll ok');
+  assert.deepEqual(setCookies(ok).filter(isClear).map((c) => c.split('=')[0]), ['tr_pc_' + id]);
+  for (const c of setCookies(ok).filter((x) => /^tr_(at|rt)=/.test(x))) assert.match(c, /HttpOnly/), assert.match(c, /SameSite=Strict/);
+  assert.ok(headBytes(ok) < 3000, `заголовки poll ok слишком велики: ${headBytes(ok)} Б`);
+  // session: без cookie; refresh: ровно 3 (tr_at, tr_rt, tr_s)
+  assert.equal(setCookies(await br.call('GET', '/api/web/session')).length, 0);
+  const rf = await br.call('POST', '/api/web/auth/refresh');
+  assert.equal(rf.statusCode, 200); assert.equal(setCookies(rf).length, 3); assert.deepEqual([...names(rf)].sort(), ['tr_at', 'tr_rt', 'tr_s']); noDup(rf, 'refresh');
+  assert.ok(!setCookies(rf).some(isClear));
+  // logout: ровно 3 стирания
+  const lo = await br.call('POST', '/api/web/auth/logout');
+  assert.equal(lo.statusCode, 200); assert.equal(setCookies(lo).length, 3); assert.ok(setCookies(lo).every(isClear)); assert.deepEqual([...names(lo)].sort(), ['tr_at', 'tr_rt', 'tr_s']); noDup(lo, 'logout');
+  // refresh без сессии: ровно 3 стирания
+  const rf2 = await new Browser().call('POST', '/api/web/auth/refresh');
+  assert.equal(rf2.statusCode, 401); assert.equal(setCookies(rf2).length, 3); assert.ok(setCookies(rf2).every(isClear)); noDup(rf2, 'refresh 401');
+  // повторный вход после выхода: снова ровно 4, без накопления
+  const ch2 = await br.startLogin(); assert.equal(setCookies(ch2.r).length, 1);
+  await confirmChallengeByBot(ch2.b.challenge_id, tg, ch2.b.match_number);
+  const ok2 = await br.poll(ch2.b.challenge_id); assert.equal(ok2.json().status, 'ok'); assert.equal(setCookies(ok2).length, 4); noDup(ok2, 'повторный poll ok');
+  assert.equal((await br.call('GET', '/api/web/session')).json().authenticated, true);
+  // отмена: ровно одна cookie — стирание секрета ЭТОЙ попытки; отмена без cookie — ни одной
+  const ch3 = await br.startLogin(); const cn = await br.call('POST', `/api/web/auth/challenge/${ch3.b.challenge_id}/cancel`);
+  assert.equal(setCookies(cn).length, 1); assert.ok(isClear(setCookies(cn)[0])); assert.deepEqual(names(cn), ['tr_pc_' + ch3.b.challenge_id]);
+  assert.equal(setCookies(await new Browser().call('POST', `/api/web/auth/challenge/${ch3.b.challenge_id}/cancel`)).length, 0);
+  // poll denied: ровно одно стирание
+  const ch4 = await br.startLogin();
+  await confirmChallengeByBot(ch4.b.challenge_id, tg, (ch4.b.match_number % 80) + 11 === ch4.b.match_number ? 12 : (ch4.b.match_number % 80) + 11);
+  const dn = await br.poll(ch4.b.challenge_id); assert.equal(dn.json().status, 'denied'); assert.equal(setCookies(dn).length, 1); assert.ok(isClear(setCookies(dn)[0]));
+});
+
+test('P1: повторный вход при нескольких ожидающих попытках — одна новая cookie и по одному стиранию каждой прежней; выход стирает всё', async () => {
+  const br = new Browser();
+  const a = await br.callLater('POST', '/api/web/auth/challenge'); a.apply();
+  const b = await br.callLater('POST', '/api/web/auth/challenge');                                 // cookie A ещё в jar: B стирает A и ставит B
+  assert.equal(setCookies(b.r).length, 2); noDup(b.r, 'challenge с прежней попыткой');
+  assert.equal(setCookies(b.r).filter(isClear).length, 1); assert.equal(setCookies(b.r).filter((c) => !isClear(c)).length, 1);
+  // две ожидающие попытки в jar (ответ B применён позже): следующий challenge стирает обе и ставит одну
+  b.apply(); br.jar.set('tr_pc_' + a.r.json().challenge_id, 'x'.repeat(43));                       // применили ответ B (он стёр A), затем «вернули» cookie A: две попытки в jar
+  const pendingBefore = [...br.jar.keys()].filter((k) => k.startsWith('tr_pc_')).length; assert.equal(pendingBefore, 2);
+  const c = await br.startLogin(); const cn = names(c.r); assert.equal(new Set(cn).size, cn.length);
+  assert.equal(setCookies(c.r).filter((x) => !isClear(x)).length, 1, 'одна новая cookie попытки'); assert.equal(setCookies(c.r).filter(isClear).length, pendingBefore, 'по одному стиранию каждой прежней попытки');
+  br.jar.set('tr_pc_aaaaaaaa', 'y'.repeat(43)); br.jar.set('tr_pc_bbbbbbbb', 'z'.repeat(43));
+  const lo = await br.call('POST', '/api/web/auth/logout'); noDup(lo, 'logout с ожидающими попытками');
+  assert.equal(setCookies(lo).length, 3 + 3, 'три cookie сессии + по одному стиранию каждой ожидающей попытки (3: текущая и две добавленные)');
+  assert.ok(![...br.jar.keys()].some((k) => k.startsWith('tr_pc_')));
+});
+
+test('P1: помощники Set-Cookie не дублируют заголовки при любом числе вызовов в одном ответе; поздняя запись с тем же именем и Path замещает раннюю', async () => {
+  const f = Fastify();
+  f.get('/many', async (_req, reply) => {
+    const t = { accessToken: 'A'.repeat(600), accessExpiresIn: 900, refreshToken: 'R'.repeat(80), refreshExpiresAt: new Date(Date.now() + 86_400_000) };
+    setSessionCookies(reply, t); clearSessionCookies(reply); setSessionCookies(reply, t);       // установка → стирание → установка: итог по одной записи на имя
+    setPollCookie(reply, 'abcdefgh', 'S', 300); clearPollCookie(reply, 'abcdefgh'); clearPollCookie(reply, 'ijklmnop');
+    return { ok: true };
+  });
+  const r = await f.inject({ method: 'GET', url: '/many' }); const sc = setCookies(r);
+  assert.equal(sc.length, 5, sc.map((c) => c.split(';')[0].slice(0, 12)).join(' | ')); noDup(r, 'много вызовов');
+  assert.ok(sc.find((c) => c.startsWith('tr_at='))!.includes('A'.repeat(600)), 'последняя установка tr_at победила стирание');
+  assert.ok(isClear(sc.find((c) => c.startsWith('tr_pc_abcdefgh='))!), 'стирание после установки победило');
+  assert.ok(headBytes(r) < 2500, `размер заголовков ${headBytes(r)} Б`);
+  await f.close();
 });
 
 test('лимит запросов входа: больше 10 за 10 минут с одного адреса — 429', async () => {

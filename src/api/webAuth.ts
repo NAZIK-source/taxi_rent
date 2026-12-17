@@ -31,9 +31,17 @@ export const parseCookies = (header: string | undefined): Record<string, string>
 export const cookiesOf = (req: FastifyRequest) => parseCookies(req.headers.cookie);
 
 const secure = () => config.isProd;
+/** Set-Cookie, накопленные в ЭТОМ ответе. Fastify сам накапливает повторные reply.header('set-cookie', …), поэтому нельзя передавать ему прежние
+ *  значения заново (так появлялось 15 заголовков вместо 4 и nginx отвечал 502 «upstream sent too big header»). Список ведём сами и
+ *  записываем в заголовок целиком, предварительно убрав всё, что уже стояло: итог не зависит от того, как именно Fastify накапливает значения. */
+const pending = new WeakMap<FastifyReply, Map<string, string>>();
 function append(reply: FastifyReply, cookie: string) {
-  const prev = reply.getHeader('set-cookie');
-  reply.header('set-cookie', prev ? ([] as string[]).concat(prev as string | string[], cookie) : [cookie]);
+  let m = pending.get(reply); if (!m) { m = new Map(); pending.set(reply, m); }
+  const kv = cookie.slice(0, cookie.indexOf(';') < 0 ? undefined : cookie.indexOf(';')); const name = kv.slice(0, kv.indexOf('='));
+  const path = /;\s*Path=([^;]*)/i.exec(cookie)?.[1] ?? '';
+  m.set(`${name}|${path}`, cookie);                       // одна запись на (имя, Path): более поздняя замещает раннюю (например, установка, затем стирание)
+  reply.removeHeader('set-cookie');
+  reply.header('set-cookie', [...m.values()]);
 }
 export type WebTokens = { accessToken: string; accessExpiresIn: number; refreshToken: string; refreshExpiresAt: Date };
 export function setSessionCookies(reply: FastifyReply, t: WebTokens) {
