@@ -81,6 +81,7 @@ export const config = {
   botMode,
   webhookUrl: env.WEBHOOK_URL || '',        // https://api.example.kz/telegram/webhook
   webhookSecret: env.WEBHOOK_SECRET || '',  // секрет, который Telegram присылает в заголовке
+  allowWebhookOverwrite: env.ALLOW_WEBHOOK_OVERWRITE === 'true', // явное разрешение заменить уже установленный чужой webhook
   bootstrapAdminTgIds: (env.ADMIN_TG_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean),
   corsOrigins: (env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === 'true',   // true, если API стоит за nginx/Caddy

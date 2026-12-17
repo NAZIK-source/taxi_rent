@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Проверка рабочего окружения. Токен бота не печатается. Запускать на сервере:  bash deploy/work/smoke.sh
+# Проверка рабочего окружения. Токен бота и адрес чужого webhook не печатаются. На сервере:
+#   STAGE=api bash deploy/work/smoke.sh   — этап A (без Telegram)      bash deploy/work/smoke.sh   — этап B (полная)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 URL="${SITE:-https://taxirent.kz}"; FAIL=0
@@ -28,11 +29,15 @@ if [ -n "${PID:-}" ]; then
   [ "${T%% *}" = 200 ] && ok "фото $PID: $T" || bad "фото $PID: $T"
   C="$(curl -s -o /dev/null -D - --max-time 20 "$URL/api/photos/$PID" | tr -d '\r' | grep -i '^x-cache-status' || true)"; echo "  повторный запрос фото: ${C:-нет заголовка кэша}"
 else echo "  (опубликованных объявлений с фото пока нет — проверка фото пропущена)"; fi
+if [ "${STAGE:-full}" = api ]; then
+  echo "== Webhook/Telegram: пропущено (этап A — приложение запущено без бота)"
+else
 echo "== Webhook Telegram"
 G="$(code "$URL/telegram/webhook")"; [ "$G" = 403 ] && ok "GET закрыт (403)" || bad "GET /telegram/webhook вернул $G (ждали 403)"
 P="$(code -X POST -H 'Content-Type: application/json' -d '{}' "$URL/telegram/webhook")"; { [ "$P" = 401 ] || [ "$P" = 403 ]; } && ok "POST без секрета отклонён ($P)" || bad "POST без секрета вернул $P (ждали 401/403; 404 = маршрут не проброшен)"
 echo "== Telegram (без токена в выводе)"
 bash "$HERE/check-bot.sh" | sed 's/^/  /'
+fi
 echo "== Индексация"
 curl -sI --max-time 10 "$URL/" | tr -d '\r' | grep -i '^x-robots-tag' | sed 's/^/  /' || echo "  X-Robots-Tag нет (индексация открыта)"
 echo; [ "$FAIL" = 0 ] && echo "ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ" || echo "ЕСТЬ ОШИБКИ"; exit "$FAIL"

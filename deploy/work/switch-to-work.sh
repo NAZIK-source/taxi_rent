@@ -1,48 +1,78 @@
 #!/usr/bin/env bash
-# Заменяет демо-сайт на taxirent.kz рабочим конфигом nginx. Старый конфиг сохраняется целиком (откат: rollback.sh demo).
-# Не трогает dev.taxirent.kz и конфиги других проектов. При ошибке nginx -t автоматически возвращает старый конфиг.
+# Заменяет демо-конфиг taxirent.kz рабочим. Принципы:
+#  • файл демо НЕ перезаписывается и не редактируется: симлинк снимается / файл переносится в бэкап, рабочий конфиг ставится под именем taxirent.kz.work;
+#  • отказ, если конфиг демо общий с другими доменами (в т.ч. dev) или с default_server;
+#  • любая ошибка (nginx -t, reload, проверка через nginx) → автоматический возврат прежнего состояния (rollback.sh demo);
+#  • повторный запуск безопасен: если рабочий конфиг уже включён, обновляется только он.
 #   sudo bash deploy/work/switch-to-work.sh            — автоопределение файла демо
 #   sudo OLD_CONF=/etc/nginx/sites-enabled/xxx bash deploy/work/switch-to-work.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-STATE=/opt/taxirent-work/nginx-backup
-NEW_AV=/etc/nginx/sites-available/taxirent.kz
-NEW_EN=/etc/nginx/sites-enabled/taxirent.kz
-[ "$(id -u)" = 0 ] || { echo "Запустите через sudo"; exit 1; }
+. "$HERE/lib.sh"
+WWW="${WWW:-/var/www/taxirent}"
+CERT="${CERT:-/etc/letsencrypt/live/taxirent.kz/fullchain.pem}"
+[ "${SKIP_ROOT_CHECK:-}" = 1 ] || [ "$(id -u)" = 0 ] || { echo "Запустите через sudo"; exit 1; }
 
 curl -fsS --max-time 5 http://127.0.0.1:3200/api/health >/dev/null || { echo "Рабочее API на 127.0.0.1:3200 не отвечает — сначала поднимите стек"; exit 1; }
-[ -e /var/www/taxirent/current/index.html ] || { echo "Нет /var/www/taxirent/current — сначала publish-site.sh"; exit 1; }
-CERT=/etc/letsencrypt/live/taxirent.kz/fullchain.pem
+[ -e "$WWW/current/index.html" ] || { echo "Нет $WWW/current — сначала publish-site.sh"; exit 1; }
 [ -r "$CERT" ] || { echo "Нет сертификата $CERT"; exit 1; }
 SAN="$(openssl x509 -in "$CERT" -noout -ext subjectAltName 2>/dev/null | tr -d ' ' || true)"
-case "$SAN" in *DNS:www.taxirent.kz*) ;; *) echo "ПРЕДУПРЕЖДЕНИЕ: сертификат не покрывает www.taxirent.kz (https://www будет с предупреждением браузера — как и раньше).";; esac
+case "$SAN" in *DNS:www.taxirent.kz*) ;; *) echo "ПРЕДУПРЕЖДЕНИЕ: сертификат не покрывает www.taxirent.kz (https://www будет с предупреждением браузера).";; esac
+"$NGINX_BIN" -t >/dev/null 2>&1 || { echo "nginx -t не проходит ДО наших изменений — сначала почините nginx. Ничего не менялось."; "$NGINX_BIN" -t; exit 1; }
 
+probe() { curl -fsS --max-time 10 --resolve taxirent.kz:443:127.0.0.1 https://taxirent.kz/api/health >/dev/null; }
+fail_revert() { echo "ОШИБКА: $1"; revert_nginx "$B" || true; exit 1; }
+
+# ---- повторный запуск: рабочий конфиг уже включён → обновляем только его ----
+if [ -L "$NEW_EN" ] && [ "$(readlink "$NEW_EN")" = "$NEW_AV" ] && [ -f "$STATE/last" ]; then
+  B="$(cat "$STATE/last")"; echo "Рабочий конфиг уже включён — обновляю только его (бэкап демо: $B)"
+  cp -a "$NEW_AV" "$B/work.prev"
+  install -m 644 "$HERE/nginx/taxirent.kz.conf" "$NEW_AV"; install -m 644 "$HERE/nginx/taxirent-cache.conf" "$CACHE_CONF"
+  if ! "$NGINX_BIN" -t || ! "$SYSTEMCTL" reload nginx || ! probe; then
+    echo "Обновление не удалось — возвращаю предыдущий рабочий конфиг"; cp -a "$B/work.prev" "$NEW_AV"
+    "$NGINX_BIN" -t && "$SYSTEMCTL" reload nginx || echo "ВНИМАНИЕ: проверьте nginx вручную"; exit 1
+  fi
+  echo "Обновлено."; exit 0
+fi
+
+# ---- какой файл заменяем ----
 if [ -n "${OLD_CONF:-}" ]; then OLD="$OLD_CONF"; else
-  mapfile -t FOUND < <(grep -lE 'server_name[[:space:]]+([^;]*[[:space:]])?taxirent\.kz([[:space:];])' /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf 2>/dev/null | grep -v "dev.taxirent.kz" || true)
-  [ "${#FOUND[@]}" = 1 ] || { echo "Нужно ровно одно совпадение, найдено ${#FOUND[@]}:"; printf '  %s\n' "${FOUND[@]:-}"; echo "Укажите вручную: OLD_CONF=путь sudo -E bash $0"; exit 1; }
+  mapfile -t FOUND < <(grep -lE 'server_name[[:space:]]+([^;]*[[:space:]])?taxirent\.kz([[:space:];])' "$NGINX_DIR"/sites-enabled/* "$NGINX_DIR"/conf.d/*.conf 2>/dev/null | grep -v "taxirent.kz.work" || true)
+  [ "${#FOUND[@]}" = 1 ] || { echo "Нужно ровно одно совпадение, найдено ${#FOUND[@]}:"; printf '  %s\n' "${FOUND[@]:-}"; echo "Укажите вручную: sudo OLD_CONF=путь bash $0"; exit 1; }
   OLD="${FOUND[0]}"
 fi
-case "$OLD" in *dev.taxirent*) echo "OLD_CONF указывает на dev — отказ"; exit 1;; esac
-echo "Заменяю конфиг: $OLD"
+[ -e "$OLD" ] || { echo "Не найден $OLD"; exit 1; }
+[ "$(readlink -f "$OLD")" != "$(readlink -f "$NEW_AV" 2>/dev/null || echo /nonexistent)" ] || { echo "OLD указывает на наш рабочий конфиг — отказ"; exit 1; }
 
-TS="$(date +%Y%m%d-%H%M%S)"; B="$STATE/$TS"; mkdir -p "$B"
-cp -aL "$OLD" "$B/old.conf"
-echo "$OLD" > "$B/old.path"; [ -L "$OLD" ] && echo symlink > "$B/old.kind" || echo file > "$B/old.kind"
-echo "$B" > "$STATE/last"
-# Кэш фото (контекст http) и нужные каталоги
-mkdir -p /var/cache/nginx/taxirent_photos /var/www/letsencrypt
-install -m 644 "$HERE/nginx/taxirent-cache.conf" /etc/nginx/conf.d/taxirent-cache.conf
-install -m 644 "$HERE/nginx/taxirent.kz.conf" "$NEW_AV"
-
-# Включаем новый, выключаем старый
-if [ -L "$OLD" ]; then readlink -f "$OLD" > "$B/old.target"; rm -f "$OLD"; else mv "$OLD" "$B/old.moved"; fi
-ln -sfn "$NEW_AV" "$NEW_EN"
-if ! nginx -t; then
-  echo "nginx -t не прошёл"; rm -f "$NEW_EN"
-  if [ -f "$B/old.target" ]; then ln -sfn "$(cat "$B/old.target")" "$OLD"; else cp -a "$B/old.conf" "$OLD"; fi
-  rm -f /etc/nginx/conf.d/taxirent-cache.conf
-  nginx -t && echo "Старый конфиг возвращён, nginx не перезагружался" ; exit 1
+# ---- отказ при общем конфиге (другие домены, default_server) ----
+NAMES="$(sed 's/#.*//' "$(readlink -f "$OLD")" | grep -oE 'server_name[^;]*;' | sed 's/server_name//; s/;//' | tr -s ' \t\n' '\n' | grep -v '^$' | sort -u || true)"
+EXTRA="$(printf '%s\n' "$NAMES" | grep -vxE 'taxirent\.kz|www\.taxirent\.kz' || true)"
+if [ -n "$EXTRA" ] || [ -z "$NAMES" ]; then
+  echo "ОТКАЗ: конфиг $OLD (реально: $(readlink -f "$OLD")) не принадлежит только taxirent.kz."
+  echo "Найденные server_name, кроме taxirent.kz/www: ${EXTRA:-(не найдено ни одного server_name)}"
+  echo "Общий файл заменять нельзя: он затронул бы другие проекты. Разнесите по отдельным файлам вручную и повторите."; exit 1
 fi
-systemctl reload nginx
-echo "nginx перезагружен. Бэкап прежнего конфига: $B"
-echo "Проверьте: bash deploy/work/smoke.sh"
+if sed 's/#.*//' "$(readlink -f "$OLD")" | grep -qE 'listen[^;]*default_server'; then
+  echo "ОТКАЗ: в $OLD есть default_server — после замены он пропал бы у других доменов. Ничего не менялось."; exit 1
+fi
+echo "Заменяю: $OLD"
+
+# ---- бэкап состояния ДО изменений ----
+B="$STATE/$(date +%Y%m%d-%H%M%S)"; mkdir -p "$B"
+echo "$OLD" > "$B/old.path"
+if [ -L "$OLD" ]; then echo symlink > "$B/old.kind"; readlink "$OLD" > "$B/old.linkto"; cp -aL "$OLD" "$B/old.conf"; else echo file > "$B/old.kind"; cp -a "$OLD" "$B/old.conf"; fi
+if [ -e "$CACHE_CONF" ]; then echo present > "$B/cache.state"; cp -a "$CACHE_CONF" "$B/cache.orig"; else echo absent > "$B/cache.state"; fi
+echo "$B" > "$STATE/last"
+
+mkdir -p "$(dirname "$CACHE_CONF")" "$NGINX_DIR/sites-available" "$NGINX_DIR/sites-enabled" "${CACHE_DIR:-/var/cache/nginx/taxirent_photos}" /var/www/letsencrypt 2>/dev/null || true
+install -m 644 "$HERE/nginx/taxirent-cache.conf" "$CACHE_CONF"
+install -m 644 "$HERE/nginx/taxirent.kz.conf" "$NEW_AV"
+# выключаем демо: снимаем симлинк (целевой файл остаётся нетронутым) или переносим файл в бэкап
+rm -f "$OLD"       # для симлинка исчезает только ссылка; содержимое прежнего конфига уже сохранено в $B/old.conf
+ln -s "$NEW_AV" "$NEW_EN"
+
+"$NGINX_BIN" -t || fail_revert "nginx -t не прошёл с новым конфигом"
+"$SYSTEMCTL" reload nginx || fail_revert "systemctl reload nginx завершился с ошибкой"
+probe || fail_revert "после перезагрузки https://taxirent.kz/api/health через nginx не отвечает"
+echo "Готово: nginx перезагружен, /api/health через nginx отвечает. Бэкап прежнего состояния: $B"
+echo "Откат: sudo bash deploy/work/rollback.sh demo      Дальше: bash deploy/work/smoke.sh"

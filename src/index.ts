@@ -6,6 +6,7 @@ import { createBot } from './bot/bot.js';
 import { bootstrapAdmins } from './services/adminAuth.js';
 import { startChannelWorker } from './services/channelQueue.js';
 import { startMaintenance } from './services/maintenance.js';
+import { checkForeignWebhook, maskUrl } from './services/webhookGuard.js';
 
 await migrate();
 if (config.bootstrapAdminTgIds.length) {
@@ -14,6 +15,12 @@ if (config.bootstrapAdminTgIds.length) {
 }
 
 const bot = config.botToken ? createBot(config.botToken) : undefined;
+if (bot) {
+  // До запуска сервера: не затирать чужой webhook (setWebhook/deleteWebhook ниже его заменили бы).
+  const g = await checkForeignWebhook(bot.api, config.botMode === 'webhook' ? config.webhookUrl : '', config.allowWebhookOverwrite);
+  if (!g.ok) { console.error(g.reason); process.exit(1); }
+  if (g.overwrite) console.warn(`ALLOW_WEBHOOK_OVERWRITE=true: прежний webhook (${maskUrl(g.existing)}) будет заменён`);
+}
 const app = buildServer(bot);
 await app.listen({ port: config.port, host: '0.0.0.0' });
 console.log(`API: http://localhost:${config.port} (${config.nodeEnv})`);
