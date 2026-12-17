@@ -20,6 +20,7 @@ import {
 import { channelPostUrl } from '../services/channel.js';
 import { getProfile, ProfileError, updateProfile } from '../services/profile.js';
 import { levelForOwner } from '../services/levels.js';
+import { avatarVersion, getAvatar } from '../services/avatar.js';
 import { ipKey, throttleCount, throttleHit } from '../services/throttle.js';
 import { sendTelegramPhoto } from './server.js';
 
@@ -153,9 +154,10 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   app.get('/api/web/session', lim(120, '1 minute'), async (req) => {
     const p = await cookieUser(req);
     if (!p) return { authenticated: false };
-    const f = (await q<{ fleet_name: string | null }>('SELECT fleet_name FROM users WHERE id=$1', [p.userId]))[0]?.fleet_name;
+    const row = (await q<{ fleet_name: string | null; av: string | null }>('SELECT fleet_name, (SELECT version FROM user_avatars WHERE user_id=$1) AS av FROM users WHERE id=$1', [p.userId]))[0];
+    const f = row?.fleet_name;
     const shown = (f ?? '').trim() || (p.name ?? '').trim();                // в шапке — то же имя, что и в кабинете (бренд компании или имя)
-    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown), sid: createHash('sha256').update('cab-sid:' + p.sessionId).digest('hex').slice(0, 16) } };   // sid — не идентификатор пользователя: меняется при каждом новом входе, нужен вкладке, чтобы заметить смену аккаунта
+    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown), avatar_v: row?.av ?? null, sid: createHash('sha256').update('cab-sid:' + p.sessionId).digest('hex').slice(0, 16) } };   // sid — не идентификатор пользователя: меняется при каждом новом входе, нужен вкладке, чтобы заметить смену аккаунта
   });
 
   // Обновление: параллельные вкладки отправляют один и тот же cookie → один request_id → один результат (без ложного отзыва).
@@ -212,24 +214,36 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   const profileJson = async (userId: number) => {
     const [pr, u] = await Promise.all([getProfile(userId), q<{ phone: string | null }>('SELECT phone FROM users WHERE id=$1', [userId])]);
     const ids = await listIdentities(userId);
-    return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ids.filter((i) => i.verified_at).map((i) => i.provider), level: await levelForOwner(userId) };
+    return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ids.filter((i) => i.verified_at).map((i) => i.provider), level: await levelForOwner(userId), avatar_v: await avatarVersion(userId) };
   };
   app.get('/api/web/me/profile', lim(120, '1 minute'), async (req, reply) => {
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);
     return profileJson(p.userId);
   });
-  app.put('/api/web/me/profile', lim(30, '1 minute'), async (req, reply) => {
+  // До разбора тела (оно может содержать фото до 2 МБ): CSRF и сессия проверяются в onRequest, чужой запрос большое тело не вычитывает.
+  const profileAuth = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!csrfOk(req)) return forbidden(reply);
+    if (!(await cookieUser(req))) return reply.code(401).send(UNAUTH);
+  };
+  app.put('/api/web/me/profile', { ...lim(30, '1 minute'), bodyLimit: 3 * 1024 * 1024, onRequest: profileAuth }, async (req, reply) => {
     const p = await cookieUser(req);                                       // меняется только профиль пользователя из сессии
     if (!p) return reply.code(401).send(UNAUTH);
     const b = (req.body ?? {}) as Record<string, unknown>;
-    try { await updateProfile(p.userId, { type: b.type, name: b.name, company_name: b.company_name }); }
+    try { await updateProfile(p.userId, { type: b.type, name: b.name, company_name: b.company_name, avatar: b.avatar }); }
     catch (e) {
       if (e instanceof ProfileError) return reply.code(422).send({ error: 'invalid', field: e.field, message: e.message });
       throw e;
     }
     return profileJson(p.userId);
+  });
+  // Фото только владельцу из сессии; байты не попадают ни в какой другой ответ (профиль и сессия отдают лишь версию). no-store: общий кэш исключён.
+  app.get('/api/web/me/avatar', lim(240, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const a = await getAvatar(p.userId);
+    if (!a) return reply.code(404).send({ error: 'not_found' });
+    return reply.header('Content-Type', a.contentType).header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff').send(a.data);
   });
 
   // ───── управление своими объявлениями ─────

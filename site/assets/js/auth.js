@@ -1,6 +1,7 @@
 // Вход на сайте через Telegram-бота. Токены живут только в HttpOnly-cookie и недоступны этому коду;
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
 import { h, toast } from './ui.js?v=3d3a821bbe';
+import { avatarEl } from './avatar.js?v=41147eacfd';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
 const hasHint = () => /(?:^|;\s*)tr_s=1(?:;|$)/.test(document.cookie);   // не секрет: «возможно, есть сессия»
@@ -77,7 +78,7 @@ function renderHeader() {
     else {
       const name = auth.user && auth.user.name;
       const btn = h('button', { class: 'prof-btn', id: 'prof-btn', type: 'button', 'aria-haspopup': 'true', 'aria-expanded': 'false', 'aria-controls': 'prof-menu', 'aria-label': 'Профиль' + (name ? ': ' + name : ''), onclick: (e) => { e.stopPropagation(); menuOpen = !menuOpen; menu.hidden = !menuOpen; btn.setAttribute('aria-expanded', String(menuOpen)); if (menuOpen) menu.querySelector('a').focus(); } },
-        h('span', { class: 'avatar', 'aria-hidden': 'true' }, (auth.user && auth.user.initials) || 'T'), name ? h('span', { class: 'prof-name' }, short(name, 22)) : null);
+        avatarEl('', auth.user && auth.user.initials, auth.user && auth.user.avatar_v), name ? h('span', { class: 'prof-name' }, short(name, 22)) : null);
       const menu = h('div', { class: 'prof-menu', id: 'prof-menu', hidden: true, role: 'menu' },
         h('a', { href: '/account/', role: 'menuitem' }, 'Личный кабинет'),
         h('button', { type: 'button', role: 'menuitem', onclick: () => doLogout() }, 'Выйти'));

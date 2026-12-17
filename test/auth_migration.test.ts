@@ -73,7 +73,7 @@ test('перенос старых ролей/Telegram: соответствие,
     assert.equal((await c.query(`SELECT count(*)::int n FROM user_roles`)).rows[0].n, 1517 /* 1510 user + 5 landlord (2,4,5,7,8) + 2 admin (6,7) */, 'повторное исполнение не плодит строки');
 
     // откат
-    for (const f of ['009', '008', '007', '006', '005', '004']) await runFile(c, `db/rollback/${f}_down.sql`);
+    for (const f of ['011', '009', '008', '007', '006', '005', '004']) await runFile(c, `db/rollback/${f}_down.sql`);
     assert.equal((await c.query(`SELECT count(*)::int n FROM pg_tables WHERE schemaname='public' AND tablename IN ${newTables}`)).rows[0].n, 0);
     assert.deepEqual((await c.query(`SELECT name FROM schema_migrations ORDER BY name`)).rows.map((r) => r.name), ['001_init.sql', '002_taxirent.sql', '003_stability.sql']);
     assert.deepEqual(await sums(c), before, 'после отката данные идентичны исходным');

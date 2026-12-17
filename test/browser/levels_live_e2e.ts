@@ -119,7 +119,7 @@ async function main() {
     ok('архив первого объявления (второе ещё действует): форма и введённое на месте', (await page.inputValue('#pf-name')) === 'Черновик Имени' && (await page.inputValue('#pf-company')) === 'Черновик Авто');
     await archiveUi(page, second); await settle(page); await sleep(500);
     ok('архив последнего действующего: форма открыта, введённое не потеряно', (await vis(page, '.cab-form')) && (await page.inputValue('#pf-name')) === 'Черновик Имени' && (await page.inputValue('#pf-company')) === 'Черновик Авто' && (await page.$eval('.cab-seg-b.on', (e: any) => e.dataset.v)) === 'company');
-    await page.click('.cab-form .btn-line');
+    await page.click('.cab-form-acts .btn-line');
     await page.waitForSelector('.cab-level .lvl-note');
     ok('после «Отмена» блок уровня уже актуален: «Нет действующих объявлений», уровень Новичок, история сохранена', (await text(page, '.cab-level .lvl-note')) === 'Нет действующих объявлений' && (await text(page, '.cab-level .lvl-badge')).includes('Новичок') && /Далее «Активный»: .*нужно действующее объявление/.test(await text(page, '.lvl-short')), await text(page, '.cab-level'));
     ok('профиль после «Отмена» прежний (введённое не сохранилось)', (await text(page, '.acc-prof-t b')) === 'Алексей Бекжанов');

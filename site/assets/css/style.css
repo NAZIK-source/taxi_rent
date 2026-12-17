@@ -341,8 +341,13 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .prof-skel { width: 40px; height: 40px; border-radius: 50%; background: var(--surf-2); display: block; }
 .prof-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px; border-radius: 999px; border: 0; background: transparent; font-weight: 700; max-width: 220px; }
 .prof-btn:hover { background: var(--surf); }
-.avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--y); color: var(--ink); display: inline-grid; place-items: center; font-weight: 800; font-size: 14px; flex: none; box-shadow: inset 0 -3px 0 rgba(0,0,0,.1); }
+.avatar { position: relative; overflow: hidden; width: 36px; height: 36px; border-radius: 50%; background: var(--y); color: var(--ink); display: inline-grid; place-items: center; font-weight: 800; font-size: 14px; flex: none; box-shadow: inset 0 -3px 0 rgba(0,0,0,.1); }
 .avatar-lg { width: 64px; height: 64px; font-size: 22px; }
+.avatar-xl { width: 96px; height: 96px; font-size: 32px; }
+.avatar img, .avatar canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+.cab-av-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.cab-av-acts { position: relative; display: flex; gap: 8px; flex-wrap: wrap; }
+.cab-av-acts [hidden] { display: none; }
 .prof-name { display: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 8px; }
 @media (min-width: 1100px) { .prof-name { display: inline; } }
 .prof-menu { position: absolute; right: 0; top: calc(100% + 8px); min-width: 200px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--sh-lg); padding: 6px; display: grid; z-index: 60; }

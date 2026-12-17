@@ -210,7 +210,7 @@ async function main() {
     await page.click('button:has-text("Редактировать профиль")'); await page.waitForSelector('.cab-form');
     ok(`${w}: форма профиля без горизонтальной прокрутки`, await noHScroll(page));
     if (w === 360) await page.screenshot({ path: `${SHOTS}/mobile-360-profile-edit.png`, fullPage: true });
-    await page.click('.cab-form .btn-line'); await settle(page);
+    await page.click('.cab-form-acts .btn-line'); await settle(page);
     await page.click(`.cab-card .btn:has-text("Изменить цену")`); await page.waitForSelector('.modal');
     const m = await page.evaluate(() => { const r = (document.querySelector('.modal') as HTMLElement).getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight + 1; });
     ok(`${w}: окно цены целиком в экране`, m);

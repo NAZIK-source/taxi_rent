@@ -1,6 +1,7 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
-import { auth, authedGet, checkSession, logout, onAuth, openLogin, refreshOnce } from './auth.js?v=a4e62bdd7f';
+import { auth, authedGet, checkSession, logout, onAuth, openLogin, refreshOnce } from './auth.js?v=0df9aa1dde';
+import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=41147eacfd';
 import { levelPanel } from './level.js?v=b686bb1e4d';
 import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=3d3a821bbe';
 
@@ -71,7 +72,7 @@ function profileCard() {
   const shown = p.type === 'company' ? p.company_name : p.name;
   const out = h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: async () => { out.disabled = true; if (!(await logout())) { out.disabled = false; out.textContent = 'Не удалось выйти'; } } }, 'Выйти');
   return h('section', { class: 'acc-prof', 'aria-label': 'Профиль' },
-    h('span', { class: 'avatar avatar-lg', 'aria-hidden': 'true' }, p.initials || 'T'),
+    avatarEl('avatar-lg', p.initials, p.avatar_v),
     h('div', { class: 'acc-prof-t' },
       h('b', {}, shown || 'Пользователь TaxiRent'),
       h('span', { class: 'cab-type' }, p.type === 'company' ? 'Компания / автопарк' : 'Частное лицо'),
@@ -79,7 +80,7 @@ function profileCard() {
       p.phone ? h('span', {}, p.phone) : null,
       h('span', { class: 'acc-login' }, 'Вход: ', p.providers.includes('telegram') ? 'Telegram' : '—')),
     h('div', { class: 'cab-prof-acts' },
-      h('button', { class: 'btn btn-dark btn-sm', type: 'button', onclick: () => { S.editing = true; S.draft = { type: p.type, name: p.name || '', company: p.company_name || '' }; drawProfile(); } }, 'Редактировать профиль'), out),
+      h('button', { class: 'btn btn-dark btn-sm', type: 'button', onclick: () => { S.editing = true; S.draft = { type: p.type, name: p.name || '', company: p.company_name || '', avatar: { mode: 'keep', data: null, canvas: null } }; drawProfile(); } }, 'Редактировать профиль'), out),
     !p.public_name ? h('p', { class: 'cab-hint' }, 'Укажите имя — оно показывается в ваших объявлениях. Это можно сделать в один шаг.') : null);
 }
 
@@ -111,10 +112,35 @@ function profileForm() {
   }
   nameIn.addEventListener('input', () => { d.name = nameIn.value; sync(); }); compIn.addEventListener('input', () => { d.company = compIn.value; sync(); });
 
+  // фото или логотип (необязательно): выбор и удаление действуют только после «Сохранить»; предпросмотр локальный, на сервер ничего не уходит
+  const av = d.avatar;
+  const avErr = h('p', { class: 'cab-err', role: 'alert', hidden: true });
+  const avPrev = h('span', { class: 'avatar avatar-xl', 'aria-hidden': 'true' });
+  const file = h('input', { type: 'file', class: 'sr-only', id: 'pf-avatar', accept: 'image/jpeg,image/png,image/webp', tabindex: '-1', 'aria-label': 'Выбрать фото' });
+  const pick = h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: () => file.click() });
+  const drop = h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: () => { av.mode = p.avatar_v ? 'remove' : 'keep'; av.data = null; av.canvas = null; avErr.hidden = true; syncAv(); } }, 'Удалить фото');
+  const avNote = h('p', { class: 'cab-help' });
+  function syncAv() {
+    const showing = av.mode === 'set' ? 'set' : av.mode === 'remove' || !p.avatar_v ? 'none' : 'cur';
+    avPrev.replaceChildren(...(showing === 'set' ? [av.canvas] : showing === 'cur' ? [p.initials || 'T', avatarImg(p.avatar_v)] : [p.initials || 'T']));
+    pick.textContent = showing === 'none' ? 'Выбрать фото' : 'Заменить фото';
+    drop.hidden = showing === 'none';
+    avNote.textContent = av.mode === 'remove' ? 'Фото будет удалено после «Сохранить». Останется круг с инициалами.' : av.mode === 'set' ? 'Новое фото появится после «Сохранить». «Отмена» оставит прежнее.' : 'Необязательно. JPEG, PNG или WebP. Фото обрежется до круга и видно только вам.';
+  }
+  file.addEventListener('change', async () => {
+    const f = file.files && file.files[0]; file.value = '';
+    if (!f) return;
+    avErr.hidden = true; pick.disabled = true;
+    try { const r = await prepareAvatar(f); av.mode = 'set'; av.data = r.data; av.canvas = r.canvas; }
+    catch (e) { avErr.textContent = e instanceof AvatarPickError ? e.message : 'Не удалось прочитать изображение. Выберите другое фото.'; avErr.hidden = false; }
+    pick.disabled = false; syncAv();
+  });
+  const avBox = h('div', { class: 'cab-field cab-av' }, h('label', { for: 'pf-avatar' }, 'Фото или логотип'),
+    h('div', { class: 'cab-av-row' }, avPrev, h('div', { class: 'cab-av-acts' }, pick, drop, file)), avErr, avNote);
   const save = h('button', { class: 'btn btn-y', type: 'submit' }, 'Сохранить');
   const cancel = h('button', { class: 'btn btn-line', type: 'button', onclick: () => { S.editing = false; S.draft = null; drawProfile(); } }, 'Отмена');
   const form = h('form', { class: 'cab-form', novalidate: true, 'aria-label': 'Редактирование профиля' },
-    h('h2', {}, 'Редактировать профиль'), seg,
+    h('h2', {}, 'Редактировать профиль'), avBox, seg,
     compBox,
     h('div', { class: 'cab-field' }, nameLabel, nameIn, nameErr, nameHelp),
     h('div', { class: 'cab-field' }, h('label', {}, 'Телефон'), h('input', { type: 'text', value: p.phone || 'не указан', disabled: true, 'aria-readonly': 'true' }),
@@ -126,21 +152,23 @@ function profileForm() {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (save.disabled) return;                                             // защита от повторного нажатия
-    for (const el of [nameErr, compErr, formErr]) el.hidden = true;
+    for (const el of [nameErr, compErr, formErr, avErr]) el.hidden = true;
     save.disabled = true; cancel.disabled = true; save.textContent = 'Сохраняем…';
     const ep = S.epoch;
-    const r = await send('PUT', '/api/web/me/profile', { type, name: nameIn.value, company_name: type === 'company' ? compIn.value : null });
+    const r = await send('PUT', '/api/web/me/profile', { type, name: nameIn.value, company_name: type === 'company' ? compIn.value : null, ...(av.mode === 'set' ? { avatar: { data: av.data } } : av.mode === 'remove' ? { avatar: { remove: true } } : {}) });
     if (ep !== S.epoch) return;                                            // за время запроса вышли или сменили аккаунт — ответ чужой
     save.disabled = false; cancel.disabled = false; save.textContent = 'Сохранить';
     if (r.status === 200) { S.profile = r.data; S.editing = false; S.draft = null; drawProfile(); toast('Профиль сохранён'); checkSession(true); return; }
     if (r.status === 401) return;
     const er = r.data || {};                                                // при ошибке ввод остаётся: форма не перерисовывается
-    const box = er.field === 'company_name' ? compErr : er.field === 'name' ? nameErr : formErr;
-    box.textContent = r.net ? 'Нет связи. Проверьте интернет и повторите.' : (er.message || 'Не удалось сохранить. Попробуйте ещё раз.');
-    box.hidden = false;
+    const box = er.field === 'company_name' ? compErr : er.field === 'name' ? nameErr : er.field === 'avatar' ? avErr : formErr;
+    const tooBig = r.status === 413 && !r.net;                              // тело выше лимита маршрута: сообщение о фото, а не общая ошибка
+    const target = tooBig ? avErr : box;
+    target.textContent = r.net ? 'Нет связи. Проверьте интернет и повторите.' : tooBig ? 'Фото слишком большое. Выберите другое.' : (er.message || 'Не удалось сохранить. Попробуйте ещё раз.');
+    target.hidden = false;
     if (r.net) toast('Нет связи. Профиль не сохранён.', 'error');
   });
-  sync();
+  sync(); syncAv();
   return form;
 }
 

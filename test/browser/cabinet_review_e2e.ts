@@ -108,7 +108,7 @@ async function main() {
   ok('ошибка сохранения: ввод и тип сохранены, форма открыта', (await vals()).co === 'Авто t.me/spam' && (await vals()).company === 'company' && (await vals()).form, JSON.stringify(await vals()));
   await page.click('.cab-chip:has-text("Занятые")'); await settle(page);
   ok('после ошибки и смены фильтра ввод по-прежнему на месте', (await vals()).co === 'Авто t.me/spam');
-  await page.click('.cab-form .btn-line');
+  await page.click('.cab-form-acts .btn-line');
   await page.click('button:has-text("Редактировать профиль")'); await page.waitForSelector('.cab-form');
   const reopened = await vals(); ok('«Отмена» сбрасывает ввод: форма открывается с сохранёнными данными', reopened.co === '' && reopened.nm === 'Алексей Бекжанов' && reopened.company === 'private', JSON.stringify(reopened));
   errs.length = 0;
