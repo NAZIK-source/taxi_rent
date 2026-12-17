@@ -118,7 +118,8 @@ function onKey(e) {
   if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
   else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
-function setView(...nodes) { const box = modal.querySelector('.modal-body'); box.replaceChildren(...nodes); const t = modal.querySelector('[data-autofocus]'); if (t) t.focus(); }
+// null/undefined/false не должны попадать в DOM: replaceChildren превращает null в текст «null»
+function setView(...nodes) { const box = modal.querySelector('.modal-body'); box.replaceChildren(...nodes.filter((n) => n !== null && n !== undefined && n !== false)); const t = modal.querySelector('[data-autofocus]'); if (t) t.focus(); }
 const title = (t) => h('h2', { id: 'login-title' }, t);
 
 export function openLogin() {
@@ -141,16 +142,21 @@ function viewStart(err) {
     err ? h('p', { class: 'modal-err', role: 'alert' }, err) : null, btn,
     h('p', { class: 'modal-note' }, 'При первом входе аккаунт создастся автоматически.'));
 }
+// Устаревшие запросы прежней попытки обрываются: браузер не применит Set-Cookie ответа, который пришёл бы после новой попытки.
+let startCtl = null;
+const abortStart = () => { if (startCtl) { startCtl.abort(); startCtl = null; } };
 async function startLogin() {
-  const my = ++attempt; current = null;
-  const r = await postJson('/api/web/auth/challenge');
+  const my = ++attempt; current = null; abortStart();
+  const ctl = startCtl = new AbortController();
+  let r; try { r = await postJson('/api/web/auth/challenge', { signal: ctl.signal }); } catch { return; }      // прервано: попытка заменена или окно закрыто
+  if (startCtl === ctl) startCtl = null;
   if (my !== attempt || !modal) return;
   if (r.net) return viewStart(MSG.net);
   if (r.status === 429) return viewStart(MSG.rate);
   if (r.status === 503) return viewStart(MSG.down);
   if (r.status !== 201 || !r.data) return viewStart(MSG.fail);
   const d = r.data;
-  current = { my, id: d.challenge_id, deadline: Date.now() + d.expires_in * 1000, interval: Math.max(1, d.poll_interval || 2) * 1000, timer: null, tick: null, busy: false };
+  current = { my, id: d.challenge_id, deadline: Date.now() + d.expires_in * 1000, interval: Math.max(1, d.poll_interval || 2) * 1000, timer: null, tick: null, busy: false, ctl: new AbortController() };
   viewWait(d); schedulePoll(current, current.interval);
 }
 function viewWait(d) {
@@ -167,12 +173,12 @@ function viewWait(d) {
     cd,
     h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => { cancelCurrent(); viewStart(); } }, 'Отменить'));
 }
-function endWait() { if (current) { clearTimeout(current.timer); clearInterval(current.tick); } current = null; attempt++; }
+function endWait() { if (current) { clearTimeout(current.timer); clearInterval(current.tick); current.ctl.abort(); } current = null; attempt++; }
 function schedulePoll(c, ms) { clearTimeout(c.timer); c.timer = setTimeout(() => pollNow(c), ms); }
 async function pollNow(c) {
   if (c !== current || c.busy || !modal) return;
   c.busy = true;
-  const r = await postJson(`/api/web/auth/challenge/${encodeURIComponent(c.id)}/poll`);
+  let r; try { r = await postJson(`/api/web/auth/challenge/${encodeURIComponent(c.id)}/poll`, { signal: c.ctl.signal }); } catch { c.busy = false; return; }   // оборван: попытка отменена или заменена
   c.busy = false;
   if (c !== current || !modal) return;                 // результат устаревшего или отменённого входа игнорируется
   const st = r.data && r.data.status;
@@ -194,6 +200,7 @@ function cancelCurrent() {
 }
 export function closeLogin(done = false) {
   if (!modal) return;
+  abortStart();
   if (!done) cancelCurrent();
   modal.remove(); modal = null; document.body.classList.remove('no-scroll');
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus(); lastFocus = null;

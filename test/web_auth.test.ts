@@ -22,7 +22,20 @@ const ip = () => `10.88.${Math.floor(ipn / 250)}.${(ipn++ % 250) + 1}`;
 class Browser {
   jar = new Map<string, string>(); addr = ip();
   cookieHeader(path: string) {
-    return [...this.jar.entries()].filter(([k]) => !(['tr_rt', 'tr_pc'].includes(k)) || path.startsWith('/api/web/auth')).map(([k, v]) => `${k}=${v}`).join('; ');
+    return [...this.jar.entries()].filter(([k]) => !(k === 'tr_rt' || k.startsWith('tr_pc_')) || path.startsWith('/api/web/auth')).map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+  /** Как call, но Set-Cookie применяется позже (apply): моделирует ответ, дошедший до браузера после более новых запросов. */
+  async callLater(method: string, url: string, o: { payload?: any; headers?: Record<string, string>; csrf?: boolean } = {}) {
+    const headers: Record<string, string> = { ...(o.csrf === false ? {} : { origin: ORIGIN, 'x-requested-with': 'taxirent-web', 'sec-fetch-site': 'same-origin' }), ...(o.headers ?? {}) };
+    const ck = this.cookieHeader(url); if (ck) headers.cookie = ck;
+    const r = await app.inject({ method: method as any, url, headers, payload: method === 'POST' ? (o.payload ?? {}) : undefined, remoteAddress: this.addr });
+    return { r, apply: () => this.applyCookies(r) };
+  }
+  applyCookies(r: any) {
+    const sc = r.headers['set-cookie']; for (const c of ([] as string[]).concat(sc ?? [])) {
+      const [kv, ...attrs] = c.split(';'); const i = kv.indexOf('='); const k = kv.slice(0, i), v = kv.slice(i + 1);
+      if (attrs.some((a) => /^\s*Max-Age=0$/i.test(a)) || v === '') this.jar.delete(k); else this.jar.set(k, v);
+    }
   }
   async call(method: string, url: string, o: { payload?: any; headers?: Record<string, string>; csrf?: boolean } = {}) {
     const headers: Record<string, string> = { ...(o.csrf === false ? {} : { origin: ORIGIN, 'x-requested-with': 'taxirent-web', 'sec-fetch-site': 'same-origin' }), ...(o.headers ?? {}) };
@@ -136,7 +149,7 @@ test('6/7/8/9: отказ в Telegram, неверное число, истече
   br = new Browser(); ({ b } = await br.startLogin());
   await confirmChallengeByBot(b.challenge_id, tg, b.match_number);
   assert.equal((await br.poll(b.challenge_id)).json().status, 'ok');
-  const other = new Browser(); other.jar.set('tr_pc', br.jar.get('tr_pc') ?? 'x.y');                       // чужой браузер без cookie опроса
+  const other = new Browser(); other.jar.set('tr_pc_' + b.challenge_id, 'x'.repeat(43));                       // чужой браузер без cookie опроса
   assert.equal((await other.poll(b.challenge_id)).statusCode, 404);
   assert.equal((await new Browser().poll(b.challenge_id)).statusCode, 404);
   assert.equal((await br.poll(b.challenge_id)).statusCode, 404, 'после успеха cookie опроса удалён: повторно challenge не используется');
@@ -145,10 +158,10 @@ test('6/7/8/9: отказ в Telegram, неверное число, истече
 test('10: отмена входа и запоздалый опрос — сессия не выдаётся; новый вход замещает прежний', async () => {
   const tg = newTg(); await upsertTelegramUser({ id: tg, username: 'c', name: 'C' });
   const br = new Browser(); const { b } = await br.startLogin();
-  const stale = br.jar.get('tr_pc')!;
+  const stale = br.jar.get('tr_pc_' + b.challenge_id)!;
   await confirmChallengeByBot(b.challenge_id, tg, b.match_number);                                       // подтверждено уже после «Отменить»? сначала отмена:
   assert.equal((await br.call('POST', `/api/web/auth/challenge/${b.challenge_id}/cancel`)).json().ok, true);
-  br.jar.set('tr_pc', stale);                                                                            // запоздавший опрос со старым cookie
+  br.jar.set('tr_pc_' + b.challenge_id, stale);                                                                            // запоздавший опрос со старым cookie
   const late = await br.poll(b.challenge_id);
   assert.notEqual(late.json().status, 'ok'); assert.ok(!setCookies(late).some((c) => c.startsWith('tr_at=') && !/Max-Age=0/.test(c)));
   assert.equal((await br.call('GET', '/api/web/session')).json().authenticated, false);
@@ -157,12 +170,12 @@ test('10: отмена входа и запоздалый опрос — сес�
   await confirmChallengeByBot(first.challenge_id, tg, first.match_number);
   assert.equal((await br2.poll(first.challenge_id)).statusCode, 404);
   assert.equal((await br2.poll(second.challenge_id)).json().status, 'pending');
-  // отмена после того, как опрос успел выдать сессию: сессия отзывается, cookie очищены
-  const br3 = new Browser(); const c3 = (await br3.startLogin()).b; const pc3 = br3.jar.get('tr_pc')!;
+  // отмена после того, как опрос успел выдать сессию: сессия отзывается (cookie сессии отмена не трогает — см. тест гонок)
+  const br3 = new Browser(); const c3 = (await br3.startLogin()).b; const pc3 = br3.jar.get('tr_pc_' + c3.challenge_id)!;
   await confirmChallengeByBot(c3.challenge_id, tg, c3.match_number);
   assert.equal((await br3.poll(c3.challenge_id)).json().status, 'ok');
   const sess = br3.cookieHeader('/api');
-  br3.jar.set('tr_pc', pc3);
+  br3.jar.set('tr_pc_' + c3.challenge_id, pc3);
   await br3.call('POST', `/api/web/auth/challenge/${c3.challenge_id}/cancel`);
   const probe = await app.inject({ method: 'GET', url: '/api/web/session', headers: { cookie: sess }, remoteAddress: ip() });
   assert.equal(probe.json().authenticated, false, 'выданная сессия отозвана');
@@ -279,6 +292,57 @@ test('24: недоступность Telegram-входа не ломает пу�
   assert.equal((await app.inject({ method: 'GET', url: '/api/listings', remoteAddress: ip() })).statusCode, 200);
   assert.equal((await app.inject({ method: 'GET', url: '/api/meta', remoteAddress: ip() })).statusCode, 200);
   config.botUsername = saved;
+});
+
+test('гонки: запоздавшие ответы отмены и опроса прежней попытки не трогают cookie текущей попытки и её сессии', async () => {
+  const a = newTg(), bb = newTg(); await upsertTelegramUser({ id: a, username: 'ra', name: 'Первый Вход' }); await upsertTelegramUser({ id: bb, username: 'rb', name: 'Второй Вход' });
+  const cancelUrl = (id: string) => `/api/web/auth/challenge/${id}/cancel`;
+  const finish = async (br: Browser, b: any, tg: number) => {
+    assert.equal((await confirmChallengeByBot(b.challenge_id, tg, b.match_number)).result, 'confirmed');
+    assert.equal((await br.poll(b.challenge_id)).json().status, 'ok');
+  };
+  // R1: ответ отмены A применяется ПОСЛЕ создания попытки B
+  { const br = new Browser(); const A = (await br.startLogin()).b;
+    const cancelA = await br.callLater('POST', cancelUrl(A.challenge_id));
+    const B = (await br.startLogin()).b; cancelA.apply();
+    assert.ok(br.jar.has('tr_pc_' + B.challenge_id), 'cookie попытки B уцелела после позднего ответа отмены A');
+    assert.equal((await br.poll(B.challenge_id)).json().status, 'pending');
+    await finish(br, B, bb);                                                                            // B подтверждается и опрашивается повторно
+    assert.equal((await br.call('GET', '/api/web/session')).json().user.name, 'Второй Вход'); }
+  // R2: запоздавший ответ опроса A (denied → раньше стирал cookie) после создания B
+  { const br = new Browser(); const A = (await br.startLogin()).b;
+    const cancelA = await br.callLater('POST', cancelUrl(A.challenge_id));
+    const pollA = await br.callLater('POST', `/api/web/auth/challenge/${A.challenge_id}/poll`);       // сервер уже видит A отменённой
+    assert.equal(pollA.r.json().status, 'denied');
+    const B = (await br.startLogin()).b; cancelA.apply(); pollA.apply();
+    assert.ok(br.jar.has('tr_pc_' + B.challenge_id));
+    await finish(br, B, a);
+    const s = (await br.call('GET', '/api/web/session')).json(); assert.equal(s.authenticated, true); assert.equal(s.user.name, 'Первый Вход'); }
+  // R3: ответ отмены A, пришедший уже ПОСЛЕ успешного нового входа B, не стирает сессию B
+  { const br = new Browser(); const A = (await br.startLogin()).b;
+    assert.equal((await confirmChallengeByBot(A.challenge_id, a, A.match_number)).result, 'confirmed');
+    const pollA = await br.callLater('POST', `/api/web/auth/challenge/${A.challenge_id}/poll`);       // сервер выдал сессию A, ответ до браузера не дошёл (клиент его оборвал)
+    assert.equal(pollA.r.json().status, 'ok');
+    const cancelA = await br.callLater('POST', cancelUrl(A.challenge_id));                           // отмена на сервере отзывает выданную сессию A
+    const B = (await br.startLogin()).b; await finish(br, B, bb);
+    cancelA.apply();                                                                                // самый поздний ответ
+    for (const k of ['tr_at', 'tr_rt', 'tr_s']) assert.ok(br.jar.has(k), `cookie ${k} сессии B на месте`);
+    const s = (await br.call('GET', '/api/web/session')).json(); assert.equal(s.authenticated, true); assert.equal(s.user.name, 'Второй Вход');
+    assert.equal((await q(`SELECT count(*)::int n FROM auth_sessions s JOIN auth_challenges c ON c.session_id=s.id WHERE c.id=$1 AND s.revoked_at IS NOT NULL`, [A.challenge_id]))[0].n, 1, 'сессия A отозвана сервером');
+    assert.equal((await br.call('POST', '/api/web/auth/refresh')).statusCode, 200, 'refresh сессии B работает'); }
+  // R4: запоздавший ответ СОЗДАНИЯ попытки A после создания B не подменяет cookie B (у каждой попытки своя cookie)
+  { const br = new Browser(); const A = await br.callLater('POST', '/api/web/auth/challenge');
+    const B = (await br.startLogin()).b; A.apply();
+    assert.ok(br.jar.has('tr_pc_' + B.challenge_id) && br.jar.has('tr_pc_' + A.r.json().challenge_id));
+    await finish(br, B, a);
+    assert.equal((await br.call('GET', '/api/web/session')).json().user.name, 'Первый Вход'); }
+  // R5: чужой или подделанный идентификатор не подходит; выход стирает cookie всех попыток
+  { const br = new Browser(); const A = (await br.startLogin()).b; const B = (await br.startLogin()).b;
+    br.jar.set('tr_pc_' + A.challenge_id, br.jar.get('tr_pc_' + B.challenge_id)!);                    // секрет другой попытки
+    assert.equal((await br.poll(A.challenge_id)).statusCode, 404);
+    assert.equal((await br.call('POST', '/api/web/auth/challenge/..%2F..%2Fx/poll')).statusCode, 404);
+    assert.equal((await br.call('POST', '/api/web/auth/challenge/bad id/cancel')).json().ok, true);
+    await br.call('POST', '/api/web/auth/logout'); assert.ok(![...br.jar.keys()].some((k) => k.startsWith('tr_pc_'))); }
 });
 
 test('лимит запросов входа: больше 10 за 10 минут с одного адреса — 429', async () => {

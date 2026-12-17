@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { q } from '../db.js';
 import { FailureLimiter, authenticate } from './authGuard.js';
 import {
-  clearPollCookie, clearSessionCookies, COOKIE, cookiesOf, csrfOk, initialsOf, readPollCookie, rotationRequestId, setPollCookie, setSessionCookies,
+  clearPollCookie, clearSessionCookies, COOKIE, cookiesOf, csrfOk, initialsOf, pollCookiesOf, readPollCookie, rotationRequestId, setPollCookie, setSessionCookies,
 } from './webAuth.js';
 import { describeClient } from '../services/clientContext.js';
 import { notifyAuthEvent } from '../bot/authNotice.js';
@@ -78,8 +78,9 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (!csrfOk(req)) return forbidden(reply);
     if (!linkable()) return reply.code(503).send({ error: 'telegram_auth_unavailable' });
     if ((await throttleHit(ipKey('webchal', req.ip), 10 * 60_000)) > 10) return reply.code(429).send({ error: 'rate_limited' });
-    const prev = readPollCookie(req);                                   // повторное начало входа: прежний challenge закрывается
-    if (prev) await cancelLogin(prev.id, prev.secret).catch(() => {});
+    for (const prev of pollCookiesOf(req)) {                            // повторное начало входа: прежние попытки закрываются, их cookie стираются (только их)
+      await cancelLogin(prev.id, prev.secret).catch(() => {}); clearPollCookie(reply, prev.id);
+    }
     const c = await createChallenge('login', { ip: req.ip, userAgent: String(req.headers['user-agent'] ?? '') });
     setPollCookie(reply, c.id, c.pollSecret, Math.floor(CHALLENGE_TTL_MS / 1000) + 60);   // секрет опроса — только в HttpOnly-cookie
     return reply.code(201).send({
@@ -91,30 +92,33 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   app.post('/api/web/auth/challenge/:id/poll', lim(120, '1 minute'), async (req, reply) => {
     if (!csrfOk(req)) return forbidden(reply);
     if (await tooMany(req)) return reply.code(429).send({ error: 'rate_limited' });
-    const pc = readPollCookie(req);
-    // Опрос принимается только для ТЕКУЩЕГО входа этого браузера: отменённый/замещённый challenge больше ничего не выдаст.
-    if (!pc || pc.id !== (req.params as any).id) return reply.code(404).send({ status: 'gone' });
+    const id = String((req.params as any).id);
+    // Опрос принимается только при наличии cookie ИМЕННО этой попытки: отменённый/замещённый challenge больше ничего не выдаст.
+    const pc = readPollCookie(req, id);
+    if (!pc) return reply.code(404).send({ status: 'gone' });
     const r = await pollLogin(pc.id, pc.secret, ctxOf(req));
     switch (r.status) {
       case 'ok': {
-        setSessionCookies(reply, r.tokens); clearPollCookie(reply);
+        setSessionCookies(reply, r.tokens); clearPollCookie(reply, pc.id);
         if (r.notice && !r.replayed) void notifyAuthEvent(opts.bot?.api, 'login', r.notice);
         return { status: 'ok' };
       }
       case 'pending': return { status: 'pending' };
-      case 'denied': case 'expired': clearPollCookie(reply); return { status: r.status };
-      case 'failed': clearPollCookie(reply); return reply.code(403).send({ status: 'failed' });          // например, пользователь заблокирован; причина не раскрывается
+      case 'denied': case 'expired': clearPollCookie(reply, pc.id); return { status: r.status };
+      case 'failed': clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'failed' });          // например, пользователь заблокирован; причина не раскрывается
       default: await throttleHit(failKey(req), FAIL_WINDOW); return reply.code(404).send({ status: 'gone' });
     }
   });
 
   app.post('/api/web/auth/challenge/:id/cancel', lim(60, '1 minute'), async (req, reply) => {
     if (!csrfOk(req)) return forbidden(reply);
-    const pc = readPollCookie(req);
-    clearPollCookie(reply);
-    if (!pc || pc.id !== (req.params as any).id) return { ok: true };
-    const r = await cancelLogin(pc.id, pc.secret);
-    if (r.revokedSession) clearSessionCookies(reply);                    // опрос успел выдать сессию — она отозвана, cookie очищены
+    const id = String((req.params as any).id);
+    const pc = readPollCookie(req, id);
+    if (!pc) return { ok: true };
+    clearPollCookie(reply, id);                                          // только cookie этой попытки
+    // Сессионные cookie отмена НЕ трогает: ответ запоздавшей отмены не должен стирать сессию более нового входа.
+    // Если опрос успел выдать сессию, сервер отзывает её; устаревшие токены в браузере мертвы (проверка в БД на каждом запросе).
+    await cancelLogin(pc.id, pc.secret);
     return { ok: true };
   });
 
@@ -154,7 +158,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
       console.error('web.logout', (e as any)?.name);
       return reply.code(503).send({ error: 'logout_failed' });
     }
-    clearSessionCookies(reply); clearPollCookie(reply);
+    clearSessionCookies(reply); for (const p of pollCookiesOf(req)) clearPollCookie(reply, p.id);
     return { ok: true };
   });
 

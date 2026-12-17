@@ -99,7 +99,7 @@ test('car.js: нет window.open (источник двойной навигац
   assert.match(js, /createContactAction/);
   const html = readFileSync(new URL('../site/car/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /tel:|wa\.me|\+7\d{9}/);
-  assert.deepEqual([...html.matchAll(/t\.me\/([A-Za-z0-9_]+)/g)].map((m) => m[1]).filter((u) => u !== "TaxiRent_kz_bot"), [], "в HTML только бот платформы");
+  assert.deepEqual([...html.matchAll(/t\.me\/([A-Za-z0-9_]+)/g)].map((m) => m[1]).filter((u) => u !== "TaxiRent_kz_bot" && u !== "TaxiRent_kz"), [], "в HTML только бот и канал платформы (контактов владельцев нет)");
 });
 
 // ---------- сервер: приватность и статистика ----------

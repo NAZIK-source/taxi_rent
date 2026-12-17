@@ -6,10 +6,11 @@ import { config } from '../config.js';
  * Веб-сессия для браузерного сайта (BFF): токены лежат ТОЛЬКО в HttpOnly-cookie и недоступны JavaScript.
  *  tr_at  — Access JWT (Path=/api, живёт ровно столько, сколько токен);
  *  tr_rt  — refresh-токен (Path=/api/web/auth: уходит только на обновление и выход);
- *  tr_pc  — «<challenge_id>.<poll_secret>» ожидающего входа (Path=/api/web/auth): секрет опроса не попадает ни в JS, ни в HTML;
+ *  tr_pc_<challenge_id> — секрет опроса ожидающего входа (Path=/api/web/auth), по одной cookie на каждую попытку: запоздавший ответ прежней
+ *         попытки может поставить или стереть только СВОЮ cookie и не способен затронуть cookie текущей попытки. Секрет не попадает ни в JS, ни в HTML;
  *  tr_s   — НЕ секрет: подсказка «возможно, есть сессия» (значение 1), чтобы анонимный посетитель не делал лишних запросов.
  */
-export const COOKIE = { access: 'tr_at', refresh: 'tr_rt', poll: 'tr_pc', hint: 'tr_s' } as const;
+export const COOKIE = { access: 'tr_at', refresh: 'tr_rt', poll: 'tr_pc_', hint: 'tr_s' } as const;
 const PATH = { access: '/api', refresh: '/api/web/auth', poll: '/api/web/auth', hint: '/' } as const;
 
 export function serializeCookie(name: string, value: string, o: { path: string; maxAgeSec?: number; httpOnly?: boolean; secure: boolean }): string {
@@ -45,14 +46,24 @@ export function clearSessionCookies(reply: FastifyReply) {
   for (const k of ['access', 'refresh', 'hint'] as const)
     append(reply, serializeCookie(COOKIE[k], '', { path: PATH[k], maxAgeSec: 0, httpOnly: k !== 'hint', secure: secure() }));
 }
+const CHALLENGE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+export const isChallengeId = (s: string) => CHALLENGE_ID.test(s);
+export const pollCookieName = (id: string) => COOKIE.poll + id;
 export const setPollCookie = (reply: FastifyReply, id: string, secret: string, maxAgeSec: number) =>
-  append(reply, serializeCookie(COOKIE.poll, `${id}.${secret}`, { path: PATH.poll, maxAgeSec, secure: secure() }));
-export const clearPollCookie = (reply: FastifyReply) => append(reply, serializeCookie(COOKIE.poll, '', { path: PATH.poll, maxAgeSec: 0, secure: secure() }));
+  append(reply, serializeCookie(pollCookieName(id), secret, { path: PATH.poll, maxAgeSec, secure: secure() }));
+/** Стирает cookie ТОЛЬКО этой попытки. */
+export const clearPollCookie = (reply: FastifyReply, id: string) => append(reply, serializeCookie(pollCookieName(id), '', { path: PATH.poll, maxAgeSec: 0, secure: secure() }));
 
-export function readPollCookie(req: FastifyRequest): { id: string; secret: string } | null {
-  const v = cookiesOf(req)[COOKIE.poll]; if (!v) return null;
-  const i = v.indexOf('.'); if (i < 1) return null;
-  return { id: v.slice(0, i), secret: v.slice(i + 1) };
+/** Секрет опроса именно этой попытки (cookie другой попытки не подходит). */
+export function readPollCookie(req: FastifyRequest, id: string): { id: string; secret: string } | null {
+  if (!isChallengeId(id)) return null;
+  const v = cookiesOf(req)[pollCookieName(id)]; return v ? { id, secret: v } : null;
+}
+/** Все ожидающие попытки этого браузера (для замещения при новом входе). */
+export function pollCookiesOf(req: FastifyRequest): { id: string; secret: string }[] {
+  const out: { id: string; secret: string }[] = [];
+  for (const [k, v] of Object.entries(cookiesOf(req))) if (k.startsWith(COOKIE.poll) && v && isChallengeId(k.slice(COOKIE.poll.length))) out.push({ id: k.slice(COOKIE.poll.length), secret: v });
+  return out.slice(0, 8);
 }
 
 /** Доверенные Origin сайта: SITE_URL; в разработке и тестах дополнительно localhost. CORS для этих маршрутов НЕ включается. */
