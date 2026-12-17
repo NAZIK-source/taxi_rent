@@ -10,8 +10,10 @@ const STATUS_LABEL: Record<string, string> = {
 const fmt = (n: number | null) => (n == null ? '—' : n.toLocaleString('ru-RU').replace(/ /g, ' '));
 const FUEL: Record<string, string> = { petrol: 'Бензин', gas: 'Газ', hybrid: 'Гибрид', diesel: 'Дизель', electric: 'Электро' };
 
+/** Адрес карточки на сайте. Сейчас карточка — /car/?id=<id>. Красивые адреса /<город>/<slug>/<id> пока только редиректятся
+ *  nginx-ом на неё (старые публикации в канале); когда сайт научится их отдавать сам, меняется только эта функция. */
 export function listingUrl(l: any): string {
-  return `${config.siteUrl}/${l.city_slug}/${l.slug}/${l.id}`;
+  return `${config.siteUrl}/car/?id=${Number(l.id)}`;
 }
 
 /** Лимит Telegram на подпись к фото — 1024. По умолчанию оставляем запас под префиксы («Предпросмотр», «На модерацию»). */

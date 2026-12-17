@@ -104,6 +104,19 @@ code $B/api/photos/4 >/dev/null; code $B/api/photos/4 >/dev/null
 ok "404 не кэшируется" "$(cnt /api/photos/4)" 2
 code $B/api/admin/photos/1 >/dev/null; code $B/api/admin/photos/1 >/dev/null
 ok "/api/admin/photos/… не кэшируется nginx" "$(cnt /api/admin/photos/1)" 2
+loc() { hd "$@" | grep -i '^location' | cut -d' ' -f2 | sed -E 's#^https://[^/]+##'; }
+ok "старый адрес из канала → 302" "$(code $B/almaty/byd-destroyer-05-2025/1)" 302
+ok "старый адрес → /car/?id=1" "$(loc $B/almaty/byd-destroyer-05-2025/1)" "/car/?id=1"
+ok "старый адрес со слэшем в конце → тот же редирект" "$(loc $B/almaty/x/12/)" "/car/?id=12"
+mkdir -p "$T/www/current/car" "$T/www/current/assets/js"; echo card > "$T/www/current/car/index.html"; chmod -R a+rX "$T/www"
+ok "карточка /car/?id=1 открывается (200)" "$(code "$B/car/?id=1")" 200
+ok "/api/… не перехватывается (доходит до приложения)" "$(code $B/api/listings/1)" 200
+ok "/api/admin/photos/1 не перехватывается" "$(code $B/api/admin/photos/1)" 200
+ok "/assets/… не перехватывается (404 файла, не редирект)" "$(code $B/assets/js/1)" 404
+ok "/telegram/… не перехватывается" "$(code $B/telegram/x/1)" 404
+ok "/car/x/1 не перехватывается" "$(code $B/car/x/1)" 404
+ok "нецифровой id и верхний регистр не перехватываются" "$(code $B/almaty/x/abc)$(code $B/Almaty/x/1)" 404404
+ok "четыре сегмента не перехватываются" "$(code $B/a/b/c/1)" 404
 ok "webhook: GET закрыт" "$(code $B/telegram/webhook)" 403
 ok "webhook: POST доходит до приложения" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "${R[@]}" $B/telegram/webhook)" 401
 ok "www → 301 на основной домен" "$(hd https://www.taxirent.kz:18443/x | grep -i '^location' | cut -d' ' -f2)" "https://taxirent.kz/x"

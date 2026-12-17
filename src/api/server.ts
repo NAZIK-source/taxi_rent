@@ -13,6 +13,7 @@ import { approveListing, blockListing, blockUser, getStats, listAudit, listPendi
 import { listJobs } from '../services/channelQueue.js';
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
+import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 /** Публичные фото кэшируются 5 минут (браузер и nginx): снятое/заблокированное объявление пропадает быстро. Закрытые — никогда. */
@@ -26,22 +27,28 @@ function corsAllowed(origin: string): boolean {
   return !config.isProd && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 }
 
+/** Причина отказа — одно слово без токена, URL, file_id и текста ошибок библиотек (в них может быть адрес с токеном). */
+const photoFail = (reason: string, extra = '') => console.error(`photo: отказ (${reason}${extra ? ' ' + extra : ''})`);
+
 async function sendTelegramPhoto(bot: Bot | undefined, photo: { tg_file_id: string | null } | null, reply: FastifyReply, isPublic: boolean) {
   if (!photo?.tg_file_id || !bot) return reply.code(404).send({ error: 'Не найдено' });
+  const fail = (reason: string, extra = '') => { photoFail(reason, extra); return reply.code(502).send({ error: 'Фото недоступно' }); };
   try {
-    const file = await bot.api.getFile(photo.tg_file_id);
+    let file;
+    try { file = await bot.api.getFile(photo.tg_file_id); } catch (e: any) { return fail('getFile', `code=${Number(e?.error_code) || 0}`); }
+    if (!file?.file_path) return fail('getFile', 'нет file_path');
     const res = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`, { signal: AbortSignal.timeout(8000) });
-    const type = res.headers.get('content-type') ?? '';
-    if (!res.ok || !type.startsWith('image/') || Number(res.headers.get('content-length') ?? 0) > MAX_PHOTO_BYTES) {
-      return reply.code(502).send({ error: 'Фото недоступно' });
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_PHOTO_BYTES) return reply.code(502).send({ error: 'Фото недоступно' });
-    reply.header('Content-Type', type);
+    if (!res.ok) return fail('download', `http=${res.status}`);
+    // Content-Type от Telegram не важен (бывает application/octet-stream): тип определяем по сигнатуре самого файла.
+    let buf: Buffer;
+    try { buf = await readLimited(res, MAX_PHOTO_BYTES); } catch (e) { return e instanceof TooLargeError ? fail('слишком большой') : fail('download', 'обрыв'); }
+    const kind = sniffImage(buf);
+    if (!kind) return fail('формат не изображение', `размер=${buf.length}`);
+    reply.header('Content-Type', kind);
     reply.header('Cache-Control', isPublic ? PUBLIC_PHOTO_CACHE : PRIVATE_PHOTO_CACHE);
     return reply.send(buf);
-  } catch {
-    return reply.code(502).send({ error: 'Фото недоступно' });
+  } catch (e: any) {
+    return fail(e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'таймаут' : 'ошибка сети');
   }
 }
 
