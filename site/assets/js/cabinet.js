@@ -1,7 +1,7 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
 import { auth, authedGet, checkSession, logout, onAuth, openLogin, refreshOnce } from './auth.js?v=a4e62bdd7f';
-import { levelPanel } from './level.js?v=c94e396b47';
+import { levelPanel } from './level.js?v=b686bb1e4d';
 import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=3d3a821bbe';
 
 initChrome();
@@ -14,7 +14,7 @@ const FILTERS = [
 const ACTION_TEXT = { to_rented: 'Занята', to_paused: 'Пауза', to_active: 'Свободна' };
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json', 'Content-Type': 'application/json' };
 
-const fresh = () => ({ filter: 'all', profile: null, counts: null, items: [], next: null, total: 0, editing: false, draft: null, busy: new Set(), listState: 'idle', loadingMore: false, cardErr: {}, dlg: null });
+const fresh = () => ({ filter: 'all', profile: null, counts: null, items: [], next: null, total: 0, editing: false, levelOpen: false, lvlSeq: 0, draft: null, busy: new Set(), listState: 'idle', loadingMore: false, cardErr: {}, dlg: null });
 const S = { gen: 0, epoch: 0, ...fresh() };             // epoch растёт при каждом входе/выходе/смене аккаунта: ответы прежней эпохи игнорируются
 
 // ───── сеть ─────
@@ -211,7 +211,7 @@ function ensureShell() {
 }
 function drawProfile() {
   if (auth.status !== 'auth' || !S.profile) return;
-  ensureShell().prof.replaceChildren(...(S.editing && S.draft ? [profileForm()] : [profileCard(), levelPanel(S.profile.level)].filter(Boolean)));
+  ensureShell().prof.replaceChildren(...(S.editing && S.draft ? [profileForm()] : [profileCard(), levelPanel(S.profile.level, { open: S.levelOpen, onToggle: (v) => { S.levelOpen = v; } })].filter(Boolean)));
 }
 function drawList() {
   if (auth.status !== 'auth' || !S.profile) return;
@@ -270,6 +270,15 @@ function applyListing(id, d) {
   if (fits) S.items[i] = l; else { S.items.splice(i, 1); if (S.total > 0) S.total -= 1; }
   return told;
 }
+/** Уровень зависит от статусов объявлений: после любого действия обновляем его сразу, без перезагрузки страницы.
+ *  Меняется только поле level; открытая форма профиля и введённое в ней не затрагиваются (при открытой форме блок уровня перерисуется после «Отмена»/«Сохранить»). */
+async function refreshLevel() {
+  const ep = S.epoch, seq = ++S.lvlSeq;
+  const r = await authedGet('/api/web/me/profile');
+  if (ep !== S.epoch || seq !== S.lvlSeq || r.status !== 200 || !S.profile || !r.data) return;
+  S.profile = { ...S.profile, level: r.data.level };
+  if (!S.editing) drawProfile();
+}
 async function act(l, path, body, okText) {
   if (S.busy.has(l.id)) return null;                                          // повторный и параллельный клик по той же карточке
   const ep = S.epoch;
@@ -277,10 +286,10 @@ async function act(l, path, body, okText) {
   const r = await send('POST', `/api/web/me/listings/${l.id}/${path}`, body);
   if (ep !== S.epoch) return null;                                            // вышли или сменили аккаунт: ответ прежнего пользователя ничего не меняет
   S.busy.delete(l.id);
-  if (r.status === 200) { applyListing(l.id, r.data); drawList(); toast(okText(r.data)); return r; }
+  if (r.status === 200) { applyListing(l.id, r.data); drawList(); toast(okText(r.data)); refreshLevel(); return r; }
   if (r.status === 401) { drawList(); return r; }
   if (r.status === 404) { S.items = S.items.filter((x) => x.id !== l.id); drawList(); toast('Объявление не найдено', 'error'); loadList(true); return r; }
-  if (r.status === 409) { const told = applyListing(l.id, r.data); drawList(); if (!told) toast((r.data && r.data.message) || 'Данные изменились. Показаны актуальные.', 'error'); return r; }
+  if (r.status === 409) { const told = applyListing(l.id, r.data); drawList(); if (!told) toast((r.data && r.data.message) || 'Данные изменились. Показаны актуальные.', 'error'); refreshLevel(); return r; }
   S.cardErr = { ...S.cardErr, [l.id]: r.net ? 'Нет связи. Проверьте интернет и повторите.' : ((r.data && r.data.message) || 'Не удалось выполнить действие. Попробуйте ещё раз.') };
   drawList(); return r;
 }

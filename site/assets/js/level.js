@@ -19,21 +19,34 @@ export function levelBadge(lv) {
   return h('span', { class: 'lvl-wrap' }, btn, pop);
 }
 
-/** Панель уровня в кабинете: текущий, следующий, что осталось, список всех уровней. */
-export function levelPanel(lv) {
+/** Панель уровня в кабинете: по умолчанию компактно (текущий уровень, одна строка о следующем, «Подробнее об уровнях»);
+ *  полный список из пяти уровней и условия — только при раскрытии. opts.open / opts.onToggle держит состояние снаружи (перерисовки его не сбрасывают). */
+export function levelPanel(lv, opts = {}) {
   if (!lv) return null;
   const cur = lv.current;
-  const head = cur
-    ? h('div', { class: 'lvl-head' }, levelBadge({ level: cur.level, title: cur.title, criteria: cur.criteria, caption: lv.caption }), lv.note ? h('span', { class: 'lvl-note' }, lv.note) : null)
-    : h('div', { class: 'lvl-head' }, h('b', { class: 'lvl-none' }, 'Пока нет публикаций'));
-  const since = lv.first_published_at ? h('p', { class: 'lvl-since' }, 'Первая одобренная публикация: ' + new Date(lv.first_published_at).toLocaleDateString('ru-RU')) : null;
-  const intro = lv.empty_hint ? h('p', { class: 'lvl-text' }, lv.empty_hint) : null;
-  const next = lv.next ? h('div', { class: 'lvl-next' },
-    h('b', {}, 'Следующий уровень: ' + lv.next.title),
-    h('ul', {}, (lv.need || []).map((t) => h('li', {}, t)))) : null;
-  const list = h('ol', { class: 'lvl-list' }, lv.levels.map((L) => h('li', { class: 'lvl-item lvl-st-' + L.state, ...(L.state === 'current' ? { 'aria-current': 'true' } : {}) },
-    h('span', { class: 'lvl-dot lvl-' + L.level, 'aria-hidden': 'true' }, String(L.level)),
-    h('span', { class: 'lvl-it' }, h('b', {}, L.title + (L.state === 'unavailable' ? ' — пока недоступен' : L.state === 'current' ? ' — ваш уровень' : '')), h('span', {}, L.criteria)))));
-  return h('section', { class: 'cab-level', 'aria-label': 'Уровень арендодателя' },
-    h('h2', {}, 'Уровень арендодателя'), head, since, intro, next, list, h('p', { class: 'lvl-cap' }, lv.caption || CAPTION));
+  const open = !!opts.open;
+  const id = 'lvl-det-' + (++seq);
+  const det = h('div', { class: 'lvl-det', id },
+    lv.first_published_at ? h('p', { class: 'lvl-since' }, 'Первая одобренная публикация: ' + new Date(lv.first_published_at).toLocaleDateString('ru-RU')) : null,
+    lv.empty_hint ? h('p', { class: 'lvl-text' }, lv.empty_hint) : null,
+    lv.next && !lv.empty_hint ? h('div', { class: 'lvl-next' }, h('b', {}, 'Следующий уровень: ' + lv.next.title), h('ul', {}, (lv.need || []).map((t) => h('li', {}, t)))) : null,
+    h('ol', { class: 'lvl-list' }, lv.levels.map((L) => h('li', { class: 'lvl-item lvl-st-' + L.state, ...(L.state === 'current' ? { 'aria-current': 'true' } : {}) },
+      h('span', { class: 'lvl-dot lvl-' + L.level, 'aria-hidden': 'true' }, String(L.level)),
+      h('span', { class: 'lvl-it' }, h('b', {}, L.title + (L.state === 'unavailable' ? ' — пока недоступен' : L.state === 'current' ? ' — ваш уровень' : '')), h('span', {}, L.criteria))))),
+    h('p', { class: 'lvl-cap' }, lv.caption || CAPTION));
+  det.toggleAttribute('hidden', !open);
+  const more = h('button', { class: 'lvl-more', type: 'button', 'aria-expanded': String(open), 'aria-controls': id }, open ? 'Свернуть' : (cur ? 'Подробнее об уровнях' : 'Как получить уровень'));
+  more.addEventListener('click', () => {
+    const now = det.hasAttribute('hidden');
+    det.toggleAttribute('hidden', !now); more.setAttribute('aria-expanded', String(now));
+    more.textContent = now ? 'Свернуть' : (cur ? 'Подробнее об уровнях' : 'Как получить уровень');
+    if (opts.onToggle) opts.onToggle(now);
+  });
+  const main = h('div', { class: 'lvl-row' },
+    cur ? h('span', { class: 'lvl-lab' }, 'Уровень') : null,
+    cur ? levelBadge({ level: cur.level, title: cur.title, criteria: cur.criteria, caption: lv.caption }) : h('b', { class: 'lvl-none' }, 'Пока нет публикаций'),
+    lv.note ? h('span', { class: 'lvl-note' }, lv.note) : null,
+    cur ? null : more);
+  return h('section', { class: 'cab-level' + (cur ? '' : ' lvl-empty'), 'aria-label': 'Уровень арендодателя' },
+    main, cur ? h('p', { class: 'lvl-short' }, lv.short + ' ', more) : null, det);
 }

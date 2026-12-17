@@ -1,6 +1,6 @@
 import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js?v=e06275c491';
 import { createContactAction } from './contact.js?v=11e187cd0e';
-import { levelBadge } from './level.js?v=c94e396b47';
+import { levelBadge } from './level.js?v=b686bb1e4d';
 import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=3d3a821bbe';
 
 initChrome();

@@ -124,7 +124,9 @@ test('история: архив/блокировка сохраняют ста�
   await archiveListing(l1, uid); await blockListing(l2, a, 'спам');
   const l = await lvlOf(br);
   assert.equal(l.current.level, 1, 'без действующих — не выше Новичка, история сохранена'); assert.equal(l.note, 'Нет действующих объявлений'); assert.ok(l.first_published_at);
-  assert.ok(l.need.some((x: string) => /статусе/.test(x)), 'сказано, что нужно действующее объявление');
+  assert.ok(l.need.some((x: string) => x.startsWith('Необходимо хотя бы одно действующее объявление')), l.need.join('|'));
+  assert.match(l.short, /нужно действующее объявление/);
+  const all = JSON.stringify(l); assert.ok(!/Нужно есть/.test(all) && !/есть хотя бы одно объявление/.test(all), 'прежняя некорректная формулировка не должна встречаться');
   const l3 = await createCarListing(uid, car({ model: 'h3' })); assert.equal((await lvlOf(br)).current.level, 1, 'ожидающее модерации — ещё не действующее');
   await approveListing(l3, a);
   assert.equal((await lvlOf(br)).current.level, 3, 'возобновление: учитывается прежняя дата первой публикации');

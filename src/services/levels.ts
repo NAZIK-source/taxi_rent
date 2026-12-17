@@ -18,13 +18,13 @@ export const DAY_MS = 86_400_000;
 export const RULES = { activeAfterDays: 30, experiencedAfterDays: 90 } as const;
 export const LIVE_STATUSES = ['active', 'rented', 'paused'] as const;
 export const LEVEL_CAPTION = 'Уровень отражает стаж размещения. Отзывы водителей пока не учитываются.';
-const LIVE_TXT = 'есть хотя бы одно объявление в статусе «Свободна», «Занята» или «На паузе»';
+const LIVE_TXT = 'хотя бы одно действующее объявление (в статусе «Свободна», «Занята» или «На паузе»)';
 
 export type LevelKey = 'novice' | 'active' | 'experienced' | 'reliable' | 'leader';
 export const LEVELS: ReadonlyArray<{ n: 1 | 2 | 3 | 4 | 5; key: LevelKey; title: string; criteria: string; available: boolean }> = [
   { n: 1, key: 'novice', title: 'Новичок', criteria: 'есть первая одобренная публикация', available: true },
-  { n: 2, key: 'active', title: 'Активный', criteria: `с первой одобренной публикации прошло не менее ${RULES.activeAfterDays} дней и ${LIVE_TXT}`, available: true },
-  { n: 3, key: 'experienced', title: 'Опытный', criteria: `с первой одобренной публикации прошло не менее ${RULES.experiencedAfterDays} дней и ${LIVE_TXT}`, available: true },
+  { n: 2, key: 'active', title: 'Активный', criteria: `не менее ${RULES.activeAfterDays} дней с первой одобренной публикации и ${LIVE_TXT}`, available: true },
+  { n: 3, key: 'experienced', title: 'Опытный', criteria: `не менее ${RULES.experiencedAfterDays} дней с первой одобренной публикации и ${LIVE_TXT}`, available: true },
   { n: 4, key: 'reliable', title: 'Надёжный', criteria: 'станет доступен после запуска подтверждённых отзывов водителей', available: false },
   { n: 5, key: 'leader', title: 'Лидер', criteria: 'станет доступен после запуска подтверждённых отзывов водителей', available: false },
 ];
@@ -79,13 +79,23 @@ export function cabinetLevel(f: OwnerFacts, now: Date = levelNow()) {
     const target = n === 1 ? RULES.activeAfterDays : RULES.experiencedAfterDays;
     const d = daysLeft(target);
     if (d > 0) need.push(`Дождитесь ${target} дней с первой одобренной публикации — осталось ${d} дн.`);
-    if (!f.hasLive) need.push(`Нужно ${LIVE_TXT}.`);
+    if (!f.hasLive) need.push(`Необходимо ${LIVE_TXT}.`);
   } else next = LEVELS[3];                                       // Надёжный — пока недоступен
   const nextAvailable = !!next && next.available;
+  // одна короткая строка для свёрнутого блока в кабинете
+  let short: string;
+  if (n === 0) short = 'Пока нет публикаций';
+  else if (n === 3) short = 'Следующие уровни — после запуска отзывов водителей';
+  else {
+    const d = daysLeft(n === 1 ? RULES.activeAfterDays : RULES.experiencedAfterDays);
+    const parts = [d > 0 ? `ещё ${d} дн.` : '', f.hasLive ? '' : 'нужно действующее объявление'].filter(Boolean);
+    short = `Далее «${next!.title}»: ${parts.join(', ')}`;
+  }
   const live = f.hasLive;
   return {
     current: n ? { level: LEVELS[n - 1].n, key: LEVELS[n - 1].key, title: LEVELS[n - 1].title, criteria: LEVELS[n - 1].criteria } : null,
     title: n ? LEVELS[n - 1].title : 'Пока нет публикаций',
+    short,
     first_published_at: f.firstPublishedAt ? f.firstPublishedAt.toISOString() : null,
     has_live_listing: live,
     note: n && !live ? 'Нет действующих объявлений' : null,

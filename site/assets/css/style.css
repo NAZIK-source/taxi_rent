@@ -460,11 +460,18 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .lvl-pop { display: grid; gap: 4px; max-width: min(320px, 88vw); padding: 10px 12px; border-radius: 12px; background: #fff; border: 1px solid var(--line, #e5e7eb); box-shadow: var(--sh-lg); font-size: 13.5px; font-weight: 400; color: var(--ink-2); }
 .lvl-pop[hidden] { display: none; }
 .lvl-cap { color: var(--ink-3); font-size: 12.5px; margin: 0; }
-.cab-level { margin-top: 14px; padding: 16px; border-radius: var(--r-lg); background: #fff; border: 1px solid var(--line, #e5e7eb); display: grid; gap: 10px; }
-.cab-level h2 { margin: 0; font-size: 18px; }
-.lvl-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
-.lvl-none { font-size: 16px; }
-.lvl-note { padding: 4px 10px; border-radius: 999px; background: var(--surf); color: var(--ink-2); font-size: 13px; font-weight: 600; }
+.cab-level { margin-top: 12px; padding: 12px 14px; border-radius: var(--r-lg); background: #fff; border: 1px solid var(--line, #e5e7eb); display: grid; gap: 6px; }
+.lvl-row { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+.lvl-lab { color: var(--ink-3); font-size: 13px; font-weight: 600; }
+.lvl-more { min-height: 32px; padding: 2px 4px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13.5px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.lvl-more:focus-visible { outline: 3px solid var(--y); outline-offset: 2px; border-radius: 6px; }
+.lvl-short { margin: 0; color: var(--ink-2); font-size: 13.5px; }
+.lvl-empty .lvl-more { margin-left: auto; }
+@media (min-width: 760px) { .cab-level { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; } .lvl-det { flex: 1 0 100%; } }
+.lvl-det { display: grid; gap: 10px; padding-top: 8px; border-top: 1px solid var(--line, #e5e7eb); margin-top: 4px; }
+.lvl-det[hidden] { display: none; }
+.lvl-none { font-size: 15px; }
+.lvl-note { padding: 3px 10px; border-radius: 999px; background: var(--surf); color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
 .lvl-since, .lvl-text { margin: 0; color: var(--ink-2); font-size: 14px; }
 .lvl-next ul { margin: 6px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 14px; }
 .lvl-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }
