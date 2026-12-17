@@ -3,7 +3,7 @@ import { Bot, InlineKeyboard, Keyboard } from 'grammy';
 import { isPublicHttps, config } from '../config.js';
 import { q } from '../db.js';
 import {
-  archiveListing, brandDisplay, changeOwnerStatus, changePrice, createCarListingEx, getListing, listByOwner, normalizeName, OWNER_STATUSES,
+  archiveListing, brandDisplay, changeOwnerStatus, changePrice, ClaimLostError, createCarListingEx, getListing, listByOwner, normalizeName, OWNER_STATUSES,
   TAXI_APPS, TAXI_APP_LABEL, upsertTelegramUser,
 } from '../services/listings.js';
 import { channelPostUrl, fmt, listingCaption, listingUrl } from '../services/channel.js';
@@ -313,7 +313,7 @@ export function createBot(token: string) {
     const caption = `🆕 На модерацию #${listingId}\n\n${listingCaption(l)}`;
     for (const adminId of await listAdminTelegramIds()) {
       const send = photo ? bot.api.sendPhoto(adminId, photo.tg_file_id, { caption, reply_markup: kb }) : bot.api.sendMessage(adminId, caption, { reply_markup: kb });
-      await send.catch((e) => console.error('notifyAdmins', adminId, e));
+      await send.catch((e) => console.error('notifyAdmins', safeErr(e)));
     }
   }
 
@@ -438,32 +438,55 @@ export function createBot(token: string) {
     await ctx.reply('Отменено.', { reply_markup: mainMenu });
   });
 
+  // Публикация разделена на независимые этапы: 1) сохранение объявления (БД, атомарно с «забиранием» черновика),
+  // 2) снятие кнопок, 3) подтверждение владельцу, 4) уведомление администраторов. Сбой этапов 2–4 не откатывает этап 1
+  // и не мешает остальным. В журнал пишутся только тип и код ошибки — без текста, токенов и персональных данных.
+  const safeErr = (e: any) => [e?.name, e?.code, e?.error_code].filter(Boolean).join(':') || 'error';
+  const safe = async (label: string, fn: () => Promise<unknown>) => { try { await fn(); } catch (e) { console.error(label, safeErr(e)); } };
+
   bot.callbackQuery(/^pub:ok:/, async (ctx) => {
     const m = PUB_RE.exec(ctx.callbackQuery.data);
-    // Атомарно «забираем» именно этот предпросмотр: параллельное/повторное/устаревшее нажатие ничего не найдёт и ничего не создаст.
-    const claimed = m && (await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='preview' AND data->>'draftId'=$2 RETURNING data`, [ctx.from.id, m[2]]))[0];
-    if (!claimed) { await ctx.answerCallbackQuery({ text: STALE_PREVIEW }); return void (await dropKeyboard(ctx)); }
-    await ctx.answerCallbackQuery();
-    const d = claimed.data;
-    const u = await me(ctx);
-    const photoIds: string[] = (d.photos ?? []).slice(0, photoLimit());   // черновик старой версии с >лимита фото не должен застревать на PhotoLimitError
+    const stale = async () => { await safe('publish.ack', () => ctx.answerCallbackQuery({ text: STALE_PREVIEW })); await safe('publish.keyboard', () => dropKeyboard(ctx)); };
+    let d: Record<string, any> | undefined, u: any;
     try {
-      // Ключ идемпотентности — вторая линия защиты: даже при повторе запроса дубликат не появится.
-      const { id, created } = await createCarListingEx(u.id, {
-        make: d.make, model: d.model, year: d.year, citySlug: d.citySlug ?? 'almaty',
-        priceDay: d.priceDay || undefined, priceWeek: d.priceWeek || undefined, deposit: d.deposit ?? 0,
-        gearbox: d.gearbox, fuel: d.fuel, taxiApps: d.apps ?? [], noDownpayment: !!d.nodp, buyout: !!d.buyout,
-        delivery: !!d.delivery, fleetTerms: d.terms, contactPhone: u.phone ?? undefined, contactTelegram: ctx.from.username,
-      }, { source: 'bot', idempotencyKey: `bot:${d.draftId ?? randomUUID()}`, photoFileIds: photoIds });
-      await dropKeyboard(ctx);   // обработанный предпросмотр больше нельзя нажать
-      if (!created) return void (await ctx.reply(`Объявление #${id} уже отправлено на модерацию.`, { reply_markup: mainMenu }));
-      await ctx.reply(`⏳ Объявление #${id} отправлено на модерацию. Мы сообщим, когда оно будет опубликовано.`, { reply_markup: mainMenu });
-      await notifyAdmins(id);
+      // До сохранения черновик НЕ удаляется: любой сбой здесь оставляет его на месте.
+      d = m ? (await q(`SELECT data FROM bot_state WHERE tg_id=$1 AND step='preview' AND data->>'draftId'=$2`, [ctx.from.id, m[2]]))[0]?.data : undefined;
+      if (!d) return void (await stale());
+      await safe('publish.ack', () => ctx.answerCallbackQuery());   // ошибка подтверждения callback не прерывает сохранение
+      u = (await q('SELECT id, phone FROM users WHERE id=$1', [(await me(ctx)).id]))[0];   // актуальные данные владельца
+      if (!u) throw new Error('owner missing');
     } catch (e) {
-      console.error('publish', e);
-      await q(`INSERT INTO bot_state (tg_id, step, data) VALUES ($1,'preview',$2) ON CONFLICT (tg_id) DO NOTHING`, [ctx.from.id, d]); // вернуть черновик (если не начат другой), чтобы можно было нажать ещё раз
-      await ctx.reply('Не удалось сохранить объявление. Нажмите «Отправить на модерацию» ещё раз.');
+      console.error('publish.prepare', safeErr(e));
+      return void (await safe('publish.reply', () => ctx.reply('Не удалось сохранить объявление. Нажмите «Отправить на модерацию» ещё раз.')));
     }
+    const draft = d;
+    const draftId = m![2];
+    const photoIds: string[] = (draft.photos ?? []).slice(0, photoLimit());   // черновик старой версии с >лимита фото не должен застревать на PhotoLimitError
+    let res: { id: number; created: boolean };
+    try {
+      res = await createCarListingEx(u.id, {
+        make: draft.make, model: draft.model, year: draft.year, citySlug: draft.citySlug ?? 'almaty',
+        priceDay: draft.priceDay || undefined, priceWeek: draft.priceWeek || undefined, deposit: draft.deposit ?? 0,
+        gearbox: draft.gearbox, fuel: draft.fuel, taxiApps: draft.apps ?? [], noDownpayment: !!draft.nodp, buyout: !!draft.buyout,
+        delivery: !!draft.delivery, fleetTerms: draft.terms, contactPhone: u.phone ?? undefined, contactTelegram: ctx.from.username,
+      }, {
+        source: 'bot', photoFileIds: photoIds,
+        idempotencyKey: `bot:${draftId}`,      // вторая линия защиты от дубликата
+        // Черновик удаляется в той же транзакции, что и создание: при сбое откатывается всё и черновик остаётся; параллельное нажатие проиграет claim
+        claim: async (tx) => (await tx.query(`DELETE FROM bot_state WHERE tg_id=$1 AND step='preview' AND data->>'draftId'=$2`, [ctx.from.id, draftId])).rowCount === 1,
+      });
+    } catch (e) {
+      if (e instanceof ClaimLostError) return void (await stale());      // уже обработано другим нажатием/отменено
+      console.error('publish.save', safeErr(e));
+      return void (await safe('publish.reply', () => ctx.reply('Не удалось сохранить объявление. Нажмите «Отправить на модерацию» ещё раз.')));
+    }
+    // Объявление сохранено. Дальше — только уведомления; черновик не восстанавливается ни при каких ошибках.
+    const { id, created } = res;
+    await safe('publish.keyboard', () => dropKeyboard(ctx));
+    await safe('publish.reply', () => ctx.reply(created
+      ? `⏳ Объявление #${id} отправлено на модерацию. Мы сообщим, когда оно будет опубликовано.`
+      : `Объявление #${id} уже отправлено на модерацию.`, { reply_markup: mainMenu }));
+    if (created) await safe('publish.notifyAdmins', () => notifyAdmins(id));
   });
 
   // ---- текстовые шаги мастера ----

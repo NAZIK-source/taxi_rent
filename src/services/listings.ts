@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { q, withTx } from '../db.js';
+import { q, withTx, type Tx } from '../db.js';
 import { createHash } from 'node:crypto';
 import { config } from '../config.js';
 import { getTelegramId, resolveTelegramUser } from './authIdentities.js';
@@ -85,7 +85,10 @@ export type CreateOptions = {
   idempotencyKey?: string;
   /** Telegram file_id фотографий — сохраняются в той же транзакции, что и объявление. */
   photoFileIds?: string[];
+  /** Выполняется ПЕРВЫМ в транзакции создания (например, «забрать» черновик бота): false → объявление не создаётся, транзакция откатывается. */
+  claim?: (tx: Tx) => Promise<boolean>;
 };
+export class ClaimLostError extends Error { constructor() { super('claim lost'); this.name = 'ClaimLostError'; } }
 
 /** Новое объявление всегда попадает на модерацию (status = pending). */
 export async function createCarListingEx(ownerId: number, raw: NewCarListingInput, opts: CreateOptions = {}): Promise<{ id: number; created: boolean }> {
@@ -95,6 +98,7 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
   const key = opts.idempotencyKey ?? null;
   if ((opts.photoFileIds ?? []).length > photoLimit()) throw new PhotoLimitError(photoLimit());   // серверная проверка лимита: ничего не обрезаем молча
   return withTx(async (tx) => {
+    if (opts.claim && !(await opts.claim(tx))) throw new ClaimLostError();   // черновик удаляется в той же транзакции, что и создание объявления
     // FOR SHARE: параллельная блокировка пользователя дождётся конца создания (и затем снимет это объявление) либо создание увидит блокировку
     const owner = (await tx.query('SELECT is_blocked FROM users WHERE id=$1 FOR SHARE', [ownerId])).rows[0];
     if (!owner) throw new Error('Пользователь не найден');
