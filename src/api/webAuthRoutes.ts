@@ -12,7 +12,12 @@ import { verifyAccessToken } from '../services/jwt.js';
 import { loadSessionPrincipal, refreshSession, revokeByRefreshToken, revokeSession } from '../services/sessions.js';
 import { cancelLogin, CHALLENGE_TTL_MS, createChallenge, pollLogin } from '../services/telegramLogin.js';
 import { listIdentities } from '../services/authIdentities.js';
-import { brandDisplay, getOwnPhoto, listOwnerPage, PUBLIC_STATUSES } from '../services/listings.js';
+import {
+  archiveListing, brandDisplay, changeOwnerStatus, changePrice, getOwnListing, getOwnPhoto, listOwnerPage, OWNER_FILTERS, ownerCounts, PUBLIC_STATUSES,
+  type OwnerFilter, type OwnerStatus,
+} from '../services/listings.js';
+import { channelPostUrl } from '../services/channel.js';
+import { getProfile, ProfileError, updateProfile } from '../services/profile.js';
 import { ipKey, throttleCount, throttleHit } from '../services/throttle.js';
 import { sendTelegramPhoto } from './server.js';
 
@@ -24,7 +29,19 @@ export const STATUS_LABEL: Record<string, string> = {
   active: 'Свободна', rented: 'Занята', paused: 'На паузе', pending: 'На модерации', rejected: 'Отклонено', blocked: 'Заблокировано', draft: 'Черновик',
 };
 
-/** Явный DTO собственного объявления: без owner_id, контактов, Telegram-идентификаторов, причин модерации и прочих внутренних полей. */
+/** Действия, допустимые владельцу в данном статусе (ровно те, что разрешает бот): to_<статус> — смена статуса, price, archive. Модерацию это не обходит. */
+export function ownerActions(status: string): string[] {
+  switch (status) {
+    case 'active': return ['to_rented', 'to_paused', 'price', 'archive'];
+    case 'rented': return ['to_active', 'to_paused', 'price', 'archive'];
+    case 'paused': return ['to_active', 'to_rented', 'price', 'archive'];
+    case 'pending': return ['price', 'archive'];
+    case 'rejected': case 'blocked': case 'draft': return ['archive'];
+    default: return [];                                                    // archived: действий нет, восстановления нет
+  }
+}
+
+/** Явный DTO собственного объявления: без owner_id, контактов, Telegram-идентификаторов и прочих внутренних полей. Причина отказа — только для rejected. */
 export function ownListingDto(l: any, photoBase: string) {
   const publicStatus = PUBLIC_STATUSES.includes(l.status);
   const photoId = Array.isArray(l.photo_ids) && l.photo_ids.length ? Number(l.photo_ids[0]) : null;
@@ -34,7 +51,11 @@ export function ownListingDto(l: any, photoBase: string) {
     make: brandDisplay(String(l.make)), model: String(l.model), year: Number(l.year), city: String(l.city),
     price_day: l.price_day ?? null, price_week: l.price_week ?? null, price_month: l.price_month ?? null,
     status: String(l.status), status_label: STATUS_LABEL[l.status] ?? 'На модерации',
+    views: Number(l.views ?? 0),
+    reject_reason: l.status === 'rejected' && l.reject_reason ? String(l.reject_reason).slice(0, 500) : null,
+    actions: ownerActions(String(l.status)),
     public_url: publicStatus ? `/car/?id=${Number(l.id)}` : null,
+    channel_url: publicStatus && l.channel_message_id ? channelPostUrl({ message_id: l.channel_message_id }) : null,
     // опубликованное фото — публичным адресом (как на сайте); неопубликованное — только через защищённую выдачу владельцу
     photo_url: photoId === null ? null : publicStatus ? `/api/photos/${photoId}` : `${photoBase}/${photoId}`,
     updated_at: l.updated_at,
@@ -43,9 +64,11 @@ export function ownListingDto(l: any, photoBase: string) {
 export async function ownListingsPage(userId: number, query: any, photoBase: string) {
   const limit = Math.min(50, Math.max(1, Number.parseInt(String(query?.limit ?? '20'), 10) || 20));
   const offset = Math.max(0, Number.parseInt(String(query?.offset ?? '0'), 10) || 0);
-  const r = await listOwnerPage(userId, limit, offset);
+  const f = String(query?.status ?? 'all');
+  const filter: OwnerFilter = (OWNER_FILTERS as readonly string[]).includes(f) ? (f as OwnerFilter) : 'all';
+  const [r, counts] = await Promise.all([listOwnerPage(userId, limit, offset, filter), ownerCounts(userId)]);
   const next = offset + r.items.length;
-  return { total: r.total, items: r.items.map((l: any) => ownListingDto(l, photoBase)), next_offset: next < r.total ? next : null };
+  return { filter, total: r.total, counts, items: r.items.map((l: any) => ownListingDto(l, photoBase)), next_offset: next < r.total ? next : null };
 }
 
 /**
@@ -126,7 +149,9 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   app.get('/api/web/session', lim(120, '1 minute'), async (req) => {
     const p = await cookieUser(req);
     if (!p) return { authenticated: false };
-    return { authenticated: true, user: { name: (p.name ?? '').trim().slice(0, 80) || null, initials: initialsOf(p.name) } };
+    const f = (await q<{ fleet_name: string | null }>('SELECT fleet_name FROM users WHERE id=$1', [p.userId]))[0]?.fleet_name;
+    const shown = (f ?? '').trim() || (p.name ?? '').trim();                // в шапке — то же имя, что и в кабинете (бренд компании или имя)
+    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown) } };
   });
 
   // Обновление: параллельные вкладки отправляют один и тот же cookie → один request_id → один результат (без ложного отзыва).
@@ -166,10 +191,11 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   app.get('/api/web/me', lim(120, '1 minute'), async (req, reply) => {
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);
-    const u = (await q<{ name: string | null; phone: string | null }>('SELECT name, phone FROM users WHERE id=$1', [p.userId]))[0];
+    const u = (await q<{ name: string | null; phone: string | null; fleet_name: string | null }>('SELECT name, phone, fleet_name FROM users WHERE id=$1', [p.userId]))[0];
     const ids = await listIdentities(p.userId);
+    const shown = (u?.fleet_name ?? '').trim() || (u?.name ?? '').trim();                // компания — бренд, частное лицо — имя
     return {
-      name: (u?.name ?? '').trim().slice(0, 80) || null, initials: initialsOf(u?.name), phone: u?.phone ?? null,
+      name: shown.slice(0, 80) || null, initials: initialsOf(shown), phone: u?.phone ?? null,
       providers: ids.filter((i) => i.verified_at).map((i) => i.provider),      // только тип способа входа, без внешних идентификаторов
     };
   });
@@ -178,6 +204,83 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (!p) return reply.code(401).send(UNAUTH);
     return ownListingsPage(p.userId, req.query, '/api/web/me/photos');
   });
+  // ───── профиль ─────
+  const profileJson = async (userId: number) => {
+    const [pr, u] = await Promise.all([getProfile(userId), q<{ phone: string | null }>('SELECT phone FROM users WHERE id=$1', [userId])]);
+    const ids = await listIdentities(userId);
+    return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ids.filter((i) => i.verified_at).map((i) => i.provider) };
+  };
+  app.get('/api/web/me/profile', lim(120, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    return profileJson(p.userId);
+  });
+  app.put('/api/web/me/profile', lim(30, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);                                       // меняется только профиль пользователя из сессии
+    if (!p) return reply.code(401).send(UNAUTH);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    try { await updateProfile(p.userId, { type: b.type, name: b.name, company_name: b.company_name }); }
+    catch (e) {
+      if (e instanceof ProfileError) return reply.code(422).send({ error: 'invalid', field: e.field, message: e.message });
+      throw e;
+    }
+    return profileJson(p.userId);
+  });
+
+  // ───── управление своими объявлениями ─────
+  const PHOTO_BASE = '/api/web/me/photos';
+  /** Единый ответ после действия: свежее объявление (или null) + счётчики. Чужое и несуществующее неотличимы (404). */
+  const listingReply = async (reply: FastifyReply, code: number, userId: number, id: number, extra: object) => {
+    const [row, counts] = await Promise.all([getOwnListing(id, userId), ownerCounts(userId)]);
+    return reply.code(code).send({ ...extra, listing: row ? ownListingDto(row, PHOTO_BASE) : null, counts });
+  };
+  const idOf = (req: FastifyRequest) => { const n = Number.parseInt(String((req.params as any).id), 10); return Number.isSafeInteger(n) && n > 0 ? n : null; };
+
+  app.post('/api/web/me/listings/:id/status', lim(60, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req); const b = (req.body ?? {}) as Record<string, unknown>;
+    if (id === null) return reply.code(404).send({ error: 'not_found' });
+    if (b.status !== 'active' && b.status !== 'rented' && b.status !== 'paused') return reply.code(422).send({ error: 'invalid', message: 'Недопустимый статус' });
+    const from = typeof b.from === 'string' ? b.from : undefined;
+    const r = await changeOwnerStatus(id, p.userId, b.status as OwnerStatus, { expectedFrom: from });
+    if (r.result === 'notfound') return reply.code(404).send({ error: 'not_found' });
+    if (r.result === 'forbidden') return listingReply(reply, 409, p.userId, id, { error: 'forbidden', message: 'Сейчас этот статус установить нельзя' });
+    if (r.result === 'stale') return listingReply(reply, 409, p.userId, id, { error: 'stale', message: 'Объявление уже изменено (например, в боте). Показаны актуальные данные.' });
+    return listingReply(reply, 200, p.userId, id, { ok: true, changed: r.result === 'changed' });
+  });
+
+  app.post('/api/web/me/listings/:id/price', lim(60, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req); const b = (req.body ?? {}) as Record<string, unknown>;
+    if (id === null) return reply.code(404).send({ error: 'not_found' });
+    const price = typeof b.price_day === 'number' ? b.price_day : typeof b.price_day === 'string' && /^\d{1,8}$/.test(b.price_day.trim()) ? Number(b.price_day) : NaN;
+    if (!Number.isInteger(price) || price < 1 || price > 10_000_000) return reply.code(422).send({ error: 'invalid', field: 'price_day', message: 'Цена за сутки — целое число от 1 до 10 000 000 ₸' });
+    const cur = b.current_price_day;
+    const own = await getOwnListing(id, p.userId);
+    if (!own) return reply.code(404).send({ error: 'not_found' });
+    if (!ownerActions(String(own.status)).includes('price')) return listingReply(reply, 409, p.userId, id, { error: 'forbidden', message: 'Для этого статуса цену изменить нельзя' });
+    const r = await changePrice(id, p.userId, price, { expectedPrice: typeof cur === 'number' ? cur : undefined });
+    if (!r) return listingReply(reply, 409, p.userId, id, { error: 'forbidden', message: 'Для этого статуса цену изменить нельзя' });
+    if (r.stale) return listingReply(reply, 409, p.userId, id, { error: 'stale', message: 'Цена уже изменена (например, в боте). Показана актуальная.' });
+    return listingReply(reply, 200, p.userId, id, { ok: true, changed: r.changed });
+  });
+
+  app.post('/api/web/me/listings/:id/archive', lim(30, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req);
+    if (id === null) return reply.code(404).send({ error: 'not_found' });
+    const done = await archiveListing(id, p.userId);                       // архив + постановка синхронизации канала — одна транзакция
+    if (!done && !(await getOwnListing(id, p.userId))) return reply.code(404).send({ error: 'not_found' });
+    return listingReply(reply, 200, p.userId, id, { ok: true, changed: done });      // повтор — тоже 200 (идемпотентно)
+  });
+
   app.get('/api/web/me/photos/:id', lim(120, '1 minute'), async (req, reply) => {
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);

@@ -155,22 +155,22 @@ async function main() {
   await page.reload(); await page.waitForSelector('#prof-btn'); ok('сессия после перезагрузки', true);
   await page.goto(base + '/cars/?city=almaty'); await page.waitForSelector('#prof-btn'); ok('профиль в каталоге', true);
   const href = await page.getAttribute('.card', 'href').catch(() => null); if (href) { await page.goto(base + href); await page.waitForSelector('#prof-btn'); ok('профиль на карточке авто', true); }
-  await page.goto(base + '/account/'); await page.waitForSelector('.acc-card');
-  const cards = await page.$$eval('.acc-card', (n: any[]) => n.map((c) => c.textContent));
+  await page.goto(base + '/account/'); await page.waitForSelector('.cab-card');
+  const cards = await page.$$eval('.cab-card', (n: any[]) => n.map((c) => c.textContent));
   ok('кабинет: оба своих объявления, без дублей', cards.length === 2, JSON.stringify(cards));
   const txt = await page.textContent('#account');
   ok('кабинет: тексты и статусы', txt.includes('Личный кабинет') && txt.includes('Мои объявления') && txt.includes('Свободна') && txt.includes('На модерации') && txt.includes('Вход: Telegram') && txt.includes('Алексей Бекжанов'), txt);
   ok('цена в нужном периоде (неделя)', txt.includes('в неделю') && txt.includes('в сутки'));
-  ok('ссылка на публичную карточку только у опубликованного', (await page.$$eval('.acc-link', (n: any[]) => n.map((a) => a.getAttribute('href')))).join() === `/car/?id=${l1}`);
+  ok('ссылка на публичную карточку только у опубликованного', (await page.$$eval('.cab-acts a[href^="/car/"]', (n: any[]) => n.map((a) => a.getAttribute('href')))).join() === `/car/?id=${l1}`);
   ok('нет горизонтального скролла в кабинете', await noHScroll(page));
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${SHOTS}/desktop-account-with-listings.png`, fullPage: true });
   // выход
   await page.click('#prof-btn'); await page.click('#prof-menu button');
   await page.waitForSelector('.acc-empty button');
-  ok('выход: кабинет показывает вход, данных нет', !(await page.textContent('#account')).includes('Camry') && (await page.$('.acc-card')) === null);
+  ok('выход: кабинет показывает вход, данных нет', !(await page.textContent('#account')).includes('Camry') && (await page.$('.cab-card')) === null);
   await page.goBack().catch(() => {}); await page.goto(base + '/'); await page.goBack(); await page.waitForTimeout(800);
-  ok('после выхода и «назад» приватных данных нет', (await page.$('.acc-card')) === null);
+  ok('после выхода и «назад» приватных данных нет', (await page.$('.cab-card')) === null);
   ok('после выхода cookie удалены', (await ctx.cookies()).filter((c: any) => /^tr_(at|rt|s)$/.test(c.name)).length === 0);
   ok('нет ошибок JS в консоли (без учёта 401 ресурсов)', errs.filter((e) => !/401|Failed to load resource/.test(e)).length === 0, errs.join('|'));
   await ctx.close();
@@ -180,13 +180,13 @@ async function main() {
   ({ ctx, page, errs } = await newPage({ width: 1440, height: 900 }));
   await page.goto(base + '/account/'); await page.waitForSelector('.acc-empty button');
   await page.screenshot({ path: `${SHOTS}/desktop-account-anon.png` });
-  ok('аноним: приглашение войти, объявлений нет', (await page.textContent('#account')).includes('Войдите') && (await page.$('.acc-card')) === null);
+  ok('аноним: приглашение войти, объявлений нет', (await page.textContent('#account')).includes('Войдите') && (await page.$('.cab-card')) === null);
   await page.click('.acc-empty button'); await page.waitForSelector('.modal'); await page.click('.modal .btn-y'); await page.waitForSelector('.matchnum');
   { const n = Number(await page.textContent('.matchnum')); const id = (await q<{ id: string }>(`SELECT id FROM auth_challenges WHERE status='pending' ORDER BY created_at DESC LIMIT 1`))[0].id; await confirmChallengeByBot(id, EMPTY, n); }
   await page.waitForSelector('.acc-prof', { timeout: 15000 });
   ok('вход прямо из кабинета обновляет страницу (без перехода)', page.url().endsWith('/account/'));
-  ok('пустой кабинет: текст и «Разместить авто»', (await page.textContent('#account')).includes('У вас пока нет объявлений.') && (await page.textContent('#account')).includes('Разместить авто'));
-  ok('чужих объявлений нет', (await page.$('.acc-card')) === null);
+  ok('пустой кабинет: текст и «Разместить авто»', (await page.textContent('#account')).includes('У вас пока нет объявлений') && (await page.textContent('#account')).includes('Разместить авто'));
+  ok('чужих объявлений нет', (await page.$('.cab-card')) === null);
   await page.screenshot({ path: `${SHOTS}/desktop-account-empty.png` });
   await ctx.close();
   ({ ctx, page, errs } = await newPage({ width: 1024, height: 800 }));
@@ -215,7 +215,7 @@ async function main() {
   await page.tap('#burger'); await page.waitForSelector('#mnav a[href="/account/"]');
   ok('мобильное меню: «Личный кабинет» и «Выйти»', (await page.textContent('#mnav')).includes('Выйти'));
   await page.screenshot({ path: `${SHOTS}/mobile-menu-auth.png` });
-  await page.goto(base + '/account/'); await page.waitForSelector('.acc-card');
+  await page.goto(base + '/account/'); await page.waitForSelector('.cab-card');
   ok('мобильный кабинет без горизонтального скролла', await noHScroll(page));
   await page.screenshot({ path: `${SHOTS}/mobile-account-with-listings.png`, fullPage: true });
   await ctx.close();
@@ -436,7 +436,7 @@ async function main() {
     catch (e) { ok(`${w}px: вход выполнен`, false, String(e).slice(0, 200)); }   // сбой входа — явный FAIL, а не пропуск
     if (logged) for (const [url, name] of PAGES) {                    // после входа
       await pg.goto(base + url);
-      await pg.waitForSelector(url === '/account/' ? '.acc-card' : '#prof-btn', { timeout: 10000 });
+      await pg.waitForSelector(url === '/account/' ? '.cab-card' : '#prof-btn', { timeout: 10000 });
       const o = await hdrOk(pg);
       hdrChecks(o, w, `${w}px, ${name}, после входа`);
       if (name === 'главная' && [360, 768, 1024, 1440].includes(w)) await pg.screenshot({ path: `${SHOTS}/header-${w}-auth.png`, clip: { x: 0, y: 0, width: w, height: 130 } }); ok(`${w}px, ${name}, после входа: кнопка профиля видна`, await pg.isVisible('#prof-btn'));

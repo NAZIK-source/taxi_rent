@@ -163,19 +163,22 @@ export async function addPhoto(listingId: number, tgFileId: string): Promise<boo
  * частичного обновления (цена изменилась, а история/пост — нет) быть не может. Возвращает объявление после изменения,
  * null — чужое/не найдено/архив/блок. changed=false — цена уже такая (ничего не пишется и в канал не отправляется).
  */
-export async function changePrice(listingId: number, ownerId: number, priceDay: number): Promise<{ changed: boolean; listing: any } | null> {
+export async function changePrice(listingId: number, ownerId: number, priceDay: number, opts: { expectedPrice?: number | null } = {}): Promise<{ changed: boolean; listing: any; stale?: boolean } | null> {
   if (!Number.isInteger(priceDay) || priceDay <= 0 || priceDay > 10_000_000) throw new Error('Некорректная цена');
   const changed = await withTx(async (tx) => {
     const cur = (await tx.query(
       `SELECT price_day, price_week, price_month FROM listings WHERE id=$1 AND owner_id=$2 AND status NOT IN ('archived','blocked') FOR UPDATE`, [listingId, ownerId])).rows[0];
     if (!cur) return null;
     if (cur.price_day === priceDay) return false;
+    // сайт передаёт цену, которую видел пользователь: если за это время её сменили (например, в боте) — ничего не пишем
+    if (opts.expectedPrice !== undefined && opts.expectedPrice !== cur.price_day) return 'stale' as const;
     await tx.query('UPDATE listings SET price_day=$2, updated_at=now() WHERE id=$1', [listingId, priceDay]);
     await tx.query('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)', [listingId, priceDay, cur.price_week, cur.price_month]);
     await enqueueChannelSync(listingId, tx);
     return true;
   });
   if (changed === null) return null;
+  if (changed === 'stale') return { changed: false, stale: true, listing: await getListing(listingId) };
   return { changed, listing: await getListing(listingId) };
 }
 
@@ -195,19 +198,21 @@ export const OWNER_TRANSITIONS: Record<OwnerStatus, OwnerStatus[]> = {
   paused: ['active', 'rented'],
 };
 
-export type StatusChange = { result: 'changed' | 'same' | 'forbidden' | 'notfound'; listing: any | null };
+export type StatusChange = { result: 'changed' | 'same' | 'forbidden' | 'notfound' | 'stale'; listing: any | null };
 
 /**
  * Смена статуса владельцем в одной транзакции вместе с постановкой синхронизации канала.
  * same — статус уже такой (устаревшая/повторная кнопка): ничего не пишется. forbidden — переход не разрешён (в т.ч. из pending/rejected/…).
  */
-export async function changeOwnerStatus(listingId: number, ownerId: number, to: OwnerStatus): Promise<StatusChange> {
+export async function changeOwnerStatus(listingId: number, ownerId: number, to: OwnerStatus, opts: { expectedFrom?: string } = {}): Promise<StatusChange> {
   if (!OWNER_STATUSES.includes(to)) return { result: 'forbidden', listing: null };
   const r = await withTx(async (tx) => {
     const cur = (await tx.query(`SELECT status FROM listings WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [listingId, ownerId])).rows[0];
     if (!cur || cur.status === 'archived') return 'notfound' as const;
     if (cur.status === to && (OWNER_STATUSES as readonly string[]).includes(cur.status)) return 'same' as const;
     if (!(OWNER_STATUSES as readonly string[]).includes(cur.status) || !OWNER_TRANSITIONS[cur.status as OwnerStatus].includes(to)) return 'forbidden' as const;
+    // сайт передаёт статус, который видел пользователь: если его уже сменили (например, в боте) — решение принимается заново
+    if (opts.expectedFrom !== undefined && opts.expectedFrom !== cur.status) return 'stale' as const;
     await tx.query(`UPDATE listings SET status=$2, updated_at=now() WHERE id=$1`, [listingId, to]);
     await enqueueChannelSync(listingId, tx);
     return 'changed' as const;
@@ -221,10 +226,19 @@ export async function setStatus(listingId: number, ownerId: number, status: Owne
   return r.result === 'changed' || r.result === 'same';
 }
 
-/** «Удаление» = архив: история цен и источников сохраняется. */
+/**
+ * «Удаление» = архив: история цен и источников сохраняется, строка не удаляется.
+ * Архивация и постановка синхронизации канала (удаление поста) — одна транзакция: либо оба действия, либо ни одного.
+ * Повторный вызов безопасен (false, ничего не пишется). Восстановления из архива нет.
+ */
 export async function archiveListing(listingId: number, ownerId: number): Promise<boolean> {
-  const r = await q(`UPDATE listings SET status='archived', updated_at=now() WHERE id=$1 AND owner_id=$2 AND status<>'archived' RETURNING id`, [listingId, ownerId]);
-  return r.length > 0;
+  return withTx(async (tx) => {
+    const cur = (await tx.query(`SELECT status FROM listings WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [listingId, ownerId])).rows[0];
+    if (!cur || cur.status === 'archived') return false;
+    await tx.query(`UPDATE listings SET status='archived', updated_at=now() WHERE id=$1`, [listingId]);
+    await enqueueChannelSync(listingId, tx);
+    return true;
+  });
 }
 
 // ---------- Чтение ----------
@@ -314,10 +328,39 @@ export async function listByOwner(ownerId: number) {
 }
 
 /** Страница собственных объявлений владельца (без архивных). Явные limit/offset: у владельца с большим числом объявлений ответ не растёт без границ. */
-export async function listOwnerPage(ownerId: number, limit: number, offset: number) {
-  const total = (await q<{ n: number }>(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND status<>'archived'`, [ownerId]))[0].n;
-  const items = await q(`${SELECT_LISTING} WHERE l.owner_id=$1 AND l.status<>'archived' ORDER BY l.updated_at DESC, l.id DESC LIMIT $2 OFFSET $3`, [ownerId, limit, offset]);
+export const OWNER_FILTERS = ['all', 'active', 'rented', 'paused', 'pending', 'rejected', 'archived'] as const;
+export type OwnerFilter = (typeof OWNER_FILTERS)[number];
+const FILTER_SQL: Record<OwnerFilter, string> = {
+  all: `l.status <> 'archived'`, active: `l.status = 'active'`, rented: `l.status = 'rented'`, paused: `l.status = 'paused'`,
+  pending: `l.status = 'pending'`, rejected: `l.status = 'rejected'`, archived: `l.status = 'archived'`,
+};
+
+/** Счётчики по ВСЕМ объявлениям владельца (а не по загруженной странице). all — текущие, без архива. */
+export async function ownerCounts(ownerId: number): Promise<Record<OwnerFilter, number>> {
+  const rows = await q<{ status: string; n: number }>(`SELECT status::text AS status, count(*)::int AS n FROM listings WHERE owner_id=$1 GROUP BY status`, [ownerId]);
+  const c: Record<OwnerFilter, number> = { all: 0, active: 0, rented: 0, paused: 0, pending: 0, rejected: 0, archived: 0 };
+  for (const r of rows) {
+    if (r.status !== 'archived') c.all += r.n;
+    if (r.status in c) c[r.status as OwnerFilter] += r.n;
+  }
+  return c;
+}
+
+export async function listOwnerPage(ownerId: number, limit: number, offset: number, filter: OwnerFilter = 'all') {
+  const where = FILTER_SQL[filter] ?? FILTER_SQL.all;
+  const total = (await q<{ n: number }>(`SELECT count(*)::int n FROM listings l WHERE l.owner_id=$1 AND ${where}`, [ownerId]))[0].n;
+  const items = await q(
+    `SELECT s.*, cp.message_id AS channel_message_id FROM (${SELECT_LISTING} WHERE l.owner_id=$1 AND ${where}) s
+     LEFT JOIN channel_posts cp ON cp.listing_id=s.id
+     ORDER BY s.updated_at DESC, s.id DESC LIMIT $2 OFFSET $3`, [ownerId, limit, offset]);
   return { total, items };
+}
+
+/** Одно своё объявление (для ответа после действия на сайте); чужое/несуществующее — null. */
+export async function getOwnListing(listingId: number, ownerId: number) {
+  return (await q(
+    `SELECT s.*, cp.message_id AS channel_message_id FROM (${SELECT_LISTING} WHERE l.id=$1 AND l.owner_id=$2) s
+     LEFT JOIN channel_posts cp ON cp.listing_id=s.id`, [listingId, ownerId]))[0] ?? null;
 }
 
 /** Фото своего объявления — в любом статусе (в отличие от getPhoto, которое отдаёт только опубликованные). */

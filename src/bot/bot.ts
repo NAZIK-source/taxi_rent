@@ -7,7 +7,6 @@ import {
   upsertTelegramUser,
 } from '../services/listings.js';
 import { channelPostUrl, fmt, listingCaption, listingUrl } from '../services/channel.js';
-import { enqueueChannelSync } from '../services/channelQueue.js';
 import { approveListing, rejectListing } from '../services/moderation.js';
 import { listAdminTelegramIds } from '../services/adminAuth.js';
 import { confirmPhoneViaTelegramContact, findUserByIdentity } from '../services/authIdentities.js';
@@ -277,7 +276,6 @@ export function createBot(token: string) {
     const u = await me(ctx);
     const id = Number(ctx.match[1]);
     if (!(await archiveListing(id, u.id))) return ctx.answerCallbackQuery({ text: 'Не найдено', show_alert: true });
-    await enqueueChannelSync(id);
     await ctx.answerCallbackQuery({ text: 'Удалено' });
     await ctx.editMessageText('🗑 Объявление удалено.');
   });
