@@ -104,7 +104,7 @@ test('2/3/4/5: существующий владелец из бота вход�
   const L = (await br.call('GET', '/api/web/me/listings')).json();
   assert.equal(L.total, 1); assert.equal(L.items[0].id, id); assert.equal(L.items[0].status_label, 'Свободна'); assert.equal(L.items[0].public_url, `/car/?id=${id}`);
   const dto = JSON.stringify(L); for (const bad of ['owner_id', 'contact', '77010000001', 'tg_', 'telegram', 'foreign']) assert.ok(!dto.includes(bad), bad);
-  assert.deepEqual(Object.keys(L.items[0]).sort(), ['actions', 'channel_url', 'city', 'id', 'make', 'model', 'photo_url', 'price_day', 'price_month', 'price_week', 'public_url', 'reject_reason', 'status', 'status_label', 'title', 'updated_at', 'views', 'year']);
+  assert.deepEqual(Object.keys(L.items[0]).sort(), ['actions', 'channel_url', 'city', 'id', 'make', 'model', 'photo_url', 'price_day', 'price_month', 'price_week', 'public_url', 'reject_reason', 'status', 'status_label', 'title', 'updated_at', 'version', 'views', 'year']);
   const anon = new Browser();
   for (const u of ['/api/web/me', '/api/web/me/listings', '/api/web/me/photos/1']) assert.equal((await anon.call('GET', u)).statusCode, 401);
   assert.equal((await anon.call('GET', '/api/web/session')).json().authenticated, false);

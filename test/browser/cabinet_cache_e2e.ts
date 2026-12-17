@@ -23,11 +23,18 @@ await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r)); const base = `htt
 const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, isMobile: true }); const pg = await ctx.newPage(); const errs: string[] = [];
 pg.on('pageerror', (e: any) => errs.push(String(e)));
-root = PREV; hits.length = 0; await pg.goto(base + '/account/'); await pg.waitForSelector('.acc-empty');
-ok('прежний релиз закэширован: account.js, style.css, auth.js загружены', hits.some((h) => h.includes('account.js')) && hits.some((h) => h.startsWith('/assets/css/style.css')), hits.join());
-root = NEW; hits.length = 0; await pg.goto(base + '/account/'); await pg.waitForSelector('.acc-empty');
-ok('новый релиз: запрошены cabinet.js?v= и style.css?v= (не из кэша)', hits.some((h) => /cabinet\.js\?v=[0-9a-f]{10}/.test(h)) && hits.some((h) => /style\.css\?v=[0-9a-f]{10}/.test(h)), hits.join());
-ok('неизменившиеся auth.js/ui.js берутся из кэша без запроса', !hits.some((h) => h.includes('/auth.js') || h.includes('/ui.js')), hits.join());
-ok('новый CSS применён (.cab-chip, .cab-card)', await pg.evaluate(() => { const e = document.createElement('button'); e.className = 'cab-chip'; document.body.append(e); const ok1 = getComputedStyle(e).minHeight === '44px'; e.remove(); return ok1; }));
-ok('старый account.js не загружался; ошибок JS нет', !hits.some((h) => h.includes('account.js')) && errs.length === 0, errs.join());
+// Релиз afe8fc4 → этот: изменились общие модули (ui.js, auth.js) и CSS. Старый браузерный кэш (1 час) не должен смешиваться с новым кодом.
+const pages: Array<[string, string, string]> = [['/account/', '.acc-empty', 'account'], ['/', '.hero, h1', 'главная'], ['/cars/', 'h1', 'каталог']];
+for (const [url, sel, name] of pages) {
+  const ctxN = await browser.newContext({ viewport: { width: 390, height: 800 }, isMobile: true }); const pg = await ctxN.newPage(); pg.on('pageerror', (e: any) => errs.push(String(e)));   // чистый кэш на каждую страницу
+  root = PREV; hits.length = 0; await pg.goto(base + url); await pg.waitForSelector(sel);
+  ok(`${name}: прежний релиз закэширован (ui.js без версии, style.css)`, hits.some((h) => h === '/assets/js/ui.js') && hits.some((h) => h.startsWith('/assets/css/style.css')), hits.join());
+  root = NEW; hits.length = 0; await pg.goto(base + url); await pg.waitForSelector(sel); await pg.waitForTimeout(300);
+  const uiReq = hits.filter((h) => h.includes('/ui.js')), authReq = hits.filter((h) => h.includes('/auth.js'));
+  ok(`${name}: ui.js и auth.js запрошены с новой версией (не из кэша), по одному экземпляру`, uiReq.length === 1 && /ui\.js\?v=[0-9a-f]{10}/.test(uiReq[0]) && authReq.length === 1 && /auth\.js\?v=[0-9a-f]{10}/.test(authReq[0]), hits.join());
+  ok(`${name}: ни один модуль не взят по старому адресу без версии`, !hits.some((h) => /\.js$/.test(h)), hits.join());
+  ok(`${name}: новый CSS применён`, await pg.evaluate(() => { const e = document.createElement('span'); e.className = 'toast toast-error'; document.body.append(e); const v = getComputedStyle(e).display === 'flex'; e.remove(); return v; }));
+}
+ok('на странице автомобиля тоже: новые car.js/ui.js, без ошибок', await (async () => { const c2 = await browser.newContext({ viewport: { width: 390, height: 800 } }); const pg = await c2.newPage(); pg.on('pageerror', (e: any) => errs.push(String(e))); root = PREV; await pg.goto(base + '/car/?id=1'); root = NEW; hits.length = 0; await pg.goto(base + '/car/?id=1'); await pg.waitForTimeout(400); return hits.some((h) => /car\.js\?v=/.test(h)) && hits.some((h) => /ui\.js\?v=/.test(h)) && !hits.some((h) => /\.js$/.test(h)); })(), hits.join());
+ok('ошибок JS нет', errs.length === 0, errs.join());
 await browser.close(); srv.close(); console.log(`итого: ok=${pass} fail=${fail}`); process.exit(fail ? 1 : 0);

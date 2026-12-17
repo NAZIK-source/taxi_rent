@@ -45,7 +45,19 @@ async function owner(name = 'Иван Петров') {
 }
 const jobs = async (id: number) => (await q<{ version: number; status: string }>('SELECT version, status::text status FROM channel_jobs WHERE listing_id=$1', [id]))[0] ?? null;
 const statusOf = async (id: number) => (await q<{ status: string }>('SELECT status::text status FROM listings WHERE id=$1', [id]))[0].status;
-const POST = (br: Browser, id: number, what: string, payload: any = {}) => br.call('POST', `/api/web/me/listings/${id}/${what}`, { payload });
+/** Запрос с сайта. По умолчанию подставляет то, что настоящий клиент всегда шлёт: from (статус), current_price_day, version. __raw — слать ровно как указано. */
+const POST = async (br: Browser, id: number, what: string, payload: any = {}) => {
+  const body = { ...payload };
+  if (!body.__raw && Number.isSafeInteger(id)) {
+    const row = (await q<any>(`SELECT status::text status, price_day, md5(concat_ws('|', status::text, coalesce(price_day::text,'~'), coalesce(price_week::text,'~'), coalesce(price_month::text,'~'), updated_at::text)) AS version FROM listings WHERE id=$1`, [id]))[0];
+    if (row) {
+      if (what === 'status' && !('from' in body)) body.from = row.status;
+      if (what === 'price' && !('current_price_day' in body)) body.current_price_day = row.price_day;
+      if (what === 'archive' && !('version' in body)) body.version = row.version;
+    }
+  }
+  return br.call('POST', `/api/web/me/listings/${id}/${what}`, { payload: body });
+};
 
 before(async () => { await resetDb(); });
 after(async () => { await app.close(); await pool.end(); });
@@ -203,7 +215,7 @@ test('статус: pending/rejected/blocked/archived менять нельзя 
     assert.equal(r.statusCode, 404, `чужое ${what}`); assert.equal(r.body, JSON.stringify({ error: 'not_found' }), 'ответ не раскрывает объявление');
   }
   assert.equal(await statusOf(live), 'active'); assert.equal((await q('SELECT price_day FROM listings WHERE id=$1', [live]))[0].price_day, 25000);
-  for (const [id] of [[999999], ['abc'], ['-1']] as const) assert.equal((await POST(x.br, id as any, 'archive')).statusCode, 404);
+  for (const [id] of [[999999], ['abc'], ['-1']] as const) assert.equal((await POST(x.br, id as any, 'archive', { version: '0'.repeat(32) })).statusCode, 404);
   assert.equal((await x.br.call('POST', `/api/web/me/listings/${live}/status`, { payload: { status: 'paused' }, csrf: false })).statusCode, 403);
   assert.equal((await new Browser().call('POST', `/api/web/me/listings/${live}/status`, { payload: { status: 'paused' } })).statusCode, 401);
   assert.equal(await statusOf(live), 'active');
@@ -306,4 +318,73 @@ test('несколько объявлений одного владельца и
   await approveListing(await createCarListing(y.uid, car({ model: 'ym' })), a);
   assert.equal((await x.br.call('GET', '/api/web/me/listings')).json().counts.active, 3);
   assert.equal((await y.br.call('GET', '/api/web/me/listings')).json().counts.active, 1);
+});
+
+// ───── ревью: дефекты 3 и 4 (воспроизведение до исправления) ─────
+test('РЕГРЕССИЯ 4: только недельный тариф — сайт видит null, бот задаёт суточную цену, сайт со старым null получает 409', async () => {
+  const a = await admin();
+  const { br, uid } = await owner();
+  const id = await createCarListing(uid, car({ model: 'weekly', priceWeek: 120000 })); await approveListing(id, a);
+  await q('UPDATE listings SET price_day=NULL WHERE id=$1', [id]);
+  const seen = (await br.call('GET', '/api/web/me/listings?limit=50')).json().items.find((x: any) => x.id === id); assert.equal(seen.price_day, null);
+  await changePrice(id, uid, 30000);                                              // бот
+  const hist = (await q('SELECT count(*)::int n FROM price_history WHERE listing_id=$1', [id]))[0].n; const jv = (await jobs(id))!.version;
+  const r = await POST(br, id, 'price', { price_day: 35000, current_price_day: null });
+  assert.equal(r.statusCode, 409, 'устаревшее null не должно пропускать сравнение'); assert.equal(r.json().error, 'stale'); assert.equal(r.json().listing.price_day, 30000);
+  assert.equal((await q('SELECT price_day FROM listings WHERE id=$1', [id]))[0].price_day, 30000, 'цена из бота сохранена');
+  assert.equal((await q('SELECT count(*)::int n FROM price_history WHERE listing_id=$1', [id]))[0].n, hist, 'лишней истории нет');
+  assert.equal((await jobs(id))!.version, jv, 'лишней задачи в очереди нет');
+});
+
+test('4: успешный переход из null без конфликта; current_price_day обязателен (в т.ч. null), иначе 422; from обязателен и валиден', async () => {
+  const a = await admin();
+  const { br, uid } = await owner();
+  const id = await createCarListing(uid, car({ model: 'weekly2', priceWeek: 110000 })); await approveListing(id, a);
+  await q('UPDATE listings SET price_day=NULL WHERE id=$1', [id]);
+  for (const body of [{ price_day: 20000, __raw: true }, { price_day: 20000, current_price_day: 'abc' }, { price_day: 20000, current_price_day: 1.5 }, { price_day: 20000, current_price_day: -1 }, { price_day: 20000, current_price_day: '25000' }]) {
+    const r = await POST(br, id, 'price', body); assert.equal(r.statusCode, 422, JSON.stringify(body)); assert.equal(r.json().field, 'current_price_day');
+  }
+  assert.equal((await q('SELECT price_day FROM listings WHERE id=$1', [id]))[0].price_day, null);
+  const ok = await POST(br, id, 'price', { price_day: 20000, current_price_day: null });
+  assert.equal(ok.statusCode, 200); assert.equal(ok.json().changed, true); assert.equal(ok.json().listing.price_day, 20000);
+  for (const body of [{ status: 'rented', __raw: true }, { status: 'rented', from: '' }, { status: 'rented', from: 'bogus' }, { status: 'rented', from: 7 }, { status: 'rented', from: null }]) {
+    const r = await POST(br, id, 'status', body); assert.equal(r.statusCode, 422, JSON.stringify(body)); assert.equal(r.json().field, 'from');
+  }
+  assert.equal(await statusOf(id), 'active');
+});
+
+test('РЕГРЕССИЯ 3: архив требует версию карточки; устаревшая версия — 409 и свежая карточка, ничего не архивируется; повтор идемпотентен', async () => {
+  const a = await admin();
+  const { br, uid } = await owner();
+  const id = await createCarListing(uid, car({ model: 'ver' })); await approveListing(id, a);
+  const card = async () => (await br.call('GET', '/api/web/me/listings?limit=50')).json().items.find((x: any) => x.id === id);
+  const v1 = (await card()).version; assert.equal(typeof v1, 'string');
+  assert.equal((await POST(br, id, 'archive', { __raw: true })).statusCode, 422, 'пустое тело больше не архивирует');
+  assert.equal((await POST(br, id, 'archive', { version: 123 })).statusCode, 422);
+  assert.equal(await statusOf(id), 'active');
+  await changePrice(id, uid, 26000);                                               // бот/другая вкладка
+  const jv = (await jobs(id))!.version;
+  let r = await POST(br, id, 'archive', { version: v1 });
+  assert.equal(r.statusCode, 409); assert.equal(r.json().error, 'stale'); assert.equal(r.json().listing.price_day, 26000); assert.notEqual(r.json().listing.version, v1);
+  assert.equal(await statusOf(id), 'active'); assert.equal((await jobs(id))!.version, jv);
+  await changeOwnerStatus(id, uid, 'paused');
+  r = await POST(br, id, 'archive', { version: r.json().listing.version }); assert.equal(r.statusCode, 409, 'статус сменили после того, как карточка обновилась');
+  r = await POST(br, id, 'archive', { version: r.json().listing.version });
+  assert.equal(r.statusCode, 200); assert.equal(r.json().changed, true); assert.equal(await statusOf(id), 'archived');
+  const jv2 = (await jobs(id))!.version;
+  r = await POST(br, id, 'archive', { version: v1 }); assert.equal(r.statusCode, 200); assert.equal(r.json().changed, false, 'повтор уже выполненного — идемпотентен');
+  assert.equal((await jobs(id))!.version, jv2, 'в очереди одна задача, версия не растёт');
+  assert.equal((await q('SELECT count(*)::int n FROM channel_jobs WHERE listing_id=$1', [id]))[0].n, 1);
+});
+
+test('3: версия точная (строка без потери точности JS), меняется при любом изменении цены/статуса; вызовы бота archiveListing(id, owner) без версии работают', async () => {
+  const a = await admin();
+  const { br, uid } = await owner();
+  const id = await createCarListing(uid, car({ model: 'ver2' })); await approveListing(id, a);
+  const get = async () => (await br.call('GET', '/api/web/me/listings?limit=50')).json().items.find((x: any) => x.id === id).version as string;
+  const seen = new Set<string>([await get()]);
+  await changePrice(id, uid, 26001); seen.add(await get()); await changeOwnerStatus(id, uid, 'rented'); seen.add(await get()); await changePrice(id, uid, 26002); seen.add(await get());
+  assert.equal(seen.size, 4, 'каждое изменение даёт новую версию');
+  for (const v of seen) assert.match(v, /^[0-9a-f]{32}$/);
+  assert.equal(await archiveListing(id, uid), true, 'бот: без версии'); assert.equal(await statusOf(id), 'archived');
 });

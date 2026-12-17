@@ -1,6 +1,6 @@
 // Вход на сайте через Telegram-бота. Токены живут только в HttpOnly-cookie и недоступны этому коду;
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
-import { h } from './ui.js';
+import { h, toast } from './ui.js?v=3d3a821bbe';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
 const hasHint = () => /(?:^|;\s*)tr_s=1(?:;|$)/.test(document.cookie);   // не секрет: «возможно, есть сессия»
@@ -94,7 +94,7 @@ function renderHeader() {
 async function doLogout() {
   closeMenu();
   const ok = await logout();
-  if (!ok) { const t = h('div', { class: 'toast', role: 'alert' }, 'Не удалось выйти. Проверьте соединение и повторите.'); document.body.append(t); setTimeout(() => t.remove(), 3500); }
+  if (!ok) toast('Не удалось выйти. Проверьте соединение и повторите.', 'error');
 }
 document.addEventListener('click', (e) => { if (menuOpen && !e.target.closest('#hdr-auth')) closeMenu(); });
 

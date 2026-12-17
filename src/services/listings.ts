@@ -163,14 +163,19 @@ export async function addPhoto(listingId: number, tgFileId: string): Promise<boo
  * частичного обновления (цена изменилась, а история/пост — нет) быть не может. Возвращает объявление после изменения,
  * null — чужое/не найдено/архив/блок. changed=false — цена уже такая (ничего не пишется и в канал не отправляется).
  */
-export async function changePrice(listingId: number, ownerId: number, priceDay: number, opts: { expectedPrice?: number | null } = {}): Promise<{ changed: boolean; listing: any; stale?: boolean } | null> {
+export async function changePrice(
+  listingId: number, ownerId: number, priceDay: number,
+  opts: { expectedPrice?: number | null; allowedStatuses?: readonly string[] } = {},
+): Promise<{ changed: boolean; listing: any; stale?: boolean; forbidden?: boolean } | null> {
   if (!Number.isInteger(priceDay) || priceDay <= 0 || priceDay > 10_000_000) throw new Error('Некорректная цена');
   const changed = await withTx(async (tx) => {
     const cur = (await tx.query(
-      `SELECT price_day, price_week, price_month FROM listings WHERE id=$1 AND owner_id=$2 AND status NOT IN ('archived','blocked') FOR UPDATE`, [listingId, ownerId])).rows[0];
+      `SELECT status::text AS status, price_day, price_week, price_month FROM listings WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [listingId, ownerId])).rows[0];
     if (!cur) return null;
+    // допустимость по ТЕКУЩЕМУ статусу — под той же блокировкой, что и запись (сайт передаёт свой список; по умолчанию — всё, кроме архива и блокировки)
+    if (opts.allowedStatuses ? !opts.allowedStatuses.includes(cur.status) : ['archived', 'blocked'].includes(cur.status)) return opts.allowedStatuses ? ('forbidden' as const) : null;
     if (cur.price_day === priceDay) return false;
-    // сайт передаёт цену, которую видел пользователь: если за это время её сменили (например, в боте) — ничего не пишем
+    // сайт передаёт цену (в т.ч. null), которую видел пользователь: если за это время её сменили (например, в боте) — ничего не пишем
     if (opts.expectedPrice !== undefined && opts.expectedPrice !== cur.price_day) return 'stale' as const;
     await tx.query('UPDATE listings SET price_day=$2, updated_at=now() WHERE id=$1', [listingId, priceDay]);
     await tx.query('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)', [listingId, priceDay, cur.price_week, cur.price_month]);
@@ -179,6 +184,7 @@ export async function changePrice(listingId: number, ownerId: number, priceDay: 
   });
   if (changed === null) return null;
   if (changed === 'stale') return { changed: false, stale: true, listing: await getListing(listingId) };
+  if (changed === 'forbidden') return { changed: false, forbidden: true, listing: await getListing(listingId) };
   return { changed, listing: await getListing(listingId) };
 }
 
@@ -227,18 +233,32 @@ export async function setStatus(listingId: number, ownerId: number, status: Owne
 }
 
 /**
- * «Удаление» = архив: история цен и источников сохраняется, строка не удаляется.
- * Архивация и постановка синхронизации канала (удаление поста) — одна транзакция: либо оба действия, либо ни одного.
- * Повторный вызов безопасен (false, ничего не пишется). Восстановления из архива нет.
+ * Версия карточки для оптимистичной проверки с сайта: хэш статуса, трёх цен и updated_at (с микросекундами, как текст Postgres).
+ * Строка, а не число — при передаче в JS ничего не теряется. Любое изменение цены или статуса даёт новую версию.
  */
-export async function archiveListing(listingId: number, ownerId: number): Promise<boolean> {
+export const versionSql = (a: string) =>
+  `md5(concat_ws('|', ${a}.status::text, coalesce(${a}.price_day::text,'~'), coalesce(${a}.price_week::text,'~'), coalesce(${a}.price_month::text,'~'), ${a}.updated_at::text))`;
+
+export type ArchiveResult = 'archived' | 'same' | 'stale' | 'notfound';
+/**
+ * «Удаление» = архив: история цен и источников сохраняется, строка не удаляется. Всё в одной транзакции под блокировкой строки:
+ * владелец → (если передана) актуальность версии → архивация → постановка синхронизации канала. Повтор уже выполненного — 'same', очередь не трогается.
+ * Восстановления из архива нет.
+ */
+export async function archiveListingChecked(listingId: number, ownerId: number, opts: { expectedVersion?: string } = {}): Promise<ArchiveResult> {
   return withTx(async (tx) => {
-    const cur = (await tx.query(`SELECT status FROM listings WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [listingId, ownerId])).rows[0];
-    if (!cur || cur.status === 'archived') return false;
+    const cur = (await tx.query(`SELECT l.status::text AS status, ${versionSql('l')} AS version FROM listings l WHERE l.id=$1 AND l.owner_id=$2 FOR UPDATE OF l`, [listingId, ownerId])).rows[0];
+    if (!cur) return 'notfound' as const;
+    if (cur.status === 'archived') return 'same' as const;
+    if (opts.expectedVersion !== undefined && opts.expectedVersion !== cur.version) return 'stale' as const;
     await tx.query(`UPDATE listings SET status='archived', updated_at=now() WHERE id=$1`, [listingId]);
     await enqueueChannelSync(listingId, tx);
-    return true;
+    return 'archived' as const;
   });
+}
+/** Прежний вид (бот): true — архивировано сейчас. */
+export async function archiveListing(listingId: number, ownerId: number): Promise<boolean> {
+  return (await archiveListingChecked(listingId, ownerId)) === 'archived';
 }
 
 // ---------- Чтение ----------
@@ -350,7 +370,7 @@ export async function listOwnerPage(ownerId: number, limit: number, offset: numb
   const where = FILTER_SQL[filter] ?? FILTER_SQL.all;
   const total = (await q<{ n: number }>(`SELECT count(*)::int n FROM listings l WHERE l.owner_id=$1 AND ${where}`, [ownerId]))[0].n;
   const items = await q(
-    `SELECT s.*, cp.message_id AS channel_message_id FROM (${SELECT_LISTING} WHERE l.owner_id=$1 AND ${where}) s
+    `SELECT s.*, ${versionSql('s')} AS version, cp.message_id AS channel_message_id FROM (${SELECT_LISTING} WHERE l.owner_id=$1 AND ${where}) s
      LEFT JOIN channel_posts cp ON cp.listing_id=s.id
      ORDER BY s.updated_at DESC, s.id DESC LIMIT $2 OFFSET $3`, [ownerId, limit, offset]);
   return { total, items };
@@ -359,7 +379,7 @@ export async function listOwnerPage(ownerId: number, limit: number, offset: numb
 /** Одно своё объявление (для ответа после действия на сайте); чужое/несуществующее — null. */
 export async function getOwnListing(listingId: number, ownerId: number) {
   return (await q(
-    `SELECT s.*, cp.message_id AS channel_message_id FROM (${SELECT_LISTING} WHERE l.id=$1 AND l.owner_id=$2) s
+    `SELECT s.*, ${versionSql('s')} AS version, cp.message_id AS channel_message_id FROM (${SELECT_LISTING} WHERE l.id=$1 AND l.owner_id=$2) s
      LEFT JOIN channel_posts cp ON cp.listing_id=s.id`, [listingId, ownerId]))[0] ?? null;
 }
 

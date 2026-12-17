@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bot } from 'grammy';
 import { config } from '../config.js';
@@ -13,7 +14,7 @@ import { loadSessionPrincipal, refreshSession, revokeByRefreshToken, revokeSessi
 import { cancelLogin, CHALLENGE_TTL_MS, createChallenge, pollLogin } from '../services/telegramLogin.js';
 import { listIdentities } from '../services/authIdentities.js';
 import {
-  archiveListing, brandDisplay, changeOwnerStatus, changePrice, getOwnListing, getOwnPhoto, listOwnerPage, OWNER_FILTERS, ownerCounts, PUBLIC_STATUSES,
+  archiveListingChecked, brandDisplay, changeOwnerStatus, changePrice, getOwnListing, getOwnPhoto, listOwnerPage, OWNER_FILTERS, ownerCounts, PUBLIC_STATUSES,
   type OwnerFilter, type OwnerStatus,
 } from '../services/listings.js';
 import { channelPostUrl } from '../services/channel.js';
@@ -21,6 +22,7 @@ import { getProfile, ProfileError, updateProfile } from '../services/profile.js'
 import { ipKey, throttleCount, throttleHit } from '../services/throttle.js';
 import { sendTelegramPhoto } from './server.js';
 
+const PRICE_STATUSES = ['pending', 'active', 'paused', 'rented'] as const;
 const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
 const UNAUTH = { error: 'unauthorized' };
 const FAIL_LIMIT = 20, FAIL_WINDOW = 15 * 60_000;
@@ -54,6 +56,7 @@ export function ownListingDto(l: any, photoBase: string) {
     views: Number(l.views ?? 0),
     reject_reason: l.status === 'rejected' && l.reject_reason ? String(l.reject_reason).slice(0, 500) : null,
     actions: ownerActions(String(l.status)),
+    version: String(l.version ?? ''),                        // точная версия карточки (строка) для проверки актуальности при опасных действиях
     public_url: publicStatus ? `/car/?id=${Number(l.id)}` : null,
     channel_url: publicStatus && l.channel_message_id ? channelPostUrl({ message_id: l.channel_message_id }) : null,
     // опубликованное фото — публичным адресом (как на сайте); неопубликованное — только через защищённую выдачу владельцу
@@ -151,7 +154,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (!p) return { authenticated: false };
     const f = (await q<{ fleet_name: string | null }>('SELECT fleet_name FROM users WHERE id=$1', [p.userId]))[0]?.fleet_name;
     const shown = (f ?? '').trim() || (p.name ?? '').trim();                // в шапке — то же имя, что и в кабинете (бренд компании или имя)
-    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown) } };
+    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown), sid: createHash('sha256').update('cab-sid:' + p.sessionId).digest('hex').slice(0, 16) } };   // sid — не идентификатор пользователя: меняется при каждом новом входе, нужен вкладке, чтобы заметить смену аккаунта
   });
 
   // Обновление: параллельные вкладки отправляют один и тот же cookie → один request_id → один результат (без ложного отзыва).
@@ -244,8 +247,9 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const id = idOf(req); const b = (req.body ?? {}) as Record<string, unknown>;
     if (id === null) return reply.code(404).send({ error: 'not_found' });
     if (b.status !== 'active' && b.status !== 'rented' && b.status !== 'paused') return reply.code(422).send({ error: 'invalid', message: 'Недопустимый статус' });
-    const from = typeof b.from === 'string' ? b.from : undefined;
-    const r = await changeOwnerStatus(id, p.userId, b.status as OwnerStatus, { expectedFrom: from });
+    const KNOWN = ['draft', 'pending', 'active', 'paused', 'rented', 'rejected', 'blocked', 'archived'];
+    if (typeof b.from !== 'string' || !KNOWN.includes(b.from)) return reply.code(422).send({ error: 'invalid', field: 'from', message: 'Не указан статус, который вы видели. Обновите страницу.' });
+    const r = await changeOwnerStatus(id, p.userId, b.status as OwnerStatus, { expectedFrom: b.from });
     if (r.result === 'notfound') return reply.code(404).send({ error: 'not_found' });
     if (r.result === 'forbidden') return listingReply(reply, 409, p.userId, id, { error: 'forbidden', message: 'Сейчас этот статус установить нельзя' });
     if (r.result === 'stale') return listingReply(reply, 409, p.userId, id, { error: 'stale', message: 'Объявление уже изменено (например, в боте). Показаны актуальные данные.' });
@@ -260,12 +264,12 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (id === null) return reply.code(404).send({ error: 'not_found' });
     const price = typeof b.price_day === 'number' ? b.price_day : typeof b.price_day === 'string' && /^\d{1,8}$/.test(b.price_day.trim()) ? Number(b.price_day) : NaN;
     if (!Number.isInteger(price) || price < 1 || price > 10_000_000) return reply.code(422).send({ error: 'invalid', field: 'price_day', message: 'Цена за сутки — целое число от 1 до 10 000 000 ₸' });
-    const cur = b.current_price_day;
-    const own = await getOwnListing(id, p.userId);
-    if (!own) return reply.code(404).send({ error: 'not_found' });
-    if (!ownerActions(String(own.status)).includes('price')) return listingReply(reply, 409, p.userId, id, { error: 'forbidden', message: 'Для этого статуса цену изменить нельзя' });
-    const r = await changePrice(id, p.userId, price, { expectedPrice: typeof cur === 'number' ? cur : undefined });
-    if (!r) return listingReply(reply, 409, p.userId, id, { error: 'forbidden', message: 'Для этого статуса цену изменить нельзя' });
+    const cur = b.current_price_day;                                        // прежняя цена обязательна: число или явный null (недельный/месячный тариф без суточной)
+    if (!('current_price_day' in b) || !(cur === null || (typeof cur === 'number' && Number.isInteger(cur) && cur >= 1 && cur <= 10_000_000)))
+      return reply.code(422).send({ error: 'invalid', field: 'current_price_day', message: 'Не указана прежняя цена. Обновите страницу.' });
+    const r = await changePrice(id, p.userId, price, { expectedPrice: cur as number | null, allowedStatuses: PRICE_STATUSES });
+    if (!r) return reply.code(404).send({ error: 'not_found' });
+    if (r.forbidden) return listingReply(reply, 409, p.userId, id, { error: 'forbidden', message: 'Для этого статуса цену изменить нельзя' });
     if (r.stale) return listingReply(reply, 409, p.userId, id, { error: 'stale', message: 'Цена уже изменена (например, в боте). Показана актуальная.' });
     return listingReply(reply, 200, p.userId, id, { ok: true, changed: r.changed });
   });
@@ -276,9 +280,12 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (!p) return reply.code(401).send(UNAUTH);
     const id = idOf(req);
     if (id === null) return reply.code(404).send({ error: 'not_found' });
-    const done = await archiveListing(id, p.userId);                       // архив + постановка синхронизации канала — одна транзакция
-    if (!done && !(await getOwnListing(id, p.userId))) return reply.code(404).send({ error: 'not_found' });
-    return listingReply(reply, 200, p.userId, id, { ok: true, changed: done });      // повтор — тоже 200 (идемпотентно)
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof b.version !== 'string' || !/^[0-9a-f]{32}$/.test(b.version)) return reply.code(422).send({ error: 'invalid', field: 'version', message: 'Не указана версия объявления. Обновите страницу.' });
+    const r = await archiveListingChecked(id, p.userId, { expectedVersion: b.version });   // владелец, версия, архив и очередь канала — одна транзакция
+    if (r === 'notfound') return reply.code(404).send({ error: 'not_found' });
+    if (r === 'stale') return listingReply(reply, 409, p.userId, id, { error: 'stale', message: 'Объявление изменилось (например, в боте). Проверьте данные и подтвердите архив заново.' });
+    return listingReply(reply, 200, p.userId, id, { ok: true, changed: r === 'archived' });      // повтор — тоже 200 (идемпотентно)
   });
 
   app.get('/api/web/me/photos/:id', lim(120, '1 minute'), async (req, reply) => {

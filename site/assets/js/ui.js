@@ -1,6 +1,6 @@
 // Общие помощники интерфейса. Весь текст из API вставляется через textContent — HTML из данных не исполняется.
-import { photoUrl } from './api.js';
-import { BOT_URL } from './config.js';
+import { photoUrl } from './api.js?v=e06275c491';
+import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 export function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -102,10 +102,72 @@ export function errorState(err, retry) {
   });
 }
 
-export function toast(text) {
-  const t = h('div', { class: 'toast', role: 'status' }, text);
-  document.body.append(t);
-  setTimeout(() => t.remove(), 2400);
+// ───── уведомления: одна очередь на страницу ─────
+// До 3 видимых; одинаковые (вид + текст) объединяются счётчиком; ошибки не вытесняются обычными сообщениями и живут дольше;
+// контейнер сам уходит туда, где не закрывает поля и кнопки (низ → верх), а при открытом окне показывается внутри окна.
+const T = { items: [], queue: [], box: null, raf: 0 };
+const T_MAX = 3, T_MS = { error: 6500, info: 2800 };
+const interactive = 'button, a[href], input, select, textarea, [role=button]';
+function toastBox() {
+  if (!T.box) {
+    T.box = h('div', { id: 'toasts', 'aria-live': 'polite', 'aria-atomic': 'false' });
+    new MutationObserver(() => placeToasts()).observe(document.body, { childList: true });          // окно открылось/закрылось
+    addEventListener('scroll', schedulePlace, { passive: true }); addEventListener('resize', schedulePlace);
+  }
+  return T.box;
+}
+const schedulePlace = () => { if (T.items.length && !T.raf) T.raf = requestAnimationFrame(() => { T.raf = 0; placeToasts(); }); };
+const overlapCount = (box) => {
+  const b = box.getBoundingClientRect(); let n = 0;
+  for (const e of document.querySelectorAll(interactive)) {
+    if (box.contains(e)) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top) n++;
+  }
+  return n;
+};
+function placeToasts() {
+  const box = T.box; if (!box) return;
+  const modal = document.querySelector('.modal-ov .modal');
+  if (!T.items.length) { box.remove(); return; }
+  if (modal) {                                                  // внутри окна: в потоке, после кнопок — перекрытие невозможно
+    if (box.parentNode !== modal) modal.append(box);
+    box.className = 'in-modal'; box.removeAttribute('data-pos'); return;
+  }
+  if (box.parentNode !== document.body) document.body.append(box);
+  box.className = '';
+  const mbar = document.querySelector('.mbar'); const lift = mbar && mbar.getBoundingClientRect().height > 0 && getComputedStyle(mbar).display !== 'none' ? mbar.getBoundingClientRect().height + 12 : 0;
+  box.style.setProperty('--toast-lift', lift + 'px');
+  box.dataset.pos = 'bottom'; const nb = overlapCount(box);
+  if (nb === 0) return;
+  box.dataset.pos = 'top'; const nt = overlapCount(box);
+  if (nt >= nb) box.dataset.pos = 'bottom';
+}
+function toastShow(t) {
+  t.node = h('div', { class: 'toast toast-' + t.kind, role: t.kind === 'error' ? 'alert' : 'status' }, h('span', { class: 'toast-t' }, t.text), h('span', { class: 'toast-n', hidden: true }));
+  toastBox().append(t.node); T.items.push(t); toastArm(t); placeToasts();
+}
+function toastArm(t) { clearTimeout(t.timer); t.timer = setTimeout(() => toastDrop(t), T_MS[t.kind] || T_MS.info); }
+function toastDrop(t) {
+  clearTimeout(t.timer); t.node.remove(); T.items = T.items.filter((x) => x !== t);
+  while (T.items.length < T_MAX && T.queue.length) toastShow(T.queue.shift());
+  placeToasts();
+}
+/** kind: 'info' (по умолчанию) | 'error'. Одинаковые сообщения не плодятся: растёт счётчик и обновляется таймер. */
+export function toast(text, kind = 'info') {
+  text = String(text ?? '').trim(); if (!text) return;
+  kind = kind === 'error' ? 'error' : 'info';
+  const same = (t) => t.kind === kind && t.text === text;
+  const shown = T.items.find(same);
+  if (shown) { shown.count += 1; const n = shown.node.querySelector('.toast-n'); n.hidden = false; n.textContent = '×' + shown.count; toastArm(shown); return; }
+  const waiting = T.queue.find(same); if (waiting) { waiting.count += 1; return; }
+  const t = { kind, text, count: 1, node: null, timer: 0 };
+  if (T.items.length >= T_MAX) {
+    const victim = T.items.find((x) => x.kind !== 'error');       // обычное сообщение уступает место, ошибка — никогда
+    if (victim) toastDrop(victim);
+    if (T.items.length >= T_MAX) { T.queue.push(t); return; }      // все три — ошибки: новая ждёт очереди, но не теряется
+  }
+  toastShow(t);
 }
 
 /** Мобильное меню и год в подвале — общие для всех страниц. */
