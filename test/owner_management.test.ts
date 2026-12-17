@@ -306,11 +306,12 @@ test('цена: та же цена, ошибочный ввод, отмена, �
   assert.equal(await hist(), h);
   // отмена
   await send(cb(881021, `price:${id}`));
-  await send(cb(881021, `pc:${id}`, 77));
+  const pm = mid;
+  await send(cb(881021, `pc:${id}`, pm));
   assert.equal(lastAnswer().text, 'Отменено');
   assert.match(lastEdit().payload.text, /отменено/);
   assert.equal((await q('SELECT count(*)::int n FROM bot_state WHERE tg_id=881021'))[0].n, 0);
-  await send(cb(881021, `pc:${id}`, 77));                    // повторная «Отмена»
+  await send(cb(881021, `pc:${id}`, pm));                    // повторная «Отмена»
   assert.match(lastAnswer().text, /неактуально/);
   await send(text(881021, '17000'));                           // после отмены число цену не меняет
   assert.equal((await row(id)).price_day, 15000);

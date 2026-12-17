@@ -6,6 +6,8 @@ import { getTelegramId, resolveTelegramUser } from './authIdentities.js';
 import { recordFirstListingLandlord } from './userRoles.js';
 import { UserBlockedError } from './authErrors.js';
 import { enqueueChannelSync } from './channelQueue.js';
+import { photoLimit, PhotoLimitError } from './photoLimit.js';
+export { FREE_PHOTO_LIMIT, photoLimit, PhotoLimitError } from './photoLimit.js';
 export { UserBlockedError };
 
 export const TAXI_APPS = ['yandex_go', 'indrive', 'other'] as const;
@@ -91,6 +93,7 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
   const make = normalizeName(d.make);
   const model = normalizeName(d.model);
   const key = opts.idempotencyKey ?? null;
+  if ((opts.photoFileIds ?? []).length > photoLimit()) throw new PhotoLimitError(photoLimit());   // серверная проверка лимита: ничего не обрезаем молча
   return withTx(async (tx) => {
     // FOR SHARE: параллельная блокировка пользователя дождётся конца создания (и затем снимет это объявление) либо создание увидит блокировку
     const owner = (await tx.query('SELECT is_blocked FROM users WHERE id=$1 FOR SHARE', [ownerId])).rows[0];
@@ -124,7 +127,7 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
       [id, d.priceDay ?? null, d.priceWeek ?? null, d.priceMonth ?? null]);
     await tx.query('INSERT INTO listing_sources (listing_id, kind) VALUES ($1,$2)', [id, opts.source ?? 'bot']);
     await recordFirstListingLandlord(tx, ownerId);   // landlord выдан вместе с объявлением в этой же транзакции
-    for (const [i, fileId] of (opts.photoFileIds ?? []).slice(0, 8).entries()) {
+    for (const [i, fileId] of (opts.photoFileIds ?? []).entries()) {
       await tx.query('INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,$2,$3)', [id, fileId, i]);
     }
     return { id, created: true };
@@ -135,9 +138,20 @@ export async function createCarListing(ownerId: number, raw: NewCarListingInput,
   return (await createCarListingEx(ownerId, raw, { source })).id;
 }
 
-export async function addPhoto(listingId: number, tgFileId: string) {
-  const pos = (await q<{ n: number }>('SELECT count(*)::int AS n FROM photos WHERE listing_id=$1', [listingId]))[0].n;
-  await q('INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,$2,$3)', [listingId, tgFileId, pos]);
+/**
+ * Добавить фото к объявлению. Лимит проверяется под блокировкой строки объявления — параллельные вызовы
+ * не превысят его. Уже существующие фото не удаляются и не обрезаются (даже если их больше лимита).
+ * Возвращает false, если лимит достигнут или объявления нет.
+ */
+export async function addPhoto(listingId: number, tgFileId: string): Promise<boolean> {
+  return withTx(async (tx) => {
+    const l = (await tx.query('SELECT id, owner_id FROM listings WHERE id=$1 FOR UPDATE', [listingId])).rows[0];
+    if (!l) return false;
+    const n = (await tx.query('SELECT count(*)::int AS n, COALESCE(max(position)+1,0)::int AS next FROM photos WHERE listing_id=$1', [listingId])).rows[0];
+    if (n.n >= photoLimit({ listingId, ownerId: l.owner_id })) return false;
+    await tx.query('INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,$2,$3)', [listingId, tgFileId, n.next]);
+    return true;
+  });
 }
 
 /**
