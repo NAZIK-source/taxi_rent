@@ -23,6 +23,10 @@ import { levelForOwner } from '../services/levels.js';
 import { avatarVersion, getAvatar } from '../services/avatar.js';
 import { ipKey, throttleCount, throttleHit } from '../services/throttle.js';
 import { sendTelegramPhoto } from './server.js';
+import { registerEmailRoutes } from './emailAuthRoutes.js';
+import { emailLoginEnabled } from '../services/mailer.js';
+import { contactPhoneOf, registrationPending } from '../services/registration.js';
+import { maskEmail } from '../services/emailLogin.js';
 
 const PRICE_STATUSES = ['pending', 'active', 'paused', 'rented'] as const;
 const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
@@ -101,6 +105,8 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     return loadSessionPrincipal(v.claims.userId, v.claims.sessionId);
   }
 
+  registerEmailRoutes(app, { cookieUser, ctxOf, bot: opts.bot });
+
   // ───── вход ─────
   app.post('/api/web/auth/challenge', lim(30, '1 minute'), async (req, reply) => {
     if (!csrfOk(req)) return forbidden(reply);
@@ -157,7 +163,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const row = (await q<{ fleet_name: string | null; av: string | null }>('SELECT fleet_name, (SELECT version FROM user_avatars WHERE user_id=$1) AS av FROM users WHERE id=$1', [p.userId]))[0];
     const f = row?.fleet_name;
     const shown = (f ?? '').trim() || (p.name ?? '').trim();                // в шапке — то же имя, что и в кабинете (бренд компании или имя)
-    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown), avatar_v: row?.av ?? null, sid: createHash('sha256').update('cab-sid:' + p.sessionId).digest('hex').slice(0, 16) } };   // sid — не идентификатор пользователя: меняется при каждом новом входе, нужен вкладке, чтобы заметить смену аккаунта
+    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown), avatar_v: row?.av ?? null, registration: (await registrationPending(p.userId)) ? 'pending' : null, sid: createHash('sha256').update('cab-sid:' + p.sessionId).digest('hex').slice(0, 16) } };   // sid — не идентификатор пользователя: меняется при каждом новом входе, нужен вкладке, чтобы заметить смену аккаунта
   });
 
   // Обновление: параллельные вкладки отправляют один и тот же cookie → один request_id → один результат (без ложного отзыва).
@@ -214,7 +220,10 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   const profileJson = async (userId: number) => {
     const [pr, u] = await Promise.all([getProfile(userId), q<{ phone: string | null }>('SELECT phone FROM users WHERE id=$1', [userId])]);
     const ids = await listIdentities(userId);
-    return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ids.filter((i) => i.verified_at).map((i) => i.provider), level: await levelForOwner(userId), avatar_v: await avatarVersion(userId) };
+    const ver = ids.filter((i) => i.verified_at); const mail = ver.find((i) => i.provider === 'email');
+    return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ver.map((i) => i.provider),
+      contact_phone: await contactPhoneOf(userId), email_masked: mail ? maskEmail(mail.provider_uid) : null,
+      can_link: { email: emailLoginEnabled() && !mail, telegram: linkable() && !ver.some((i) => i.provider === 'telegram') }, level: await levelForOwner(userId), avatar_v: await avatarVersion(userId) };
   };
   app.get('/api/web/me/profile', lim(120, '1 minute'), async (req, reply) => {
     const p = await cookieUser(req);

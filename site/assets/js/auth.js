@@ -2,6 +2,7 @@
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
 import { h, toast } from './ui.js?v=3d3a821bbe';
 import { avatarEl } from './avatar.js?v=41147eacfd';
+import { mountEmailFlow } from './emailflow.js?v=cb38fc4668';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
 const hasHint = () => /(?:^|;\s*)tr_s=1(?:;|$)/.test(document.cookie);   // не секрет: «возможно, есть сессия»
@@ -24,6 +25,7 @@ function setState(status, user = null, fromPeer = false) {
   const changed = auth.status !== status;
   auth.status = status; auth.user = user;
   renderHeader(); listeners.forEach((fn) => fn(auth));
+  contactGate();
   if (changed && !fromPeer && bc && status !== 'loading') bc.postMessage(status);
 }
 if (bc) bc.onmessage = (e) => { if (e.data === 'auth' || e.data === 'anon') checkSession(true); };
@@ -135,14 +137,34 @@ export function openLogin() {
   modal.addEventListener('keydown', onKey);
   viewStart();
 }
+// Какие способы входа включены на сервере (почта включается отдельно). Ошибка сети = только Telegram.
+let options = null, optionsAt = 0;
+async function loadOptions() {
+  if (options && Date.now() - optionsAt < 60000) return options;
+  const r = await call('GET', '/api/web/auth/options');
+  options = r.status === 200 && r.data ? { telegram: true, email: !!r.data.email } : { telegram: true, email: false }; optionsAt = Date.now();
+  return options;
+}
 function viewStart(err) {
   const btn = h('button', { class: 'btn btn-y btn-block', type: 'button', 'data-autofocus': '' }, ico('tg'), 'Войти через Telegram');
   btn.addEventListener('click', () => { if (btn.disabled) return; btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.lastChild.textContent = 'Подождите…'; startLogin(); });
   setView(title('Вход в TaxiRent'),
     h('p', { class: 'modal-p' }, 'Войдите, чтобы размещать автомобили и управлять своими объявлениями.'),
     err ? h('p', { class: 'modal-err', role: 'alert' }, err) : null, btn,
+    options && options.email ? h('div', { class: 'btn-or' }, 'или') : null,
+    options && options.email ? h('button', { class: 'btn btn-line btn-block', type: 'button', 'data-login-email': '', onclick: () => viewEmail() }, ico('mail'), 'По электронной почте') : null,
     h('p', { class: 'modal-note' }, 'При первом входе аккаунт создастся автоматически.'));
+  if (!options || Date.now() - optionsAt >= 60000) loadOptions().then((o) => { if (modal && o.email && !current && !emailFlow && !modal.querySelector('[data-login-email]') && modal.querySelector('#login-title') && modal.querySelector('#login-title').textContent === 'Вход в TaxiRent') viewStart(err); });
 }
+let emailFlow = null;
+function viewEmail() {
+  endEmail(); cancelCurrent();
+  const box = h('div', { class: 'em-box' }); const t = h('h2', { id: 'login-title' }, 'Вход по электронной почте');
+  setView(t, box);
+  emailFlow = mountEmailFlow(box, { mode: 'login', startPath: '/api/web/auth/email/start', setTitle: (x) => { t.textContent = x; }, onBack: () => { endEmail(); viewStart(); },
+    onLogin: () => { endEmail(); closeLogin(true); checkSession(true); } });
+}
+function endEmail() { if (emailFlow) { const f = emailFlow; emailFlow = null; f.destroy(); } }
 // Устаревшие запросы прежней попытки обрываются: браузер не применит Set-Cookie ответа, который пришёл бы после новой попытки.
 let startCtl = null;
 const abortStart = () => { if (startCtl) { startCtl.abort(); startCtl = null; } };
@@ -201,10 +223,105 @@ function cancelCurrent() {
 }
 export function closeLogin(done = false) {
   if (!modal) return;
-  abortStart();
+  abortStart(); endEmail();
   if (!done) cancelCurrent();
   modal.remove(); modal = null; document.body.classList.remove('no-scroll');
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus(); lastFocus = null;
+}
+
+// ───── обязательный контактный телефон при новой регистрации ─────
+// Окно нельзя закрыть без ввода (только «Выйти»); состояние хранит сервер, поэтому после обновления страницы и повторного входа оно возвращается.
+let gate = null;
+export function normalizePhone(raw) {
+  const s = String(raw || '').trim(); if (!s) return null;
+  if (/[^\d\s()+\-.]/.test(s) || (s.includes('+') && !s.startsWith('+'))) return null;
+  const d = s.replace(/\D/g, '');
+  if (s.startsWith('+')) return d.length >= 8 && d.length <= 15 && d[0] !== '0' && !(d[0] === '7' && d.length !== 11) ? '+' + d : null;
+  if (d.length === 11 && (d[0] === '8' || d[0] === '7')) return '+7' + d.slice(1);
+  if (d.length === 10) return '+7' + d;
+  return null;
+}
+function contactGate() {
+  const need = auth.status === 'auth' && auth.user && auth.user.registration === 'pending';
+  if (!need) { if (gate) { gate.remove(); gate = null; if (!modal) document.body.classList.remove('no-scroll'); } return; }
+  if (gate) return;
+  if (modal) closeLogin(true);
+  const inp = h('input', { id: 'reg-phone', type: 'tel', inputmode: 'tel', autocomplete: 'tel', maxlength: '24', placeholder: '+7 700 123 45 67', 'data-autofocus': '', 'aria-describedby': 'reg-phone-cap', 'aria-label': 'Контактный телефон' });
+  const err = h('p', { class: 'modal-err', role: 'alert', hidden: true });
+  const go = h('button', { class: 'btn btn-y btn-block', type: 'submit' }, 'Продолжить');
+  const out = h('button', { class: 'btn btn-line btn-block', type: 'button' }, 'Выйти');
+  const form = h('form', { class: 'em-form', novalidate: true },
+    h('label', { for: 'reg-phone', class: 'cab-lbl' }, 'Контактный телефон *'), inp,
+    h('p', { class: 'modal-note', id: 'reg-phone-cap' }, 'Для связи. Номер не используется для входа и не публикуется при регистрации.'), err, go, out);
+  const say = (t) => { err.textContent = t; err.hidden = false; inp.setAttribute('aria-invalid', 'true'); inp.focus(); };
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); if (go.disabled) return; err.hidden = true; inp.removeAttribute('aria-invalid');
+    const v = inp.value.trim();
+    if (!v) return say('Укажите контактный телефон');
+    const n = normalizePhone(v); if (!n) return say('Проверьте номер: например, +7 700 123 45 67');
+    go.disabled = true; go.textContent = 'Сохраняем…';
+    let r; try { r = await fetch('/api/web/me/registration/contact', { method: 'POST', headers: { ...HDR, 'Content-Type': 'application/json' }, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify({ phone: v }) }); } catch { r = null; }
+    go.disabled = false; go.textContent = 'Продолжить';
+    if (!r) return say('Нет соединения с сервером. Попробуйте ещё раз.');
+    if (r.status === 200 || r.status === 409) { await checkSession(true); return; }
+    let d = null; try { d = await r.json(); } catch { /* пусто */ }
+    if (r.status === 401) { await checkSession(true); return; }
+    say(r.status === 422 && d && d.message ? d.message : 'Не удалось сохранить номер. Попробуйте ещё раз.');
+  });
+  out.addEventListener('click', async () => { out.disabled = true; await logout(); });
+  gate = h('div', { class: 'modal-ov modal-lock' }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'reg-title' }, h('div', { class: 'modal-body' }, h('h2', { id: 'reg-title' }, 'Остался один шаг'),
+    h('p', { class: 'modal-p' }, 'Укажите номер телефона для связи с вами по объявлениям и поддержкой.'), form)));
+  gate.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); if (e.key === 'Tab') { const f = [...gate.querySelectorAll('input,button:not([disabled])')]; if (!f.length) return; const a = f[0], z = f[f.length - 1]; if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); } else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); } } });
+  document.body.append(gate); document.body.classList.add('no-scroll'); inp.focus();
+}
+
+// ───── привязка способа входа из кабинета (почта или Telegram) ─────
+let linkDlg = null, linkDone = null;
+export function closeLinkDialog() { if (!linkDlg) return; const d = linkDlg; linkDlg = null; if (d.stop) d.stop(); d.el.remove(); if (!modal && !gate) document.body.classList.remove('no-scroll'); if (d.prev && document.contains(d.prev)) d.prev.focus(); }
+export function openLinkDialog(kind, onDone) {
+  if (linkDlg) return;
+  const t = h('h2', { id: 'link-title' }, kind === 'email' ? 'Добавить почту' : 'Подключить Telegram'); const body = h('div', { class: 'modal-body' });
+  const el = h('div', { class: 'modal-ov', onclick: (e) => { if (e.target === el) closeLinkDialog(); } }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'link-title' },
+    h('button', { class: 'modal-x', type: 'button', 'aria-label': 'Закрыть', onclick: () => closeLinkDialog() }, '✕'), t, body));
+  el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeLinkDialog(); } if (e.key === 'Tab') { const f = [...el.querySelectorAll('button:not([disabled]), a[href], input:not([disabled])')].filter((x) => !x.hidden && x.offsetParent !== null); if (!f.length) return; const a = f[0], z = f[f.length - 1]; if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); } else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); } } });
+  linkDlg = { el, prev: document.activeElement, stop: null }; document.body.append(el); document.body.classList.add('no-scroll');
+  const fin = () => { closeLinkDialog(); if (onDone) onDone(); };
+  if (kind === 'email') {
+    const f = mountEmailFlow(body, { mode: 'link', startPath: '/api/web/auth/email/link/start', setTitle: (x) => { t.textContent = x; }, onLinked: fin, onLogin: fin });
+    linkDlg.stop = () => f.destroy();
+  } else linkTelegram(body, linkDlg, fin);
+}
+async function linkTelegram(body, dlg, fin) {
+  let id = null, timer = null, dead = false;
+  dlg.stop = () => { dead = true; clearTimeout(timer); if (id) fetch(`/api/web/auth/challenge/${encodeURIComponent(id)}/cancel`, { method: 'POST', headers: HDR, credentials: 'same-origin', body: '{}', keepalive: true }).catch(() => {}); };
+  const fail = (m) => { if (dead) return; body.replaceChildren(h('p', { class: 'modal-err', role: 'alert' }, m), h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Закрыть')); };
+  const r = await postJson('/api/web/auth/telegram/link/start');
+  if (dead) return;
+  if (r.net) return fail(MSG.net);
+  if (r.status === 403) return fail('Для безопасности войдите в кабинет заново и повторите.');
+  if (r.status === 409) return fail('Telegram уже подключён к вашему аккаунту.');
+  if (r.status === 429) return fail(MSG.rate);
+  if (r.status !== 201 || !r.data) return fail('Не удалось начать подключение. Попробуйте ещё раз.');
+  const d = r.data; id = d.challenge_id; const until = Date.now() + d.expires_in * 1000, step = Math.max(1, d.poll_interval || 2) * 1000;
+  body.replaceChildren(h('div', { class: 'matchnum', 'aria-label': 'Число для подтверждения: ' + d.match_number }, String(d.match_number)),
+    h('p', { class: 'modal-p' }, 'Откройте бота TaxiRent и выберите это число. Telegram будет подключён к вашему аккаунту.'),
+    h('a', { class: 'btn btn-y btn-block', href: d.deep_link, target: '_blank', rel: 'noopener', 'data-autofocus': '' }, ico('tg'), 'Открыть Telegram'),
+    h('p', { class: 'modal-wait' }, h('i', { class: 'spin', 'aria-hidden': 'true' }), 'Ожидаем подтверждения…'),
+    h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Отменить'));
+  const poll = async () => {
+    if (dead) return;
+    if (Date.now() > until) { id = null; return fail(MSG.expired); }
+    const p = await postJson(`/api/web/auth/telegram/link/${encodeURIComponent(id)}/poll`); if (dead) return;
+    const st = p.data && p.data.status;
+    if (p.status === 200 && st === 'ok') { id = null; return fin(); }
+    if (p.status === 200 && st === 'pending') { timer = setTimeout(poll, step); return; }
+    if (p.net || p.status >= 500 || p.status === 429) { timer = setTimeout(poll, step * 2); return; }
+    id = null;
+    if (st === 'conflict' || p.status === 409) return fail('Этот Telegram уже подключён к другому аккаунту TaxiRent. Он не переносится автоматически.');
+    if (st === 'denied') return fail(MSG.denied);
+    fail(MSG.expired);
+  };
+  timer = setTimeout(poll, step);
 }
 
 // ───── запуск ─────

@@ -94,6 +94,10 @@ export const config = {
   channelMinIntervalMs: Number(env.CHANNEL_MIN_INTERVAL_MS ?? 3100), // ~19 сообщений/мин, лимит Telegram — 20
   authJwtKeys: jwtSpec ? parseJwtKeys(jwtSpec) : [],
   authRefreshKey: refreshKey,
+  // Вход по email-коду. По умолчанию ВЫКЛЮЧЕН: включается EMAIL_LOGIN_ENABLED=true после настройки SMTP. Без включения Telegram-вход работает как раньше.
+  emailLogin: env.EMAIL_LOGIN_ENABLED === 'true',
+  emailCodeSecret: env.EMAIL_CODE_SECRET || (isProd ? '' : randomBytes(32).toString('hex')),
+  smtp: { host: env.SMTP_HOST || '', port: Number(env.SMTP_PORT || 587), secure: env.SMTP_SECURE === 'true', user: env.SMTP_USER || '', pass: env.SMTP_PASS || '', from: env.SMTP_FROM || '' },
   viewSalt: env.VIEW_SALT || randomBytes(16).toString('hex'),
 };
 
@@ -110,6 +114,12 @@ if (isProd) {
   if (botMode === 'webhook' && !apiOnly) {
     if (!isPublicHttps(config.webhookUrl)) errors.push('WEBHOOK_URL должен быть публичным https-адресом');
     if (config.webhookSecret.length < 16) errors.push('WEBHOOK_SECRET должен быть не короче 16 символов');
+  }
+  if (config.emailLogin) {
+    if (!config.smtp.host) errors.push('EMAIL_LOGIN_ENABLED=true требует SMTP_HOST');
+    if (!/^[^@\s<>]+@[^@\s<>]+$|<[^@\s]+@[^@\s]+>$/.test(config.smtp.from)) errors.push('EMAIL_LOGIN_ENABLED=true требует SMTP_FROM (адрес отправителя)');
+    if (config.emailCodeSecret.length < MIN_SECRET) errors.push('EMAIL_LOGIN_ENABLED=true требует EMAIL_CODE_SECRET (минимум 32 символа)');
+    if (!config.smtp.user !== !config.smtp.pass) errors.push('SMTP_USER и SMTP_PASS задаются вместе');
   }
   try { parseJwtKeys(jwtSpec); } catch (e: any) { errors.push(e.message.includes('пуст') ? 'AUTH_JWT_KEYS обязателен' : e.message); }
   if (refreshKey.length < MIN_SECRET) errors.push('AUTH_REFRESH_KEY обязателен (минимум 32 символа)');

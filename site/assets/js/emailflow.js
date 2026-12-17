@@ -1,0 +1,140 @@
+// Вход, регистрация и привязка почты по одноразовому коду. Общий для окна входа и кабинета. Код и адрес нигде не сохраняются в браузере
+// (ни localStorage, ни sessionStorage); секрет попытки лежит в HttpOnly-cookie. Все тексты из API вставляются через textContent (h()).
+import { h } from './ui.js?v=3d3a821bbe';
+
+const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json', 'Content-Type': 'application/json' };
+async function post(path, body) {
+  try {
+    const res = await fetch(path, { method: 'POST', headers: HDR, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify(body || {}) });
+    let data = null; try { data = await res.json(); } catch { /* пусто */ }
+    return { net: false, status: res.status, data };
+  } catch { return { net: true, status: 0, data: null }; }
+}
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStart(2, '0')}`;
+export const EMAIL_MSG = {
+  net: 'Нет соединения с сервером. Проверьте интернет и попробуйте ещё раз.',
+  rate: 'Слишком много попыток. Подождите немного и попробуйте снова.',
+  down: 'Вход по почте сейчас недоступен. Попробуйте позже или войдите через Telegram.',
+  send: 'Не удалось отправить письмо. Проверьте адрес и попробуйте ещё раз.',
+  gone: 'Попытка устарела. Запросите код заново.',
+  expired: 'Срок действия кода истёк. Запросите новый код.',
+  failed: 'Не удалось подтвердить адрес. Начните заново.',
+  taken: 'Этот адрес уже используется в другом аккаунте. Войдите через него или укажите другой адрес.',
+  linked: 'Почта уже подключена к вашему аккаунту.',
+  reauth: 'Для безопасности войдите в кабинет заново и повторите.',
+};
+
+/**
+ * mode: 'login' (вход/регистрация) или 'link' (добавить почту в кабинете).
+ * o: { mode, startPath, setTitle(t), onLogin(pending), onLinked(), onBack(), backText }
+ * Возвращает { destroy() }: гасит таймеры и отменяет незавершённую попытку.
+ */
+export function mountEmailFlow(box, o) {
+  let id = null, timers = [], gen = 0, dead = false;
+  const clear = () => { timers.forEach(clearInterval); timers = []; };
+  const cancel = () => { if (id) { post(`/api/web/auth/email/${encodeURIComponent(id)}/cancel`); id = null; } };
+  const show = (...n) => { clear(); box.replaceChildren(...n.filter(Boolean)); const f = box.querySelector('[data-autofocus]'); if (f) f.focus(); };
+  const err = () => h('p', { class: 'modal-err', role: 'alert', hidden: true });
+  const say = (el, t) => { el.textContent = t; el.hidden = false; };
+  const back = () => (o.onBack ? h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => { cancel(); o.onBack(); } }, o.backText || 'Назад к выбору способа') : null);
+
+  function viewEmail(msg) {
+    o.setTitle && o.setTitle(o.mode === 'link' ? 'Добавить почту' : 'Вход по электронной почте');
+    const e = err(); if (msg) say(e, msg);
+    const inp = h('input', { id: 'em-in', type: 'email', inputmode: 'email', autocomplete: 'email', autocapitalize: 'off', spellcheck: 'false', maxlength: '254', placeholder: 'name@example.com', 'data-autofocus': '', 'aria-label': 'Электронная почта' });
+    const go = h('button', { class: 'btn btn-y btn-block', type: 'submit' }, 'Получить код');
+    const form = h('form', { class: 'em-form', novalidate: true }, inp, e, go);
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault(); if (go.disabled) return;
+      const v = inp.value.trim(); e.hidden = true;
+      if (!v || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) return say(e, 'Проверьте адрес электронной почты');
+      go.disabled = true; go.textContent = 'Отправляем…'; const my = ++gen;
+      const r = await post(o.startPath, { email: v });
+      if (dead || my !== gen) return;
+      go.disabled = false; go.textContent = 'Получить код';
+      if (r.net) return say(e, EMAIL_MSG.net);
+      if (r.status === 201 && r.data) { id = r.data.attempt_id; return viewCode(r.data, v); }
+      if (r.status === 422) return say(e, (r.data && r.data.message) || 'Проверьте адрес электронной почты');
+      if (r.status === 429) return say(e, EMAIL_MSG.rate);
+      if (r.status === 502) return say(e, EMAIL_MSG.send);
+      if (r.status === 503) return say(e, EMAIL_MSG.down);
+      if (r.status === 409) return say(e, EMAIL_MSG.linked);
+      if (r.status === 403 && r.data && r.data.error === 'reauth_required') return say(e, EMAIL_MSG.reauth);
+      say(e, 'Не удалось отправить код. Попробуйте ещё раз.');
+    });
+    show(h('p', { class: 'modal-p' }, o.mode === 'link' ? 'Мы отправим код на новую почту. Войти по ней можно будет в тот же аккаунт.' : 'Мы отправим на почту одноразовый код. Пароль не нужен.'), form, back());
+  }
+
+  function viewCode(d, typed) {
+    o.setTitle && o.setTitle('Введите код из письма');
+    const my = ++gen; let left = d.expires_in, wait = d.resend_after;
+    const e = err(), inp = h('input', { id: 'em-code', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]*', maxlength: '12', class: 'em-code', 'aria-label': 'Код из письма', placeholder: '000000', 'data-autofocus': '' });
+    const life = h('p', { class: 'modal-note' }), resend = h('button', { class: 'btn btn-line btn-block', type: 'button' });
+    let busy = false;
+    const tick = () => { life.textContent = left > 0 ? `Код действует ещё ${clock(left)}` : 'Срок действия кода истёк'; resend.disabled = wait > 0; resend.textContent = wait > 0 ? `Отправить ещё раз через ${wait} с` : 'Отправить ещё раз'; };
+    const verify = async () => {
+      const code = inp.value.replace(/\D/g, '').slice(0, 6); if (busy || code.length !== 6) return; busy = true; e.hidden = true; inp.disabled = true;
+      const r = await post(`/api/web/auth/email/${encodeURIComponent(id)}/verify`, { code });
+      busy = false; if (dead || my !== gen) return; inp.disabled = false;
+      const st = r.data && r.data.status;
+      if (r.net) { say(e, EMAIL_MSG.net); return inp.focus(); }
+      if (r.status === 200 && st === 'ok') { id = null; return o.onLogin(r.data.registration === 'pending'); }
+      if (r.status === 200 && st === 'linked') { id = null; return o.onLinked && o.onLinked(); }
+      if (r.status === 200 && st === 'choose') return viewChoose(r.data.masked_email || d.masked_email);
+      if (r.status === 422 && st === 'wrong') { inp.value = ''; say(e, `Неверный код. Осталось попыток: ${r.data.attempts_left}.`); return inp.focus(); }
+      if (r.status === 429) { say(e, EMAIL_MSG.rate); return inp.focus(); }
+      id = null;
+      if (r.status === 410) return viewEmail(EMAIL_MSG.expired);
+      if (r.status === 409) return viewEmail(st === 'already_linked' ? EMAIL_MSG.linked : EMAIL_MSG.taken);
+      if (r.status === 403 && st === 'reauth_required') return viewEmail(EMAIL_MSG.reauth);
+      if (r.status === 403) return viewEmail(EMAIL_MSG.failed);
+      viewEmail(EMAIL_MSG.gone);
+    };
+    inp.addEventListener('input', () => { inp.value = inp.value.replace(/\D/g, '').slice(0, 6); if (inp.value.length === 6) verify(); });   // вставка кода целиком и автозаполнение
+    resend.addEventListener('click', async () => {
+      if (wait > 0 || resend.disabled) return; resend.disabled = true; e.hidden = true;
+      const r = await post(`/api/web/auth/email/${encodeURIComponent(id)}/resend`);
+      if (dead || my !== gen) return;
+      if (r.status === 200 && r.data) { left = r.data.expires_in; wait = r.data.resend_after; inp.value = ''; say(e, 'Новый код отправлен. Прежний больше не действует.'); e.classList.add('ok'); tick(); return; }
+      e.classList.remove('ok');
+      if (r.net) say(e, EMAIL_MSG.net); else if (r.status === 429 && r.data && r.data.error === 'too_soon') wait = r.data.retry_after || 60;
+      else if (r.status === 429) say(e, r.data && r.data.error === 'resend_limit' ? 'Достигнут предел отправок. Начните заново с другого адреса или позже.' : EMAIL_MSG.rate);
+      else if (r.status === 502) say(e, EMAIL_MSG.send); else if (r.status === 404) { id = null; return viewEmail(EMAIL_MSG.gone); } else say(e, 'Не удалось отправить код. Попробуйте ещё раз.');
+      tick();
+    });
+    const change = h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => { cancel(); viewEmail(); } }, 'Изменить адрес');
+    show(h('p', { class: 'modal-p' }, 'Код отправлен на ', h('b', { class: 'em-addr' }, d.masked_email || typed), '. Проверьте также папку «Спам».'), inp, e, life, resend, change, back());
+    tick(); timers.push(setInterval(() => { left = Math.max(0, left - 1); wait = Math.max(0, wait - 1); tick(); }, 1000));
+  }
+
+  function viewChoose(masked) {
+    o.setTitle && o.setTitle('Этот адрес ещё не зарегистрирован');
+    const e = err(); const mine = id;
+    const create = h('button', { class: 'btn btn-y btn-block', type: 'button', 'data-autofocus': '' }, 'Создать аккаунт');
+    const have = h('button', { class: 'btn btn-line btn-block', type: 'button' }, 'У меня уже есть аккаунт');
+    create.addEventListener('click', async () => {
+      create.disabled = have.disabled = true; e.hidden = true;
+      const r = await post(`/api/web/auth/email/${encodeURIComponent(mine)}/create`);
+      if (dead) return;
+      if (r.status === 200) { id = null; return o.onLogin(r.data && r.data.registration === 'pending'); }
+      create.disabled = have.disabled = false;
+      if (r.net) return say(e, EMAIL_MSG.net);
+      id = null; viewEmail(r.status === 410 ? EMAIL_MSG.expired : r.status === 403 ? EMAIL_MSG.failed : EMAIL_MSG.gone);
+    });
+    have.addEventListener('click', async () => {
+      create.disabled = have.disabled = true;
+      const r = await post(`/api/web/auth/email/${encodeURIComponent(mine)}/existing`); if (dead) return;
+      if (r.net) { create.disabled = have.disabled = false; return say(e, EMAIL_MSG.net); }
+      id = null; viewExisting();
+    });
+    show(h('p', { class: 'modal-p' }, 'Адрес ', h('b', { class: 'em-addr' }, masked), ' подтверждён, но аккаунта с ним пока нет. Что сделать?'), create, have, e);
+  }
+  function viewExisting() {
+    o.setTitle && o.setTitle('Войдите прежним способом');
+    show(h('p', { class: 'modal-p' }, 'Чтобы не создавать второй аккаунт, войдите так, как входили раньше (Telegram). Затем в кабинете откройте «Способы входа» и нажмите «Добавить почту».'),
+      o.onBack ? h('button', { class: 'btn btn-y btn-block', type: 'button', 'data-autofocus': '', onclick: () => o.onBack() }, 'Вернуться ко входу') : null);
+  }
+
+  viewEmail();
+  return { destroy() { dead = true; clear(); cancel(); } };
+}

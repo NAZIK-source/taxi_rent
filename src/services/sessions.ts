@@ -30,7 +30,7 @@ function deriveRefresh(salt: Buffer, generation: number): string {
 }
 const ipHash = (ip?: string) => (ip ? createHmac('sha256', config.authRefreshKey).update('ip:' + ip).digest('hex').slice(0, 32) : null);
 
-export type AuthMethod = 'telegram_bot' | 'telegram_widget' | 'telegram_miniapp';
+export type AuthMethod = 'telegram_bot' | 'telegram_widget' | 'telegram_miniapp' | 'email_code';
 export type SessionTokens = { sessionId: string; accessToken: string; accessExpiresIn: number; refreshToken: string; refreshExpiresAt: Date; sessionExpiresAt: Date };
 type Db = { query: (text: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 

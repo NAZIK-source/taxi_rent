@@ -33,12 +33,14 @@
     "fastify": "^5.12.10",
     "grammy": "^1.48.0",
     "jose": "^6.3.1",
+    "nodemailer": "^10.6.7",
     "pg": "^8.23.1",
     "sharp": "^0.35.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2"

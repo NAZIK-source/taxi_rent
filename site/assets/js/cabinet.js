@@ -1,6 +1,6 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
-import { auth, authedGet, checkSession, logout, onAuth, openLogin, refreshOnce } from './auth.js?v=0df9aa1dde';
+import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=7115da086d';
 import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=41147eacfd';
 import { levelPanel } from './level.js?v=b686bb1e4d';
 import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=3d3a821bbe';
@@ -39,7 +39,7 @@ const skeleton = () => root.replaceChildren(h('div', { class: 'acc-skel', 'aria-
 function loginPrompt() {
   root.replaceChildren(h('div', { class: 'acc-empty' }, h('h1', {}, 'Личный кабинет'),
     h('p', {}, 'Войдите, чтобы увидеть свои объявления и управлять ими.'),
-    h('button', { class: 'btn btn-y', type: 'button', onclick: () => openLogin() }, 'Войти через Telegram')));
+    h('button', { class: 'btn btn-y', type: 'button', onclick: () => openLogin() }, 'Войти')));
 }
 const fail = (msg, retry) => root.replaceChildren(h('div', { class: 'acc-empty' }, h('p', {}, msg || 'Не удалось загрузить данные кабинета.'),
   h('button', { class: 'btn btn-dark', type: 'button', onclick: retry }, 'Повторить')));
@@ -67,6 +67,24 @@ function modal({ title, body, actions }) {
 // ───── профиль ─────
 const publicNameOf = (type, name, company) => (type === 'company' ? (company || '').trim() : ((name || '').trim().split(' ')[0] || ''));
 
+const loginNames = (p) => [p.providers.includes('telegram') ? 'Telegram' : null, p.providers.includes('email') ? 'почта' : null].filter(Boolean).join(' и ') || '—';
+async function reloadProfile() {
+  const ep = S.epoch; const r = await authedGet('/api/web/me/profile');
+  if (ep !== S.epoch || r.status !== 200) return;
+  S.profile = r.data; drawProfile(); toast('Способ входа добавлен');
+}
+/** «Способы входа»: Telegram и почта отдельно от контактного телефона. Добавление требует подтверждения нового способа (и свежего входа). */
+function loginMethods() {
+  const p = S.profile; const tg = p.providers.includes('telegram'), em = p.providers.includes('email');
+  const can = p.can_link || {};
+  const row = (name, state, btn) => h('div', { class: 'cab-login-row' }, h('div', {}, h('b', {}, name), ' ', h('span', {}, state)), btn);
+  return h('details', { class: 'cab-login', open: S.loginOpen ? '' : null, ontoggle: (e) => { S.loginOpen = e.target.open; } }, h('summary', {}, 'Способы входа: ', loginNames(p)),
+    row('Telegram', tg ? 'подключён' : 'не подключён', !tg && can.telegram ? h('button', { class: 'btn btn-line btn-sm', type: 'button', 'data-link-tg': '', onclick: () => openLinkDialog('telegram', reloadProfile) }, 'Подключить Telegram') : null),
+    row('Электронная почта', em ? (p.email_masked || 'подключена') : 'не подключена', !em && can.email ? h('button', { class: 'btn btn-line btn-sm', type: 'button', 'data-link-email': '', onclick: () => openLinkDialog('email', reloadProfile) }, 'Добавить почту') : null),
+    row('Контактный телефон', p.contact_phone || p.phone || 'не указан', null),
+    h('p', { class: 'cab-help' }, 'Контактный телефон нужен для связи и не используется для входа. Любой способ входа ведёт в один и тот же аккаунт с вашими объявлениями.'));
+}
+
 function profileCard() {
   const p = S.profile;
   const shown = p.type === 'company' ? p.company_name : p.name;
@@ -78,7 +96,7 @@ function profileCard() {
       h('span', { class: 'cab-type' }, p.type === 'company' ? 'Компания / автопарк' : 'Частное лицо'),
       p.type === 'company' && p.name ? h('span', {}, 'Контактное лицо: ' + p.name) : null,
       p.phone ? h('span', {}, p.phone) : null,
-      h('span', { class: 'acc-login' }, 'Вход: ', p.providers.includes('telegram') ? 'Telegram' : '—')),
+      h('span', { class: 'acc-login' }, 'Вход: ', loginNames(p))),
     h('div', { class: 'cab-prof-acts' },
       h('button', { class: 'btn btn-dark btn-sm', type: 'button', onclick: () => { S.editing = true; S.draft = { type: p.type, name: p.name || '', company: p.company_name || '', avatar: { mode: 'keep', data: null, canvas: null } }; drawProfile(); } }, 'Редактировать профиль'), out),
     !p.public_name ? h('p', { class: 'cab-hint' }, 'Укажите имя — оно показывается в ваших объявлениях. Это можно сделать в один шаг.') : null);
@@ -143,9 +161,9 @@ function profileForm() {
     h('h2', {}, 'Редактировать профиль'), avBox, seg,
     compBox,
     h('div', { class: 'cab-field' }, nameLabel, nameIn, nameErr, nameHelp),
-    h('div', { class: 'cab-field' }, h('label', {}, 'Телефон'), h('input', { type: 'text', value: p.phone || 'не указан', disabled: true, 'aria-readonly': 'true' }),
+    h('div', { class: 'cab-field' }, h('label', {}, 'Телефон'), h('input', { type: 'text', value: p.phone || p.contact_phone || 'не указан', disabled: true, 'aria-readonly': 'true' }),
       h('p', { class: 'cab-help' }, 'Берётся из аккаунта, пока изменить нельзя.')),
-    h('div', { class: 'cab-field' }, h('label', {}, 'Способ входа'), h('input', { type: 'text', value: 'Telegram', disabled: true })),
+    h('div', { class: 'cab-field' }, h('label', {}, 'Способ входа'), h('input', { type: 'text', value: loginNames(p), disabled: true })),
     h('p', { class: 'cab-preview' }, 'В объявлениях вас увидят как: ', preview),
     formErr,
     h('div', { class: 'cab-form-acts' }, save, cancel));
@@ -239,7 +257,7 @@ function ensureShell() {
 }
 function drawProfile() {
   if (auth.status !== 'auth' || !S.profile) return;
-  ensureShell().prof.replaceChildren(...(S.editing && S.draft ? [profileForm()] : [profileCard(), levelPanel(S.profile.level, { open: S.levelOpen, onToggle: (v) => { S.levelOpen = v; } })].filter(Boolean)));
+  ensureShell().prof.replaceChildren(...(S.editing && S.draft ? [profileForm()] : [profileCard(), loginMethods(), levelPanel(S.profile.level, { open: S.levelOpen, onToggle: (v) => { S.levelOpen = v; } })].filter(Boolean)));
 }
 function drawList() {
   if (auth.status !== 'auth' || !S.profile) return;
@@ -275,6 +293,7 @@ async function start() {
   Object.assign(S, fresh()); shell = null;
   if (auth.status === 'loading') return skeleton();
   if (auth.status !== 'auth') return loginPrompt();
+  if (auth.user && auth.user.registration === 'pending') return skeleton();     // пока не указан контакт, кабинет закрыт; окно контакта поверх
   skeleton();
   const pr = await authedGet('/api/web/me/profile');
   if (my !== S.gen || ep !== S.epoch) return;
@@ -368,10 +387,11 @@ function archiveDialog(l) {
   });
 }
 
-let lastStatus = auth.status, lastSid = auth.user && auth.user.sid;
+let lastStatus = auth.status, lastSid = auth.user && auth.user.sid, lastReg = auth.user && auth.user.registration;
 start();                                                                       // первое состояние уже могло быть выставлено до загрузки этого модуля
 onAuth(() => {
   const sid = auth.user && auth.user.sid;
-  if (auth.status === lastStatus && (!sid || !lastSid || sid === lastSid)) { lastSid = sid || lastSid; return; }     // вошли другим аккаунтом в другой вкладке — всё сбрасывается
-  lastStatus = auth.status; lastSid = sid; start();
+  const reg = auth.user && auth.user.registration;
+  if (auth.status === lastStatus && (!sid || !lastSid || sid === lastSid) && reg === lastReg) { lastSid = sid || lastSid; return; }     // вошли другим аккаунтом в другой вкладке — всё сбрасывается
+  lastStatus = auth.status; lastSid = sid; lastReg = reg; start();
 });   // обновление шапки после сохранения профиля страницу не перезапускает
