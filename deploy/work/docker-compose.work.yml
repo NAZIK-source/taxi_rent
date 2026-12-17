@@ -1,0 +1,39 @@
+# РАБОЧЕЕ окружение TaxiRent (настоящие объявления, @TaxiRent_kz_bot, канал). Отдельный проект, том, сеть, БД и порт:
+# с dev/демо ничего общего. Запуск из deploy/work:
+#   docker compose --env-file .env.work -f docker-compose.work.yml up -d --build
+# Лимиты памяти рассчитаны на сервер 1 vCPU / 2 ГБ, где живут и другие проекты.
+name: taxirent-work
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: taxirent_work
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?запустите make-env.sh — он создаст .env.work}
+      POSTGRES_DB: taxirent_work             # имя НЕ оканчивается на _test/_dev: сидер демо-данных к этой БД не подключится
+    command: ["postgres", "-c", "shared_buffers=48MB", "-c", "max_connections=30", "-c", "work_mem=4MB",
+              "-c", "maintenance_work_mem=32MB", "-c", "effective_cache_size=256MB", "-c", "wal_buffers=4MB"]
+    mem_limit: 300m
+    volumes: [pgdata_work:/var/lib/postgresql/data]
+    networks: [work]                          # порт БД наружу не публикуется
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taxirent_work -d taxirent_work"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  app:
+    build: { context: ../.., dockerfile: Dockerfile }
+    image: taxirent-work-app:local
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    env_file: .env.work
+    environment:
+      DATABASE_URL: postgres://taxirent_work:${DB_PASSWORD}@db:5432/taxirent_work
+      NODE_OPTIONS: --max-old-space-size=192
+    mem_limit: 320m
+    ports: ["127.0.0.1:3200:3000"]            # только loopback; наружу — через nginx (сайт, /api, /telegram/webhook)
+    networks: [work]
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+volumes: { pgdata_work: {} }
+networks: { work: {} }

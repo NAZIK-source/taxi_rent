@@ -1,8 +1,18 @@
-node_modules
-.env
-.env.*
-dist
+# Контекст сборки образа: только то, что нужно Dockerfile (package*.json, tsconfig*, src, scripts, db).
+# Секреты: .env* на ЛЮБОЙ глубине (в т.ч. deploy/dev/.env.dev и deploy/work/.env.work), шаблоны тоже не нужны.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.dump
+**/node_modules
+**/dist
 .git
+.github
 backups
 audit
 test
+site
+deploy
+docs
+*.md
