@@ -29,7 +29,7 @@ test('версии статики актуальны: HTML, импорты мо�
 
 test('изменение общего модуля меняет версию всех зависящих модулей и страниц (кэш прошлого релиза не смешивается с новым)', () => {
   const v = computeVersions().js as Record<string, string>;
-  assert.ok(v['ui.js'] && v['cabinet.js'] && v['car.js']);
+  assert.ok(v['ui.js'] && v['cabinet.js'] && v['car.js'] && v['level.js']);
   const html = readFileSync(site('account/index.html'), 'utf8');
   assert.ok(html.includes(`/assets/js/cabinet.js?v=${v['cabinet.js']}`) && html.includes(`/assets/js/auth.js?v=${v['auth.js']}`));
 });

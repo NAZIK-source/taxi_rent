@@ -449,3 +449,27 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .st-paused { background: var(--y-soft); color: #854D0E; }
 .st-archived, .st-draft { background: var(--surf-2); color: var(--ink-3); }
 @media (max-width: 380px) { .cab-top { grid-template-columns: 92px 1fr; } .cab-img { width: 92px; } }
+
+/* ───── уровни арендодателей ───── */
+.lvl-wrap { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 6px; vertical-align: middle; }
+.lvl-badge { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 3px 12px 3px 4px; border-radius: 999px; border: 1px solid var(--line, #e5e7eb); background: #fff; color: var(--ink); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+.lvl-badge { -webkit-tap-highlight-color: transparent; }
+.lvl-badge:focus-visible { outline: 3px solid var(--y); outline-offset: 2px; }
+.lvl-dot { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--y); color: var(--ink); font-size: 12px; font-weight: 800; flex: none; }
+.lvl-2 .lvl-dot, .lvl-dot.lvl-2 { background: #86efac; } .lvl-3 .lvl-dot, .lvl-dot.lvl-3 { background: #7dd3fc; }
+.lvl-pop { display: grid; gap: 4px; max-width: min(320px, 88vw); padding: 10px 12px; border-radius: 12px; background: #fff; border: 1px solid var(--line, #e5e7eb); box-shadow: var(--sh-lg); font-size: 13.5px; font-weight: 400; color: var(--ink-2); }
+.lvl-pop[hidden] { display: none; }
+.lvl-cap { color: var(--ink-3); font-size: 12.5px; margin: 0; }
+.cab-level { margin-top: 14px; padding: 16px; border-radius: var(--r-lg); background: #fff; border: 1px solid var(--line, #e5e7eb); display: grid; gap: 10px; }
+.cab-level h2 { margin: 0; font-size: 18px; }
+.lvl-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.lvl-none { font-size: 16px; }
+.lvl-note { padding: 4px 10px; border-radius: 999px; background: var(--surf); color: var(--ink-2); font-size: 13px; font-weight: 600; }
+.lvl-since, .lvl-text { margin: 0; color: var(--ink-2); font-size: 14px; }
+.lvl-next ul { margin: 6px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 14px; }
+.lvl-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }
+.lvl-item { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; color: var(--ink-2); }
+.lvl-it { display: grid; gap: 2px; } .lvl-it b { color: var(--ink); }
+.lvl-st-unavailable, .lvl-st-locked { opacity: .65; }
+.lvl-st-unavailable .lvl-dot, .lvl-st-locked .lvl-dot { background: var(--surf); color: var(--ink-3); }
+.lvl-st-current { background: var(--surf); border-radius: 10px; padding: 6px; margin: -6px; }

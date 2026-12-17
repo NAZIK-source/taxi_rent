@@ -19,6 +19,7 @@ import {
 } from '../services/listings.js';
 import { channelPostUrl } from '../services/channel.js';
 import { getProfile, ProfileError, updateProfile } from '../services/profile.js';
+import { levelForOwner } from '../services/levels.js';
 import { ipKey, throttleCount, throttleHit } from '../services/throttle.js';
 import { sendTelegramPhoto } from './server.js';
 
@@ -211,7 +212,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   const profileJson = async (userId: number) => {
     const [pr, u] = await Promise.all([getProfile(userId), q<{ phone: string | null }>('SELECT phone FROM users WHERE id=$1', [userId])]);
     const ids = await listIdentities(userId);
-    return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ids.filter((i) => i.verified_at).map((i) => i.provider) };
+    return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ids.filter((i) => i.verified_at).map((i) => i.provider), level: await levelForOwner(userId) };
   };
   app.get('/api/web/me/profile', lim(120, '1 minute'), async (req, reply) => {
     const p = await cookieUser(req);

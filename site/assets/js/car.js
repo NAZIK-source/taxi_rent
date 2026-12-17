@@ -1,5 +1,6 @@
 import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js?v=e06275c491';
 import { createContactAction } from './contact.js?v=11e187cd0e';
+import { levelBadge } from './level.js?v=c94e396b47';
 import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=3d3a821bbe';
 
 initChrome();
@@ -102,7 +103,7 @@ function render(l) {
     h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: share }, 'Поделиться')));
 
   const head = h('div', { class: 'c-head' },
-    h('div', { style: 'margin-bottom:14px' }, h('h1', {}, title), h('div', { class: 'loc', style: 'margin-top:8px' }, h('span', {}, '📍 ' + l.city), h('span', { class: 'idline' }, 'ID: ' + Number(l.id)), l.owner_name ? h('span', {}, 'Арендодатель: ' + l.owner_name) : null)),
+    h('div', { style: 'margin-bottom:14px' }, h('h1', {}, title), h('div', { class: 'loc', style: 'margin-top:8px' }, h('span', {}, '📍 ' + l.city), h('span', { class: 'idline' }, 'ID: ' + Number(l.id)), l.owner_name ? h('span', {}, 'Арендодатель: ' + l.owner_name) : null, levelBadge(l.owner_level))),
     gallery(l, title));
   const info = h('div', { class: 'info c-info' },
     h('section', {}, h('h2', {}, 'Условия аренды'), h('div', { class: 'pills' }, conditionBadges(l).map((b) => h('span', { class: 'pill' + (b.y ? ' y' : '') }, b.t)))),

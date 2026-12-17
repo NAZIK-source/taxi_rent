@@ -1,3 +1,4 @@
+import { ownerFacts, publicLevel } from '../services/levels.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -98,7 +99,9 @@ export function buildServer(bot?: Bot) {
     pub.get('/api/listings/:id', async (req, reply) => {
       const l = await getListing(idOf(req));
       if (!l || !PUBLIC_STATUSES.includes(l.status)) return reply.code(404).send({ error: 'Не найдено' });
-      return toPublic(l);
+      // уровень арендодателя — из тех же фактов и правил, что в кабинете; наружу только уровень, без внутренних данных владельца
+      const lvl = publicLevel((await ownerFacts([l.owner_id])).get(Number(l.owner_id)));
+      return { ...toPublic(l), owner_level: lvl };
     });
 
     // Просмотр считается отдельным запросом клиента (не GET карточки): боты и превью ссылок не накручивают счётчик.

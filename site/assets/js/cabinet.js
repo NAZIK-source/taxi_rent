@@ -1,6 +1,7 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
 import { auth, authedGet, checkSession, logout, onAuth, openLogin, refreshOnce } from './auth.js?v=a4e62bdd7f';
+import { levelPanel } from './level.js?v=c94e396b47';
 import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=3d3a821bbe';
 
 initChrome();
@@ -210,7 +211,7 @@ function ensureShell() {
 }
 function drawProfile() {
   if (auth.status !== 'auth' || !S.profile) return;
-  ensureShell().prof.replaceChildren(...(S.editing && S.draft ? [profileForm()] : [profileCard()]));
+  ensureShell().prof.replaceChildren(...(S.editing && S.draft ? [profileForm()] : [profileCard(), levelPanel(S.profile.level)].filter(Boolean)));
 }
 function drawList() {
   if (auth.status !== 'auth' || !S.profile) return;
@@ -261,12 +262,13 @@ async function start() {
 function applyListing(id, d) {
   if (d && d.counts) S.counts = d.counts;
   const l = d && d.listing;
-  const dlg = S.dlg;
-  if (dlg && dlg.id === id && (!l || l.version !== dlg.version) && l && l.status !== 'archived') { dlg.close(); toast('Объявление изменилось. Проверьте данные и подтвердите архив заново.', 'error'); }
+  const dlg = S.dlg; let told = false;
+  if (dlg && dlg.id === id && (!l || l.version !== dlg.version) && l && l.status !== 'archived') { dlg.close(); toast('Объявление изменилось. Проверьте данные и подтвердите архив заново.', 'error'); told = true; }
   const i = S.items.findIndex((x) => x.id === id);
-  if (i < 0) return;
+  if (i < 0) return told;
   const fits = l && (S.filter === 'all' ? l.status !== 'archived' : l.status === S.filter);
   if (fits) S.items[i] = l; else { S.items.splice(i, 1); if (S.total > 0) S.total -= 1; }
+  return told;
 }
 async function act(l, path, body, okText) {
   if (S.busy.has(l.id)) return null;                                          // повторный и параллельный клик по той же карточке
@@ -278,7 +280,7 @@ async function act(l, path, body, okText) {
   if (r.status === 200) { applyListing(l.id, r.data); drawList(); toast(okText(r.data)); return r; }
   if (r.status === 401) { drawList(); return r; }
   if (r.status === 404) { S.items = S.items.filter((x) => x.id !== l.id); drawList(); toast('Объявление не найдено', 'error'); loadList(true); return r; }
-  if (r.status === 409) { applyListing(l.id, r.data); drawList(); toast((r.data && r.data.message) || 'Данные изменились. Показаны актуальные.', 'error'); return r; }
+  if (r.status === 409) { const told = applyListing(l.id, r.data); drawList(); if (!told) toast((r.data && r.data.message) || 'Данные изменились. Показаны актуальные.', 'error'); return r; }
   S.cardErr = { ...S.cardErr, [l.id]: r.net ? 'Нет связи. Проверьте интернет и повторите.' : ((r.data && r.data.message) || 'Не удалось выполнить действие. Попробуйте ещё раз.') };
   drawList(); return r;
 }
