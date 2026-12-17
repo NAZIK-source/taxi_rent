@@ -5,7 +5,7 @@ import { pool, q } from '../src/db.js';
 import { createBot } from '../src/bot/bot.js';
 import { bootstrapAdmins } from '../src/services/adminAuth.js';
 import { blockUser } from '../src/services/moderation.js';
-import { resetDb, makeAdmin, pubData } from './helpers.js';
+import { resetDb, makeAdmin, pubData, wizData } from './helpers.js';
 
 const ADMIN_TG = 777001, MOD_TG = 777002;
 let mid = 5000, uid = 1, msgId = 1000;
@@ -32,10 +32,10 @@ async function dialog(id: number) {
   await send({ update_id: uid++, message: { message_id: msgId++, date: 0, chat: chat(id), from: from(id), contact: { phone_number: '7700' + String(id).padStart(7, '0'), first_name: 'U', user_id: id } } });
   await send(text(id, '➕ Добавить авто'));
   for (const t of ['тойота', 'camry', '2021']) await send(text(id, t));
-  await send(cb(id, 'city:almaty'));
+  await send(cb(id, await wizData(id, 'city:almaty')));
   await send(text(id, '15000')); await send(text(id, '90000')); await send(text(id, '50000'));
-  await send(cb(id, 'opt:app:yandex_go')); await send(cb(id, 'opt:nodp')); await send(cb(id, 'opt:done'));
-  await send(cb(id, 'gear:auto')); await send(cb(id, 'fuel:gas'));
+  await send(cb(id, await wizData(id, 'opt:app.yandex_go'))); await send(cb(id, await wizData(id, 'opt:nodp'))); await send(cb(id, await wizData(id, 'opt:done')));
+  await send(cb(id, await wizData(id, 'gear:auto'))); await send(cb(id, await wizData(id, 'fuel:gas')));
   await send(text(id, '-'));
   await send({ update_id: uid++, message: { message_id: msgId++, date: 0, chat: chat(id), from: from(id), photo: [{ file_id: 'PHOTO_' + id, file_unique_id: 'u' + id, width: 10, height: 10 }] } });
   await send(text(id, '✅ Готово'));

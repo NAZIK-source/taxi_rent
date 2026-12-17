@@ -40,3 +40,9 @@ export async function pubData(tgId: number, kind: 'ok' | 'no' = 'ok'): Promise<s
   const r = (await q(`SELECT data->>'draftId' AS id FROM bot_state WHERE tg_id=$1`, [tgId]))[0];
   return `pub:${kind}:${r?.id}`;
 }
+
+/** Данные кнопки мастера вместе с draftId текущего черновика пользователя (кнопки привязаны к черновику). */
+export async function wizData(tgId: number, data: string): Promise<string> {
+  const r = (await q<{ id: string }>(`SELECT data->>'draftId' AS id FROM bot_state WHERE tg_id=$1`, [tgId]))[0];
+  return `${data}:${r?.id}`;
+}

@@ -70,7 +70,7 @@ test('константа лимита = 3, единая для бота и се�
 });
 
 const PROMPT = '📷 Фотографии автомобиля\n\nНа одно объявление можно загрузить до 3 фотографий.\n\nРекомендуем добавить:\n1. Вид автомобиля спереди.\n2. Вид автомобиля сбоку.\n3. Фотографию салона.\n\nПервая фотография станет главной.\n\nМожно отправить фотографии по одной или альбомом.\n\n📷 Загружено: 0 из 3';
-const kbLabels = (m: any) => ((m?.payload?.reply_markup?.keyboard ?? []) as any[]).flat().map((b: any) => b.text ?? b);
+const kbLabels = (m: any) => ((m?.payload?.reply_markup?.inline_keyboard ?? []) as any[]).flat().map((b: any) => b.text);
 const lastSend = (tg: number) => to(tg, 'sendMessage').at(-1)!;
 
 test('бот: начальное сообщение этапа фото — до 3, рекомендации, счётчик 0, кнопки «Готово» и «Пропустить», без платных функций', async () => {
@@ -96,9 +96,12 @@ test('склонения и тексты строятся из photoLimit(): 1 �
 });
 
 test('1, 2, 3 фото по одной: счётчик и «ещё N»; «Пропустить» исчезает после первого фото; четвёртая не добавляется, первые три целы', async () => {
-  await draft(OWN);
+  await draft(OWN, { photoPrompt: 900 });
   await send(photoUpd(OWN, 'A'));
   assert.equal(texts(OWN).at(-1), photoAddedText(1, 3)); assert.deepEqual(kbLabels(lastSend(OWN)), ['✅ Готово']);
+  const drop = to(OWN, 'editMessageReplyMarkup').at(-1);       // из сообщения-запроса исчезла «Пропустить»
+  assert.ok(drop, 'клавиатура запроса обновлена');
+  assert.deepEqual(kbLabels(drop), ['✅ Готово']);
   await send(photoUpd(OWN, 'B')); assert.equal(texts(OWN).at(-1), photoAddedText(2, 3)); assert.match(texts(OWN).at(-1)!, /ещё 1 фотографию/);
   await send(photoUpd(OWN, 'C')); assert.equal(texts(OWN).at(-1), '✅ Загружено 3 из 3 фотографий.\nМаксимальное количество фотографий для одного объявления достигнуто.\nНажмите «✅ Готово», чтобы продолжить.');
   await send(photoUpd(OWN, 'D'));

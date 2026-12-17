@@ -36,7 +36,7 @@ export function photoOverLimitText(limit = photoLimit()): string {
 /** Итог по альбому: сколько принято и сколько не добавлено (если были лишние). */
 export function albumText(c: { count: number; ok: number; no: number }, limit = photoLimit()): string {
   if (c.no <= 0) return photoAddedText(c.count, limit);
-  return `${photoOverLimitText(limit)}\nИз альбома добавлено: ${c.ok}, не добавлено: ${c.no}.\n✅ Загружено ${c.count} из ${limit} фотографий.\nНажмите «✅ Готово», чтобы продолжить.`;
+  return `${photoOverLimitText(limit).replace(/\. (?=Перв)/, '.\n')}\nИз альбома добавлено: ${c.ok}, не добавлено: ${c.no}.\n✅ Загружено ${c.count} из ${limit} фотографий.\nНажмите «✅ Готово», чтобы продолжить.`;
 }
 
 export const SKIP_LABEL = 'Пропустить';

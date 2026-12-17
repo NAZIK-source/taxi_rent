@@ -116,7 +116,7 @@ test('кнопки владельца: только доступные пере�
   assert.ok(!labels.includes('🟢 Свободна'));
   assert.ok(d.includes(`https://taxirent.test/car/?id=${id}`), '«На сайте»');
   // rented / paused
-  for (const [st, want, label] of [['rented', ['active', 'paused'], '🟢 Свободна'], ['paused', ['active', 'rented'], '🟢 Возобновить публикацию']] as const) {
+  for (const [st, want, label] of [['rented', ['active', 'paused'], '🟢 Свободна'], ['paused', ['active', 'rented'], '🟢 Возобновить']] as const) {
     const kb = ownerKeyboard({ id, status: st, slug: 'x' }) as any;
     assert.deepEqual(kbData(kb).filter((x) => x.startsWith('st:')).sort(), want.map((w) => `st:${id}:${w}`).sort());
     assert.ok((kb.inline_keyboard as any[]).flat().some((b: any) => b.text === label), label);

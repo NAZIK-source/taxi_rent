@@ -4,7 +4,7 @@ import { isPublicHttps, config } from '../config.js';
 import { q } from '../db.js';
 import {
   archiveListing, brandDisplay, changeOwnerStatus, changePrice, ClaimLostError, createCarListingEx, getListing, listByOwner, normalizeName, OWNER_STATUSES,
-  TAXI_APPS, TAXI_APP_LABEL, upsertTelegramUser,
+  upsertTelegramUser,
 } from '../services/listings.js';
 import { channelPostUrl, fmt, listingCaption, listingUrl } from '../services/channel.js';
 import { enqueueChannelSync } from '../services/channelQueue.js';
@@ -17,7 +17,9 @@ import { startMessage } from './authNotice.js';
 import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
-import { addDraftPhoto, albumCounters, finishPhotos, setAlbumMessage } from '../services/draftPhotos.js';
+import { addDraftPhoto, albumCounters, claimAlbumFallback, claimAlbumSend, markAlbumShown, finishPhotos, releaseAlbumSend, setAlbumMessage } from '../services/draftPhotos.js';
+import { advanceStep, toggleOpt } from '../services/wizard.js';
+import { cityKb, fuelKb, FUELS, gearKb, GEARS, optsKb, photoKb } from './wizardKb.js';
 import { activeDraftStep, claimPriceInput, restorePriceInput } from '../services/botState.js';
 import { albumText, photoAddedText, photoOverLimitText, photoPromptText, SKIP_LABEL, SKIP_LABELS } from './photoTexts.js';
 
@@ -42,15 +44,6 @@ const parseMoney = (s: string) => {
 
 const mainMenu = new Keyboard().text('➕ Добавить авто').text('📋 Мои объявления').resized();
 
-const optsKb = (d: Record<string, any>) => {
-  const kb = new InlineKeyboard();
-  for (const a of TAXI_APPS) kb.text(`${d.apps?.includes(a) ? '✅' : '⬜'} ${TAXI_APP_LABEL[a]}`, `opt:app:${a}`).row();
-  kb.text(`${d.nodp ? '✅' : '⬜'} Без первоначального взноса`, 'opt:nodp').row();
-  kb.text(`${d.buyout ? '✅' : '⬜'} Возможен выкуп`, 'opt:buyout').row();
-  kb.text(`${d.delivery ? '✅' : '⬜'} Есть доставка`, 'opt:delivery').row();
-  return kb.text('Дальше ➡️', 'opt:done');
-};
-
 /** Статус в карточке владельца — явно, словами. */
 const OWNER_STATUS_TITLE: Record<string, string> = {
   active: '🟢 Свободна', rented: '🔴 Занята', paused: '⏸ На паузе', pending: '🕓 На модерации', rejected: '❌ Отклонено', blocked: '⛔ Заблокировано',
@@ -58,14 +51,14 @@ const OWNER_STATUS_TITLE: Record<string, string> = {
 
 /**
  * Клавиатура владельца: только доступные переходы из текущего статуса (выбранный статус кнопкой не дублируется).
- * active: Занята, Пауза · rented: Свободна, Пауза · paused: Возобновить публикацию, Занята.
+ * active: Занята, Пауза · rented: Свободна, Пауза · paused: Возобновить, Занята.
  */
 export const ownerKeyboard = (l: any, post?: { message_id: number } | null) => {
   const kb = new InlineKeyboard();
   const st = (to: string, label: string) => kb.text(label, `st:${l.id}:${to}`);
   if (l.status === 'active') { st('rented', '🔴 Занята'); st('paused', '⏸ Пауза'); kb.row(); }
   else if (l.status === 'rented') { st('active', '🟢 Свободна'); st('paused', '⏸ Пауза'); kb.row(); }
-  else if (l.status === 'paused') { st('active', '🟢 Возобновить публикацию'); st('rented', '🔴 Занята'); kb.row(); }
+  else if (l.status === 'paused') { st('active', '🟢 Возобновить'); st('rented', '🔴 Занята'); kb.row(); }
   if (['active', 'paused', 'rented', 'pending'].includes(l.status)) kb.text('💰 Изменить цену', `price:${l.id}`).row();
   if (['active', 'paused', 'rented'].includes(l.status) && isPublicHttps(config.siteUrl)) {
     kb.url('🌐 На сайте', listingUrl(l));
@@ -318,74 +311,166 @@ export function createBot(token: string) {
   }
 
   // ---- кнопки мастера добавления ----
-  bot.callbackQuery(/^(gear|city|fuel):(.+)$/, async (ctx) => {
-    const st = await getState(ctx.from.id);
-    await ctx.answerCallbackQuery();
-    if (!st) return;
-    const [kind, val] = [ctx.match[1], ctx.match[2]];
+  // Кнопки мастера привязаны к черновику (draftId) и шагу: устаревшая, повторная или параллельная кнопка ничего не меняет.
+  const STALE_BTN = 'Эта кнопка уже неактуальна';
+  const tryMarkup = async (ctx: any, kb: InlineKeyboard, label: string) => {
+    try { await ctx.editMessageReplyMarkup({ reply_markup: kb }); }
+    catch (e) { if (!isNotModified(e)) console.error(label, safeErr(e)); }   // выбор уже сохранён; ошибка обновления клавиатуры его не теряет
+  };
+  const ack = (ctx: any, text?: string) => safe('wizard.ack', () => ctx.answerCallbackQuery(text ? { text } : undefined));
+
+  const askGear = (ctx: any, id: string) => ctx.reply('Коробка передач?', { reply_markup: gearKb(id) });
+  async function reask(ctx: any, st: { step: string; data: Record<string, any> }) {
     const d = st.data;
-    if (kind === 'city' && st.step === 'city') {
-      d.citySlug = val;
-      await setState(ctx.from.id, 'price_day', d);
-      return ctx.reply('Цена аренды за сутки (тенге)? Например: 15000. Если только за неделю — 0');
+    if (!d.draftId) {                      // черновик старой версии без идентификатора
+      d.draftId = randomUUID();
+      await q(`UPDATE bot_state SET data=jsonb_set(data,'{draftId}',to_jsonb($2::text)) WHERE tg_id=$1 AND data->>'draftId' IS NULL`, [ctx.from.id, d.draftId]);
+      d.draftId = (await q(`SELECT data->>'draftId' AS id FROM bot_state WHERE tg_id=$1`, [ctx.from.id]))[0]?.id ?? d.draftId;
     }
-    if (kind === 'gear' && st.step === 'gearbox') {
-      d.gearbox = val === 'none' ? undefined : val;
-      await setState(ctx.from.id, 'fuel', d);
-      return ctx.reply('Топливо?', {
-        reply_markup: new InlineKeyboard().text('Газ', 'fuel:gas').text('Бензин', 'fuel:petrol').text('Гибрид', 'fuel:hybrid').row().text('Пропустить', 'fuel:none'),
-      });
-    }
-    if (kind === 'fuel' && st.step === 'fuel') {
-      d.fuel = val === 'none' ? undefined : val;
-      await setState(ctx.from.id, 'terms', d);
-      return ctx.reply('Условия автопарка кратко (график, комиссия, ограничения по пробегу). Если нет — отправьте «-»');
-    }
+    if (st.step === 'city') return ctx.reply('Город?', { reply_markup: cityKb(await q('SELECT slug, name FROM cities ORDER BY id'), d.draftId, d.citySlug) });
+    if (st.step === 'gearbox') return askGear(ctx, d.draftId);
+    if (st.step === 'fuel') return ctx.reply('Топливо?', { reply_markup: fuelKb(d.draftId) });
+    if (st.step === 'opts') return ctx.reply('Отметьте подходящие условия, затем «Дальше»:', { reply_markup: optsKb(d, d.draftId) });
+  }
+
+  // Кнопки прежней версии (без draftId): ничего не меняют; актуальный вопрос показывается заново с новыми кнопками.
+  bot.callbackQuery([/^(gear|city|fuel):[\w.-]+$/, /^opt:(done|nodp|buyout|delivery|app:\w+)$/], async (ctx) => {
+    await ack(ctx, 'Кнопка устарела. Показываю актуальный вопрос.');
+    const st = await getState(ctx.from.id);
+    if (st) await safe('wizard.reask', () => reask(ctx, st));
   });
 
-  bot.callbackQuery(/^opt:(.+)$/, async (ctx) => {
-    const st = await getState(ctx.from.id);
-    if (!st || st.step !== 'opts') return ctx.answerCallbackQuery();
-    const d = st.data;
-    const key = ctx.match[1];
-    if (key === 'done') {
-      await ctx.answerCallbackQuery();
-      await setState(ctx.from.id, 'gearbox', d);
-      return ctx.reply('Коробка передач?', {
-        reply_markup: new InlineKeyboard().text('Автомат', 'gear:auto').text('Механика', 'gear:manual').row().text('Пропустить', 'gear:none'),
-      });
+  bot.callbackQuery(/^(city|gear|fuel):([\w.-]+):([\w-]{1,50})$/, async (ctx) => {
+    const [, kind, val, draftId] = ctx.match as unknown as [string, 'city' | 'gear' | 'fuel', string, string];
+    const uid = ctx.from.id;
+    if (kind === 'city') {
+      const city = (await q<{ name: string }>('SELECT name FROM cities WHERE slug=$1', [val]))[0];
+      const d = city && await advanceStep(uid, draftId, 'city', 'price_day', (x) => { x.citySlug = val; });
+      if (!d) return void (await ack(ctx, STALE_BTN));
+      await ack(ctx);
+      await tryMarkup(ctx, cityKb(await q('SELECT slug, name FROM cities ORDER BY id'), draftId, val), 'wizard.city.markup');
+      return void (await safe('wizard.reply', () => ctx.reply('Цена аренды за сутки (тенге)? Например: 15000. Если только за неделю — 0')));
     }
-    if (key.startsWith('app:')) {
-      const a = key.slice(4);
-      const apps: string[] = d.apps ?? [];
-      d.apps = apps.includes(a) ? apps.filter((x) => x !== a) : [...apps, a];
-    } else if (key === 'nodp' || key === 'buyout' || key === 'delivery') d[key] = !d[key];
-    await setState(ctx.from.id, 'opts', d);
-    await ctx.answerCallbackQuery();
-    await ctx.editMessageReplyMarkup({ reply_markup: optsKb(d) }).catch(() => {});
+    if (kind === 'gear') {
+      const d = (GEARS as readonly string[]).includes(val) && await advanceStep(uid, draftId, 'gearbox', 'fuel', (x) => { x.gearbox = val === 'none' ? undefined : val; });
+      if (!d) return void (await ack(ctx, STALE_BTN));
+      await ack(ctx);
+      await tryMarkup(ctx, gearKb(draftId, val), 'wizard.gear.markup');
+      return void (await safe('wizard.reply', () => ctx.reply('Топливо?', { reply_markup: fuelKb(draftId) })));
+    }
+    const d = (FUELS as readonly string[]).includes(val) && await advanceStep(uid, draftId, 'fuel', 'terms', (x) => { x.fuel = val === 'none' ? undefined : val; });
+    if (!d) return void (await ack(ctx, STALE_BTN));
+    await ack(ctx);
+    await tryMarkup(ctx, fuelKb(draftId, val), 'wizard.fuel.markup');
+    await safe('wizard.reply', () => ctx.reply('Условия автопарка кратко (график, комиссия, ограничения по пробегу). Если нет — отправьте «-»'));
+  });
+
+  bot.callbackQuery(/^opt:([\w.]+):([\w-]{1,50})$/, async (ctx) => {
+    const [, key, draftId] = ctx.match as unknown as [string, string, string];
+    const uid = ctx.from.id;
+    if (key === 'done') {
+      const d = await advanceStep(uid, draftId, 'opts', 'gearbox', () => {});
+      if (!d) return void (await ack(ctx, STALE_BTN));
+      await ack(ctx);
+      await tryMarkup(ctx, optsKb(d, draftId, true), 'wizard.opts.markup');   // выбор остаётся видимым, «Дальше» убирается
+      return void (await safe('wizard.reply', () => askGear(ctx, draftId)));
+    }
+    const d = await toggleOpt(uid, draftId, key);
+    if (!d) return void (await ack(ctx, STALE_BTN));
+    await ack(ctx);
+    // Показываем состояние ИЗ БД и перепроверяем после правки: поздний (устаревший) ответ не затрёт более новый выбор
+    let shown = JSON.stringify([d.apps, d.nodp, d.buyout, d.delivery]);
+    let cur: Record<string, any> | null = d;
+    for (let i = 0; i < 5 && cur; i++) {
+      await tryMarkup(ctx, optsKb(cur, draftId), 'wizard.opts.markup');
+      const st = await getState(uid);
+      if (!st || st.data.draftId !== draftId || st.step !== 'opts') return;
+      const now = JSON.stringify([st.data.apps, st.data.nodp, st.data.buyout, st.data.delivery]);
+      if (now === shown) return;
+      shown = now; cur = st.data;
+    }
   });
 
   // ---- фото ----
+  // Переход «фото → предпросмотр» (по кнопке или по тексту «Готово»): согласованно в БД, повтор и устаревшая кнопка ничего не делают.
+  async function completePhotos(ctx: any, draftId?: string) {
+    const fin = await finishPhotos(ctx.from.id, draftId);
+    if (!fin) return;
+    if (fin.trimmedTo) await ctx.reply(`📷 В объявление войдут первые ${fin.trimmedTo} фото.`);
+    try {
+      await ctx.reply('Формирую предпросмотр…', { reply_markup: { remove_keyboard: true } });
+      return await showPreview(ctx, fin.data);
+    } catch (e) {
+      // Telegram не принял предпросмотр: возвращаем шаг «фото» с теми же данными — «Готово» можно нажать снова
+      console.error('preview', safeErr(e));
+      await q(`UPDATE bot_state SET step='photos' WHERE tg_id=$1 AND step='preview' AND data->>'draftId' IS NOT DISTINCT FROM $2::text`, [ctx.from.id, fin.data.draftId ?? null]);
+      return ctx.reply('Не удалось показать предпросмотр. Черновик сохранён — нажмите «✅ Готово» ещё раз.', { reply_markup: photoKb(fin.data.draftId, false) }).catch(() => {});
+    }
+  }
+
+  bot.callbackQuery(/^ph:(done|skip):([\w-]{1,50})$/, async (ctx) => {
+    const [, kind, draftId] = ctx.match as unknown as [string, 'done' | 'skip', string];
+    const st = await getState(ctx.from.id);
+    if (!st || st.step !== 'photos' || st.data.draftId !== draftId) {
+      await ack(ctx, STALE_BTN);
+      return void (await safe('photos.keyboard', () => dropKeyboard(ctx)));
+    }
+    const n = (st.data.photos ?? []).length;
+    if (kind === 'skip' && n > 0) {                       // «Пропустить» не должна стереть загруженные фото
+      await ack(ctx, `Фотографии уже загружены (${n}). Нажмите «Готово».`);
+      return void (await tryMarkup(ctx, photoKb(draftId, false), 'photos.markup'));
+    }
+    await ack(ctx);
+    await safe('photos.keyboard', () => dropKeyboard(ctx));
+    await completePhotos(ctx, draftId);
+  });
+
+  // Обновление итогового сообщения альбома: текст ВСЕГДА строится из БД; после правки версия перепроверяется, поэтому устаревший
+  // ответ параллельного запроса не может остаться последним. Если сообщение нельзя изменить — одно запасное сообщение (без спама).
+  async function syncAlbumMessage(ctx: any, mg: string, draftId: string | null) {
+    const chatId = ctx.chat.id, uid = ctx.from.id, lim = photoLimit();
+    let wrote = -1;                                    // версия, которую этот обработчик записал последней
+    for (let i = 0; i < 6; i++) {
+      const c = await albumCounters(uid, mg);
+      if (!c || c.draftId !== draftId || !c.msg) return;
+      if (wrote === -1 ? c.shown >= c.rev : c.rev === wrote) return;   // свою версию после правки перепроверяем: чужой запрос мог завершиться позже   // нечего обновлять / черновик уже другой
+      const txt = albumText(c, lim), kb = { reply_markup: photoKb(draftId ?? '', false) };
+      try { await ctx.api.editMessageText(chatId, c.msg, txt, kb); }
+      catch (e) {
+        if (!isNotModified(e)) {
+          console.error('album.edit', safeErr(e));
+          if (!(await claimAlbumFallback(uid, mg, c.rev))) return;
+          try { const m = await ctx.api.sendMessage(chatId, txt, kb); await setAlbumMessage(uid, mg, m.message_id, c.rev); wrote = c.rev; continue; }
+          catch (e2) { console.error('album.fallback', safeErr(e2)); return; }
+        }
+      }
+      wrote = c.rev;
+      await markAlbumShown(uid, mg, c.rev);          // и затем повторная проверка: пока правили, могло прийти новое фото
+    }
+  }
+
   bot.on('message:photo', async (ctx) => {
     const fileId = ctx.message.photo.at(-1)!.file_id; // самое большое разрешение
     const r = await addDraftPhoto(ctx.from.id, fileId, ctx.message.message_id, ctx.message.media_group_id);
     if (r.kind === 'nostate' || r.kind === 'dup') return;
     if (r.kind === 'late') return void (await ctx.reply('Предпросмотр уже сформирован, эта фотография не добавлена. Чтобы изменить фото, отмените предпросмотр и начните заново.'));
-    const doneKb = new Keyboard().text('✅ Готово').resized();           // после первой фотографии «Пропустить» убирается
-    const lim = r.limit;
+    const lim = r.limit, draftId = r.draftId ?? '';
+    // После первой фотографии «Пропустить» исчезает и из сообщения-запроса
+    if (r.firstPhoto && r.promptMsg) await safe('photos.prompt', () => ctx.api.editMessageReplyMarkup(ctx.chat.id, r.promptMsg!, { reply_markup: photoKb(draftId, false) }));
     if (!r.album) {
-      return ctx.reply(r.kind === 'full' ? `${photoOverLimitText(lim)}\nНажмите «✅ Готово», чтобы продолжить.` : photoAddedText(r.count, lim), { reply_markup: doneKb });
+      // Статусные сообщения несут ИНЛАЙН-кнопку: их можно редактировать (сообщения с обычной клавиатурой ответа Telegram править не даёт)
+      return void (await safe('photos.reply', () => ctx.reply(r.kind === 'full' ? `${photoOverLimitText(lim)}\nНажмите «✅ Готово», чтобы продолжить.` : photoAddedText(r.count, lim), { reply_markup: photoKb(draftId, false) })));
     }
-    // Альбом: одно служебное сообщение на весь альбом, дальше оно только редактируется по актуальным счётчикам.
+    // Альбом: одно итоговое сообщение; право отправки у одного обработчика (под блокировкой, только пока шаг «фото» этого же черновика)
     const mg = ctx.message.media_group_id!;
-    if (r.album.first) {
-      const m = await ctx.reply(albumText({ count: r.count, ok: r.album.ok, no: r.album.no }, lim), { reply_markup: doneKb });
-      const cur = await setAlbumMessage(ctx.from.id, mg, m.message_id);
-      if (cur && (cur.ok !== r.album.ok || cur.no !== r.album.no || cur.count !== r.count)) await ctx.api.editMessageText(ctx.chat.id, m.message_id, albumText(cur, lim)).catch(() => {});
-      return;
+    if (await claimAlbumSend(ctx.from.id, mg, r.draftId)) {
+      try {
+        const c = await albumCounters(ctx.from.id, mg);
+        const m = await ctx.reply(albumText(c ?? { count: r.count, ok: r.album.ok, no: r.album.no }, lim), { reply_markup: photoKb(draftId, false) });
+        await setAlbumMessage(ctx.from.id, mg, m.message_id, c?.rev ?? 0);
+      } catch (e) { console.error('album.send', safeErr(e)); await releaseAlbumSend(ctx.from.id, mg); }
     }
-    const cur = await albumCounters(ctx.from.id, mg);
-    if (cur?.msg) await ctx.api.editMessageText(ctx.chat.id, cur.msg, albumText(cur, lim)).catch(() => {});
+    await syncAlbumMessage(ctx, mg, r.draftId);
   });
 
   // ---- предпросмотр и публикация ----
@@ -498,6 +583,7 @@ export function createBot(token: string) {
       return ctx.reply('Не понял вас. Выберите действие в меню или отправьте /start.', { reply_markup: mainMenu });
     }
     const d = st.data;
+    if (!d.draftId) d.draftId = randomUUID();     // черновик старой версии без идентификатора
     const next = async (step: string, prompt: string, extra?: any) => { await setState(ctx.from.id, step, d); await ctx.reply(prompt, extra); };
 
     switch (st.step) {
@@ -508,9 +594,7 @@ export function createBot(token: string) {
         if (!Number.isInteger(y) || y < 1990 || y > new Date().getFullYear() + 1) return ctx.reply('Введите год цифрами, например 2021');
         d.year = y;
         const cities = await q<{ slug: string; name: string }>('SELECT slug, name FROM cities ORDER BY id');
-        const kb = new InlineKeyboard();
-        cities.forEach((c) => kb.text(c.name, `city:${c.slug}`).row());
-        return next('city', 'Город?', { reply_markup: kb });
+        return next('city', 'Город?', { reply_markup: cityKb(cities, d.draftId) });
       }
       case 'price_day': {
         const n = parseMoney(text);
@@ -529,32 +613,20 @@ export function createBot(token: string) {
         const n = parseMoney(text);
         if (n === null) return ctx.reply('Введите сумму цифрами или 0');
         d.deposit = n; d.apps = d.apps ?? [];
-        return next('opts', 'Отметьте подходящие условия, затем «Дальше»:', { reply_markup: optsKb(d) });
+        return next('opts', 'Отметьте подходящие условия, затем «Дальше»:', { reply_markup: optsKb(d, d.draftId) });
       }
       case 'terms': {
         if (text !== '-') d.terms = text.slice(0, 500);
-        return next('photos', photoPromptText(), {
-          reply_markup: new Keyboard().text('✅ Готово').text(SKIP_LABEL).resized(),
-        });
+        await setState(ctx.from.id, 'photos', d);
+        const m = await ctx.reply(photoPromptText(), { reply_markup: photoKb(d.draftId, true) });
+        // запоминаем сообщение-запрос: после первой фотографии из него убирается «Пропустить»
+        await q(`UPDATE bot_state SET data=jsonb_set(data,'{photoPrompt}',to_jsonb($2::bigint)) WHERE tg_id=$1 AND step='photos' AND data->>'draftId'=$3`, [ctx.from.id, m.message_id, d.draftId]);
+        return;
       }
       case 'photos': {
         if (SKIP_LABELS.has(text) && (d.photos ?? []).length > 0)      // устаревшая кнопка «Пропустить» не должна стереть загруженные фото
-          return ctx.reply(`Фотографии уже загружены (${d.photos.length}). Нажмите «✅ Готово», чтобы продолжить.`, { reply_markup: new Keyboard().text('✅ Готово').resized() });
-        if (text === '✅ Готово' || SKIP_LABELS.has(text)) {
-          // Согласованный переход photos → preview в БД (актуальные фото, без потерь); повторное «Готово» ничего не делает
-          const fin = await finishPhotos(ctx.from.id);
-          if (!fin) return;
-          if (fin.trimmedTo) await ctx.reply(`📷 В объявление войдут первые ${fin.trimmedTo} фото.`);
-          try {
-            await ctx.reply('Формирую предпросмотр…', { reply_markup: { remove_keyboard: true } });
-            return await showPreview(ctx, fin.data);
-          } catch (e) {
-            // Telegram не принял предпросмотр: возвращаем шаг «фото» с теми же данными — «Готово» можно нажать снова
-            console.error('preview', e);
-            await q(`UPDATE bot_state SET step='photos' WHERE tg_id=$1 AND step='preview' AND data->>'draftId' IS NOT DISTINCT FROM $2::text`, [ctx.from.id, fin.data.draftId ?? null]);
-            return ctx.reply('Не удалось показать предпросмотр. Черновик сохранён — нажмите «✅ Готово» ещё раз.', { reply_markup: new Keyboard().text('✅ Готово').resized() }).catch(() => {});
-          }
-        }
+          return ctx.reply(`Фотографии уже загружены (${d.photos.length}). Нажмите «✅ Готово», чтобы продолжить.`, { reply_markup: photoKb(d.draftId, false) });
+        if (text === '✅ Готово' || SKIP_LABELS.has(text)) return completePhotos(ctx);
         return ctx.reply('Отправьте фото или нажмите «✅ Готово».');
       }
       case 'preview':
