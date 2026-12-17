@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Bot, InlineKeyboard, Keyboard } from 'grammy';
+import { isPublicHttps, config } from '../config.js';
 import { q } from '../db.js';
 import {
-  archiveListing, createCarListingEx, getListing, listByOwner, normalizeName, OWNER_STATUSES, setStatus,
-  TAXI_APPS, TAXI_APP_LABEL, updatePrice, upsertTelegramUser,
+  archiveListing, brandDisplay, changeOwnerStatus, changePrice, createCarListingEx, getListing, listByOwner, normalizeName, OWNER_STATUSES,
+  TAXI_APPS, TAXI_APP_LABEL, upsertTelegramUser,
 } from '../services/listings.js';
-import { listingCaption } from '../services/channel.js';
+import { channelPostUrl, fmt, listingCaption, listingUrl } from '../services/channel.js';
 import { enqueueChannelSync } from '../services/channelQueue.js';
 import { approveListing, rejectListing } from '../services/moderation.js';
 import { listAdminTelegramIds } from '../services/adminAuth.js';
@@ -46,14 +47,41 @@ const optsKb = (d: Record<string, any>) => {
   return kb.text('Дальше ➡️', 'opt:done');
 };
 
-const ownerKeyboard = (l: any) => {
+/** Статус в карточке владельца — явно, словами. */
+const OWNER_STATUS_TITLE: Record<string, string> = {
+  active: '🟢 Свободна', rented: '🔴 Занята', paused: '⏸ На паузе', pending: '🕓 На модерации', rejected: '❌ Отклонено', blocked: '⛔ Заблокировано',
+};
+
+/**
+ * Клавиатура владельца: только доступные переходы из текущего статуса (выбранный статус кнопкой не дублируется).
+ * active: Занята, Пауза · rented: Свободна, Пауза · paused: Возобновить публикацию, Занята.
+ */
+export const ownerKeyboard = (l: any, post?: { message_id: number } | null) => {
   const kb = new InlineKeyboard();
-  if (['active', 'paused', 'rented'].includes(l.status)) {
-    kb.text('💰 Цена', `price:${l.id}`).text('🟢 Свободна', `st:${l.id}:active`).row()
-      .text('🔴 Занята', `st:${l.id}:rented`).text('⏸ Пауза', `st:${l.id}:paused`).row();
-  } else if (l.status === 'pending') kb.text('💰 Цена', `price:${l.id}`).row();
+  const st = (to: string, label: string) => kb.text(label, `st:${l.id}:${to}`);
+  if (l.status === 'active') { st('rented', '🔴 Занята'); st('paused', '⏸ Пауза'); kb.row(); }
+  else if (l.status === 'rented') { st('active', '🟢 Свободна'); st('paused', '⏸ Пауза'); kb.row(); }
+  else if (l.status === 'paused') { st('active', '🟢 Возобновить публикацию'); st('rented', '🔴 Занята'); kb.row(); }
+  if (['active', 'paused', 'rented', 'pending'].includes(l.status)) kb.text('💰 Изменить цену', `price:${l.id}`).row();
+  if (['active', 'paused', 'rented'].includes(l.status) && isPublicHttps(config.siteUrl)) {
+    kb.url('🌐 На сайте', listingUrl(l));
+    const ch = channelPostUrl(post);
+    if (ch) kb.url('📢 В канале', ch);
+    kb.row();
+  }
   return kb.text('🗑 Удалить', `del:${l.id}`);
 };
+
+const channelPostOf = async (listingId: number) => (await q<{ message_id: number }>('SELECT message_id FROM channel_posts WHERE listing_id=$1', [listingId]))[0] ?? null;
+
+/** Актуальная карточка владельца (текст + клавиатура) из свежих данных объявления. */
+async function ownerCard(l: any) {
+  const note = l.status === 'rejected' && l.reject_reason ? `\n❗ Причина отказа: ${l.reject_reason}` : '';
+  const text = `📌 Статус: ${OWNER_STATUS_TITLE[l.status] ?? l.status}\n\n${listingCaption(l, { noStatus: true })}${note}\n👁 Просмотров: ${l.views}`;
+  return { text, reply_markup: ownerKeyboard(l, await channelPostOf(l.id)) };
+}
+const cardArgs = async (l: any) => { const c = await ownerCard(l); return [c.text, { reply_markup: c.reply_markup }] as const; };
+const isNotModified = (e: any) => /message is not modified/i.test(String(e?.description ?? e?.message ?? e));
 
 /** /start <токен challenge> или нажатие кнопки с числом сверки. */
 const isAuthFlowUpdate = (ctx: any): boolean =>
@@ -179,31 +207,55 @@ export function createBot(token: string) {
 
   async function showMine(ctx: any) {
     const u = await me(ctx);
+    await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='new_price'`, [ctx.from.id]);   // незавершённый ввод цены не должен «поймать» следующее сообщение
     const items = await listByOwner(u.id);
     if (!items.length) return ctx.reply('У вас пока нет объявлений. Нажмите «➕ Добавить авто».', { reply_markup: mainMenu });
-    for (const l of items) {
-      const note = l.status === 'rejected' && l.reject_reason ? `\n❗ Причина отказа: ${l.reject_reason}` : '';
-      await ctx.reply(`${listingCaption(l)}${note}\n👁 Просмотров: ${l.views}`, { reply_markup: ownerKeyboard(l) });
-    }
+    for (const l of items) await ctx.reply(...(await cardArgs(l)));
   }
 
   // ---- кнопки владельца ----
+  // Показ актуальной карточки: правим сообщение, из которого нажали; если нельзя — присылаем новую (дубликата объявления/поста это не создаёт).
+  async function refreshCard(ctx: any, l: any) {
+    const c = await ownerCard(l);
+    try { await ctx.editMessageText(c.text, { reply_markup: c.reply_markup }); }
+    catch (e) { if (!isNotModified(e)) await ctx.reply(c.text, { reply_markup: c.reply_markup }).catch(() => {}); }
+  }
+
   bot.callbackQuery(/^price:(\d+)$/, async (ctx) => {
-    await setState(ctx.from.id, 'new_price', { id: Number(ctx.match[1]) });
+    const u = await me(ctx);
+    const id = Number(ctx.match[1]);
+    const l = await getListing(id);
+    if (!l || l.owner_id !== u.id || ['archived', 'blocked', 'rejected'].includes(l.status)) return ctx.answerCallbackQuery({ text: 'Объявление недоступно', show_alert: true });
     await ctx.answerCallbackQuery();
-    await ctx.reply('Новая цена за сутки (тенге):');
+    const prompt = await ctx.reply(
+      `💰 Изменение стоимости аренды\n\n🚕 ${brandDisplay(l.make)} ${l.model}, ${l.year}\nТекущая цена: ${l.price_day ? fmt(l.price_day) + ' ₸/сутки' : 'за сутки не указана'}\n\nВведите новую стоимость за сутки.\nНапример: 16000`,
+      { reply_markup: new InlineKeyboard().text('❌ Отмена', `pc:${id}`) });
+    await setState(ctx.from.id, 'new_price', { id, cardChat: ctx.chat?.id, cardMsg: ctx.callbackQuery.message?.message_id, promptMsg: prompt.message_id });
+  });
+
+  bot.callbackQuery(/^pc:(\d+)$/, async (ctx) => {
+    const id = Number(ctx.match[1]);
+    const claimed = (await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='new_price' AND (data->>'id')::bigint=$2 RETURNING 1`, [ctx.from.id, id]))[0];
+    if (!claimed) {
+      await ctx.answerCallbackQuery({ text: 'Уже неактуально' });
+      return void (await ctx.editMessageReplyMarkup({ reply_markup: new InlineKeyboard() }).catch(() => {}));
+    }
+    await ctx.answerCallbackQuery({ text: 'Отменено' });
+    await ctx.editMessageText('Изменение цены отменено.').catch(() => {});
   });
 
   bot.callbackQuery(/^st:(\d+):(\w+)$/, async (ctx) => {
-    const status = ctx.match[2] as (typeof OWNER_STATUSES)[number];
-    if (!OWNER_STATUSES.includes(status)) return ctx.answerCallbackQuery();
+    const to = ctx.match[2] as (typeof OWNER_STATUSES)[number];
+    if (!OWNER_STATUSES.includes(to)) return ctx.answerCallbackQuery({ text: 'Действие недоступно', show_alert: true });
     const u = await me(ctx);
-    const id = Number(ctx.match[1]);
-    if (!(await setStatus(id, u.id, status))) return ctx.answerCallbackQuery({ text: 'Объявление недоступно', show_alert: true });
-    await enqueueChannelSync(id);
-    const l = await getListing(id);
-    if (l) await ctx.editMessageText(`${listingCaption(l)}\n👁 Просмотров: ${l.views}`, { reply_markup: ownerKeyboard(l) }).catch(() => {});
-    await ctx.answerCallbackQuery({ text: 'Статус обновлён' });
+    const r = await changeOwnerStatus(Number(ctx.match[1]), u.id, to);   // владелец, допустимый переход и постановка синхронизации — одна транзакция
+    if (r.result === 'notfound') return ctx.answerCallbackQuery({ text: 'Объявление недоступно', show_alert: true });
+    if (r.result === 'forbidden') {
+      await ctx.answerCallbackQuery({ text: 'Сейчас так изменить статус нельзя', show_alert: true });
+      return void (await refreshCard(ctx, r.listing));
+    }
+    await ctx.answerCallbackQuery({ text: r.result === 'same' ? `Уже установлен статус «${OWNER_STATUS_TITLE[to]}»` : 'Статус обновлён' });
+    await refreshCard(ctx, r.listing);
   });
 
   bot.callbackQuery(/^del:(\d+)$/, async (ctx) => {
@@ -418,19 +470,31 @@ export function createBot(token: string) {
       }
       case 'new_price': {
         const n = parseMoney(text);
-        if (!n || n <= 0) return ctx.reply('Введите сумму цифрами, например 15000');
+        if (!n || n <= 0 || n > 10_000_000) return ctx.reply(n && n > 10_000_000 ? 'Слишком большая сумма. Введите цену за сутки до 10 000 000, например 16000' : 'Введите сумму цифрами, например 16000');
         const u = await me(ctx);
-        await clearState(ctx.from.id);
-        if (!(await updatePrice(d.id, u.id, n))) return ctx.reply('Объявление не найдено.');
-        await enqueueChannelSync(d.id);
-        return ctx.reply(`Цена обновлена: ${n.toLocaleString('ru-RU')} ₸/сутки`, { reply_markup: mainMenu });
+        // Атомарно «забираем» ввод: параллельный повтор сообщения уже ничего не найдёт.
+        const claimed = (await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='new_price' RETURNING data`, [ctx.from.id]))[0];
+        if (!claimed) return;
+        const sd = claimed.data;
+        let r;
+        try { r = await changePrice(sd.id, u.id, n); }
+        catch (e) { console.error('changePrice', e); await setState(ctx.from.id, 'new_price', sd); return ctx.reply('Не удалось изменить цену. Отправьте сумму ещё раз.'); }
+        if (sd.promptMsg) await ctx.api.editMessageReplyMarkup(ctx.chat.id, sd.promptMsg, { reply_markup: new InlineKeyboard() }).catch(() => {});
+        if (!r) return ctx.reply('Объявление не найдено или недоступно.', { reply_markup: mainMenu });
+        if (!r.changed) return ctx.reply(`Цена уже ${fmt(n)} ₸/сутки — без изменений.`, { reply_markup: mainMenu });
+        // Исходная карточка управления обновляется (статус и клавиатура актуальные); если её нельзя править — присылаем новую.
+        const c = await ownerCard(r.listing);
+        let edited = false;
+        if (sd.cardChat && sd.cardMsg) edited = await ctx.api.editMessageText(sd.cardChat, sd.cardMsg, c.text, { reply_markup: c.reply_markup }).then(() => true, () => false);
+        if (!edited) await ctx.reply(c.text, { reply_markup: c.reply_markup });
+        return ctx.reply(`✅ Цена обновлена: ${fmt(n)} ₸/сутки`, { reply_markup: mainMenu });
       }
       case 'reject_reason': {
         if (!isAdmin(ctx)) return;
         const admin = await me(ctx);
         await clearState(ctx.from.id);
         const ok = await rejectListing(d.id, admin.id, text, bot.api);
-        return ctx.reply(ok ? `❌ #${d.id} отклонено, владелец уведомлён.` : `#${d.id}: уже обработано`);
+        return ctx.reply(ok ? `❌ #${d.id} отклонено.` : `#${d.id}: уже обработано`);
       }
     }
   });

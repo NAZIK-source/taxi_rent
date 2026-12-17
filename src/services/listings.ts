@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { getTelegramId, resolveTelegramUser } from './authIdentities.js';
 import { recordFirstListingLandlord } from './userRoles.js';
 import { UserBlockedError } from './authErrors.js';
+import { enqueueChannelSync } from './channelQueue.js';
 export { UserBlockedError };
 
 export const TAXI_APPS = ['yandex_go', 'indrive', 'other'] as const;
@@ -30,7 +31,14 @@ export const getTelegramIdOfUser = (userId: number): Promise<number | null> => g
 
 /** Приводит марку/модель к единому виду: "toyota  CAMRY" → "Toyota Camry". */
 export function normalizeName(s: string): string {
-  return s.trim().replace(/\s+/g, ' ').toLowerCase().replace(/(^|[\s-])\p{L}/gu, (m) => m.toUpperCase());
+  return brandDisplay(s.trim().replace(/\s+/g, ' ').toLowerCase().replace(/(^|[\s-])\p{L}/gu, (m) => m.toUpperCase()));
+}
+
+/** Марки-аббревиатуры, которые пишутся заглавными. Остальные (Toyota, Hyundai, Kia…) остаются в обычном виде — принудительного UPPER нет. */
+const BRAND_ACRONYMS = new Set(['byd', 'bmw', 'gac', 'gmc', 'mg', 'jac', 'faw', 'gaz', 'uaz', 'vaz', 'zaz', 'baic', 'dfsk', 'saic']);
+/** Для показа: «Byd Destroyer 05» → «BYD Destroyer 05». Работает по целым словам, регистр остальных слов не трогает. */
+export function brandDisplay(s: string): string {
+  return String(s ?? '').replace(/(^|[\s-])([\p{L}]+)(?=$|[\s-])/gu, (m, sep: string, w: string) => (BRAND_ACRONYMS.has(w.toLowerCase()) ? sep + w.toUpperCase() : m));
 }
 
 const TRANSLIT: Record<string, string> = {
@@ -132,27 +140,67 @@ export async function addPhoto(listingId: number, tgFileId: string) {
   await q('INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,$2,$3)', [listingId, tgFileId, pos]);
 }
 
-/** Только владелец может менять своё объявление. Возвращает false, если чужое/не найдено. */
+/**
+ * Смена цены за сутки владельцем. Цена, запись в price_history и задача синхронизации с каналом — одна транзакция:
+ * частичного обновления (цена изменилась, а история/пост — нет) быть не может. Возвращает объявление после изменения,
+ * null — чужое/не найдено/архив/блок. changed=false — цена уже такая (ничего не пишется и в канал не отправляется).
+ */
+export async function changePrice(listingId: number, ownerId: number, priceDay: number): Promise<{ changed: boolean; listing: any } | null> {
+  if (!Number.isInteger(priceDay) || priceDay <= 0 || priceDay > 10_000_000) throw new Error('Некорректная цена');
+  const changed = await withTx(async (tx) => {
+    const cur = (await tx.query(
+      `SELECT price_day, price_week, price_month FROM listings WHERE id=$1 AND owner_id=$2 AND status NOT IN ('archived','blocked') FOR UPDATE`, [listingId, ownerId])).rows[0];
+    if (!cur) return null;
+    if (cur.price_day === priceDay) return false;
+    await tx.query('UPDATE listings SET price_day=$2, updated_at=now() WHERE id=$1', [listingId, priceDay]);
+    await tx.query('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)', [listingId, priceDay, cur.price_week, cur.price_month]);
+    await enqueueChannelSync(listingId, tx);
+    return true;
+  });
+  if (changed === null) return null;
+  return { changed, listing: await getListing(listingId) };
+}
+
+/** Прежний вид: true — цена установлена (или уже была такой), false — чужое/не найдено. */
 export async function updatePrice(listingId: number, ownerId: number, priceDay: number): Promise<boolean> {
-  if (!Number.isInteger(priceDay) || priceDay <= 0) throw new Error('Некорректная цена');
-  const r = await q(
-    `UPDATE listings SET price_day=$3, updated_at=now() WHERE id=$1 AND owner_id=$2 AND status NOT IN ('archived','blocked') RETURNING price_week, price_month`,
-    [listingId, ownerId, priceDay],
-  );
-  if (!r[0]) return false;
-  await q('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)', [listingId, priceDay, r[0].price_week, r[0].price_month]);
-  return true;
+  return (await changePrice(listingId, ownerId, priceDay)) !== null;
 }
 
 /** Владелец может переключать только active/paused/rented. Не одобренное (pending/rejected) менять статусом нельзя. */
 export const OWNER_STATUSES = ['active', 'paused', 'rented'] as const;
+export type OwnerStatus = (typeof OWNER_STATUSES)[number];
 
-export async function setStatus(listingId: number, ownerId: number, status: (typeof OWNER_STATUSES)[number]): Promise<boolean> {
-  const r = await q(
-    `UPDATE listings SET status=$3, updated_at=now() WHERE id=$1 AND owner_id=$2 AND status IN ('active','paused','rented') RETURNING id`,
-    [listingId, ownerId, status],
-  );
-  return r.length > 0;
+/** Допустимые переходы владельца (к одному и тому же статусу «перейти» нельзя). Через pending/rejected/blocked/archived переходов нет — модерацию не обойти. */
+export const OWNER_TRANSITIONS: Record<OwnerStatus, OwnerStatus[]> = {
+  active: ['rented', 'paused'],
+  rented: ['active', 'paused'],
+  paused: ['active', 'rented'],
+};
+
+export type StatusChange = { result: 'changed' | 'same' | 'forbidden' | 'notfound'; listing: any | null };
+
+/**
+ * Смена статуса владельцем в одной транзакции вместе с постановкой синхронизации канала.
+ * same — статус уже такой (устаревшая/повторная кнопка): ничего не пишется. forbidden — переход не разрешён (в т.ч. из pending/rejected/…).
+ */
+export async function changeOwnerStatus(listingId: number, ownerId: number, to: OwnerStatus): Promise<StatusChange> {
+  if (!OWNER_STATUSES.includes(to)) return { result: 'forbidden', listing: null };
+  const r = await withTx(async (tx) => {
+    const cur = (await tx.query(`SELECT status FROM listings WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [listingId, ownerId])).rows[0];
+    if (!cur || cur.status === 'archived') return 'notfound' as const;
+    if (cur.status === to && (OWNER_STATUSES as readonly string[]).includes(cur.status)) return 'same' as const;
+    if (!(OWNER_STATUSES as readonly string[]).includes(cur.status) || !OWNER_TRANSITIONS[cur.status as OwnerStatus].includes(to)) return 'forbidden' as const;
+    await tx.query(`UPDATE listings SET status=$2, updated_at=now() WHERE id=$1`, [listingId, to]);
+    await enqueueChannelSync(listingId, tx);
+    return 'changed' as const;
+  });
+  return { result: r, listing: r === 'notfound' ? null : await getListing(listingId) };
+}
+
+/** Прежний вид (API/тесты): true — статус установлен. Синхронизацию канала ставит сама транзакция. */
+export async function setStatus(listingId: number, ownerId: number, status: OwnerStatus): Promise<boolean> {
+  const r = await changeOwnerStatus(listingId, ownerId, status);
+  return r.result === 'changed' || r.result === 'same';
 }
 
 /** «Удаление» = архив: история цен и источников сохраняется. */
@@ -250,9 +298,9 @@ export async function listByOwner(ownerId: number) {
 export async function getMeta() {
   const [cities, makes] = await Promise.all([
     q('SELECT slug, name FROM cities ORDER BY id'),
-    q(`SELECT a.make, count(*)::int AS n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' GROUP BY a.make ORDER BY n DESC, a.make`),
+    q(`SELECT min(a.make) AS make, count(*)::int AS n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' GROUP BY lower(a.make) ORDER BY n DESC, min(a.make)`),
   ]);
-  return { cities, makes, taxiApps: TAXI_APPS.map((id) => ({ id, name: TAXI_APP_LABEL[id] })) };
+  return { cities, makes: makes.map((m: any) => ({ ...m, make: brandDisplay(m.make) })), taxiApps: TAXI_APPS.map((id) => ({ id, name: TAXI_APP_LABEL[id] })) };
 }
 
 /** Фото отдаётся публично только если объявление опубликовано. Для админки — any=true. */
@@ -270,8 +318,9 @@ export async function getPhoto(photoId: number, any = false) {
  */
 export function toPublic(l: any) {
   const { owner_id: _o, reject_reason: _r, contact_phone, contact_telegram, moderated_by: _m, ...pub } = l;
-  const t = contactTargets(contact_phone, contact_telegram);
-  return { ...pub, contacts: { call: !!t.phone, whatsapp: !!t.phone, telegram: !!t.tg } };
+  // Контакты доступны только у active. У rented/paused флаги false: кнопок связи нет ни на сайте, ни в API (и сервер их всё равно не выдаст).
+  const t = pub.status === 'active' ? contactTargets(contact_phone, contact_telegram) : { phone: null, tg: null };
+  return { ...pub, make: brandDisplay(pub.make), title: brandDisplay(pub.title), contacts: { call: !!t.phone, whatsapp: !!t.phone, telegram: !!t.tg } };
 }
 
 /** Пригодные для перехода контакты: телефон — 10–15 цифр, Telegram — username 5–32 символа [A-Za-z0-9_]. Всё остальное считается «нет». */

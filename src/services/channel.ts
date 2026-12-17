@@ -1,13 +1,16 @@
 import { InlineKeyboard, type Api } from 'grammy';
 import { pool, q } from '../db.js';
 import { config, isPublicHttps } from '../config.js';
-import { getListing, PUBLIC_STATUSES, TAXI_APP_LABEL, TAXI_APPS } from './listings.js';
+import { brandDisplay, getListing, PUBLIC_STATUSES, TAXI_APP_LABEL, TAXI_APPS } from './listings.js';
 
 const STATUS_LABEL: Record<string, string> = {
   active: '🟢 Свободна', rented: '🔴 Занята', paused: '⏸ Пауза', pending: '🕓 На модерации', rejected: '❌ Отклонено',
   blocked: '⛔ Заблокировано',
 };
-const fmt = (n: number | null) => (n == null ? '—' : n.toLocaleString('ru-RU').replace(/ /g, ' '));
+/** Статусы, при которых владелец недоступен для связи: в канале нет телефона и кнопок связи, только ссылки на сайт. */
+export const INACTIVE_PUBLIC = ['rented', 'paused'];
+const CHANNEL_STATUS_LABEL: Record<string, string> = { rented: '🔴 Автомобиль сейчас сдан', paused: '⏸ Объявление приостановлено владельцем' };
+export const fmt = (n: number | null) => (n == null ? '—' : n.toLocaleString('ru-RU').replace(/ /g, ' '));
 const FUEL: Record<string, string> = { petrol: 'Бензин', gas: 'Газ', hybrid: 'Гибрид', diesel: 'Дизель', electric: 'Электро' };
 
 /** Адрес карточки на сайте. Сейчас карточка — /car/?id=<id>. Красивые адреса /<город>/<slug>/<id> пока только редиректятся
@@ -23,9 +26,10 @@ export const CAPTION_MAX = 990;
  * Единый вид публикации: канал, бот и предпросмотр используют одну функцию.
  * forChannel: номер телефона текстом показываем только если CHANNEL_SHOW_PHONE=true (кнопки связи остаются).
  */
-export function listingCaption(l: any, o: { forChannel?: boolean; maxLen?: number } = {}): string {
+export function listingCaption(l: any, o: { forChannel?: boolean; maxLen?: number; noStatus?: boolean } = {}): string {
   const maxLen = o.maxLen ?? CAPTION_MAX;
-  const showPhone = o.forChannel ? config.channelShowPhone : true;
+  // Телефон в канале — только если включён CHANNEL_SHOW_PHONE и объявление active: у занятого/на паузе контактов нет нигде.
+  const showPhone = o.forChannel ? config.channelShowPhone && !INACTIVE_PUBLIC.includes(l.status) : true;
   const prices = [
     l.price_day ? `${fmt(l.price_day)} ₸/сутки` : '',
     l.price_week ? `${fmt(l.price_week)} ₸/неделя` : '',
@@ -35,7 +39,7 @@ export function listingCaption(l: any, o: { forChannel?: boolean; maxLen?: numbe
     .map((a: keyof typeof TAXI_APP_LABEL) => TAXI_APP_LABEL[a]).join(', ');
   const tech = [l.gearbox ? (l.gearbox === 'auto' ? 'Автомат' : 'Механика') : '', l.fuel ? FUEL[l.fuel] : ''].filter(Boolean).join(' · ');
   const head = [
-    `🚕 ${l.make} ${l.model}, ${l.year}`,
+    `🚕 ${brandDisplay(l.make)} ${l.model}, ${l.year}`,
     `📍 ${l.city}`,
     `💰 ${prices}`,
     `🔒 Залог: ${l.deposit ? fmt(l.deposit) + ' ₸' : 'без залога'}`,
@@ -47,9 +51,9 @@ export function listingCaption(l: any, o: { forChannel?: boolean; maxLen?: numbe
     l.delivery ? '🚚 Есть доставка' : '',
   ].filter(Boolean);
   const tail = [
-    STATUS_LABEL[l.status] ?? '',
+    o.noStatus ? '' : (o.forChannel ? CHANNEL_STATUS_LABEL[l.status] : undefined) ?? STATUS_LABEL[l.status] ?? '',
     showPhone && l.contact_phone ? `📞 ${l.contact_phone}` : '',
-    `🆔 #${l.id}`,
+    Number.isInteger(Number(l.id)) && Number(l.id) > 0 ? `🆔 #${l.id}` : '',   // в предпросмотре номера ещё нет — технический «#—» не показываем
   ].filter(Boolean);
 
   // Условия автопарка вставляем в оставшееся место, чтобы подпись никогда не превышала лимит Telegram.
@@ -65,6 +69,13 @@ export function listingCaption(l: any, o: { forChannel?: boolean; maxLen?: numbe
 /** Кнопки связи под постом. Невалидные для Telegram адреса (localhost, не https) в кнопки не попадают. */
 export function contactKeyboard(l: any): InlineKeyboard | undefined {
   const kb = new InlineKeyboard();
+  if (INACTIVE_PUBLIC.includes(l.status)) {
+    // Занято/на паузе: контакты владельца не показываем, ведём в каталог и на карточку.
+    if (!isPublicHttps(config.siteUrl)) return undefined;
+    kb.url('🚕 Найти свободное авто', `${config.siteUrl}/cars/`);
+    if (Number.isInteger(Number(l.id)) && Number(l.id) > 0) kb.row().url('🌐 На сайте', listingUrl(l));
+    return kb;
+  }
   let rowItems = 0;
   const tg = l.contact_telegram ? String(l.contact_telegram).replace(/^@/, '') : '';
   const wa = l.contact_phone ? String(l.contact_phone).replace(/\D/g, '') : '';
@@ -118,8 +129,10 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
   const reply_markup = contactKeyboard(l);
   if (post) {
     try {
-      if (post.has_photo) await api.editMessageCaption(post.chat_id, post.message_id, { caption, reply_markup });
-      else await api.editMessageText(post.chat_id, post.message_id, caption, { reply_markup });
+      // При правке пустая клавиатура явно СНИМАЕТ прежние кнопки (если новых нет, например кнопки связи у занятого авто).
+      const editMarkup = reply_markup ?? new InlineKeyboard();
+      if (post.has_photo) await api.editMessageCaption(post.chat_id, post.message_id, { caption, reply_markup: editMarkup });
+      else await api.editMessageText(post.chat_id, post.message_id, caption, { reply_markup: editMarkup });
       return 'edited';
     } catch (e) {
       if (notModified(e)) return 'noop';
@@ -139,4 +152,10 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
     [listingId, msg.chat.id, msg.message_id, !!photo],
   );
   return 'posted';
+}
+
+/** Публичная ссылка на пост в канале: только если канал задан как @username (у закрытых каналов публичной ссылки нет). */
+export function channelPostUrl(post: { message_id: number | string } | null | undefined): string | null {
+  const m = /^@([A-Za-z][A-Za-z0-9_]{4,31})$/.exec(String(config.channelId ?? ''));
+  return m && post && Number(post.message_id) > 0 ? `https://t.me/${m[1]}/${Number(post.message_id)}` : null;
 }

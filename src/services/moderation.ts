@@ -35,7 +35,9 @@ export async function approveListing(id: number, actorId: number, api?: Api): Pr
     return r.owner_id as number;
   });
   if (owner === null) return false;
-  await notifyUser(api, owner, `✅ Объявление #${id} одобрено и опубликовано.`);
+  // Владелец, одобряющий своё объявление (он же админ), уже видит подтверждение в интерфейсе модерации — второе такое же сообщение не шлём.
+  // Остальные получатели (владелец-не-модератор) уведомляются как раньше.
+  if (owner !== actorId) await notifyUser(api, owner, `✅ Объявление #${id} одобрено и опубликовано.`);
   return true;
 }
 
@@ -49,7 +51,7 @@ export async function rejectListing(id: number, actorId: number, reason: string,
     return r.owner_id as number;
   });
   if (owner === null) return false;
-  await notifyUser(api, owner, `❌ Объявление #${id} отклонено.\nПричина: ${reason}\nИсправьте и добавьте заново: /add`);
+  if (owner !== actorId) await notifyUser(api, owner, `❌ Объявление #${id} отклонено.\nПричина: ${reason}\nИсправьте и добавьте заново: /add`);
   return true;
 }
 
