@@ -17,6 +17,8 @@ const store = new Map<number, Msg[]>();           // chat_id → сообщен�
 let mid = 100, uid = 1, msgId = 1000;
 let delayFn: ((method: string, payload: any, n: number) => number) | null = null;
 let failEditText = false;
+let failSend: ((payload: any) => boolean) | null = null;     // настоящий отказ sendMessage (ошибка Telegram, а не задержка)
+let sendAttempts: string[] = [];
 /** Управляемый барьер: вызов API, подошедший под условие, замораживается до release() — порядок событий задаётся явно, без sleep. */
 let gate: ((method: string, payload: any) => Promise<void> | null) | null = null;
 function barrier(match: (method: string, payload: any) => boolean) {
@@ -38,6 +40,8 @@ bot.api.config.use(async (_p, method, payload: any) => {
   const chatId = payload.chat_id;
   const list = store.get(chatId) ?? []; store.set(chatId, list);
   if (method === 'sendMessage') {
+    if (/Загружено/.test(String(payload.text))) sendAttempts.push(String(payload.text));
+    if (failSend?.(payload)) return { ok: false, error_code: 500, description: 'Internal Server Error' } as any;
     const m = { id: ++mid, text: String(payload.text), markup: payload.reply_markup }; list.push(m); log.push(`send:${m.id}`);
     return { ok: true, result: { message_id: m.id, chat: { id: chatId, type: 'private' }, date: 0 } } as any;
   }
@@ -92,7 +96,7 @@ async function expectVisible(id: number, want: string) {
 const album = (id: number, mg: string, n: number, base: number) => Array.from({ length: n }, (_, i) => photoUpd(id, `${mg}${i + 1}`, mg, base + i));
 
 before(async () => { await resetDb(); });
-beforeEach(() => { delayFn = null; gate = null; failEditText = false; log.length = 0; if (tuning) tuning.settleMs = 30; });
+beforeEach(() => { delayFn = null; gate = null; failEditText = false; failSend = null; sendAttempts = []; log.length = 0; if (tuning) tuning.settleMs = 30; });
 const idle = async () => { await (bot as any).albumIdle?.(); };
 after(async () => { await q(`DELETE FROM bot_state WHERE tg_id > 920000`); await pool.end(); });
 
@@ -346,4 +350,102 @@ test('запоздавшая правка «2 из 3» завершается П
   assert.match(visible(id).filter((t) => /Загружено/.test(t)).at(-1)!, /3 из 3/);
   b.release(); await slow; await idle();                              // застрявшая правка «2 из 3» применяется позже
   await expectVisible(id, EXPECT[3]);
+});
+
+// ---------- Запасная отправка: гонки версий (ревью c50a70e) ----------
+const albumRow = async (id: number, mg: string) => (await q(`SELECT data FROM bot_state WHERE tg_id=$1`, [id]))[0]?.data?.albums?.[mg] as { rev: number; shown: number; msg: number | null; fb?: number; sending?: number | null };
+const live = (id: number) => (store.get(id) ?? []).filter((m) => /Загружено/.test(m.text) && !/^📷 Фотографии автомобиля/.test(m.text));
+const buttons = (m: { markup: any }) => ((m.markup?.inline_keyboard ?? []) as any[]).flat().length;
+
+test('Сценарий 1: однократный отказ правки; запасная «2 из 3» застряла, третье фото показано правкой — устаревшая отправка удаляется', async () => {
+  const id = await draft();
+  await send(photoUpd(id, 'Q1', 'QA', 11000));                            // «1 из 3»
+  failEditText = true;
+  const b = barrier((m, p) => m === 'sendMessage' && /2 из 3/.test(String(p.text)));
+  await send(photoUpd(id, 'Q2', 'QA', 11001));                            // правка упала → запасная отправка «2 из 3» началась и ждёт
+  await b.reached;
+  failEditText = false;
+  await send(photoUpd(id, 'Q3', 'QA', 11002));                            // правка исходного сообщения прошла: «3 из 3»
+  b.release(); await idle();
+  assert.deepEqual(statuses(id), [EXPECT[3]], `видно: ${JSON.stringify(visible(id))}`);
+  const a = await albumRow(id, 'QA');
+  assert.equal(a.rev, 3); assert.equal(a.shown, 3);
+  assert.equal(live(id).length, 1); assert.equal(live(id)[0].id, a.msg, 'msg указывает на видимое актуальное сообщение');
+  assert.equal(buttons(live(id)[0]), 1);
+  assert.deepEqual(await photosOf(id), ['Q1', 'Q2', 'Q3']);
+});
+
+test('Сценарий 2: постоянный отказ правки; следующая попытка не получила право — после завершения первой отправки итог всё равно доставляется', async () => {
+  const id = await draft();
+  await send(photoUpd(id, 'R1', 'RA', 11100));
+  failEditText = true;
+  const b = barrier((m, p) => m === 'sendMessage' && /2 из 3/.test(String(p.text)));
+  await send(photoUpd(id, 'R2', 'RA', 11101));
+  await b.reached;
+  await send(photoUpd(id, 'R3', 'RA', 11102));
+  await sleep((tuning?.settleMs ?? 700) * 4);                             // окно ожидания для «3 из 3» прошло, аренда занята отправкой «2 из 3»
+  b.release(); await idle();
+  assert.equal(statuses(id).at(-1), EXPECT[3], `видно: ${JSON.stringify(visible(id))}`);
+  assert.deepEqual(statuses(id), [EXPECT[3]], 'устаревшие сообщения убраны, одно актуальное');
+  const a = await albumRow(id, 'RA');
+  assert.equal(a.rev, 3); assert.equal(a.shown, 3); assert.equal(live(id)[0].id, a.msg);
+  assert.equal(sendAttempts.filter((t) => /2 из 3/.test(t)).length, 1, 'нет повторов');
+});
+
+test('настоящий отказ sendMessage: ограниченное число попыток, версия не помечается показанной; после восстановления Telegram итог доставляется', async () => {
+  let id = await draft();
+  await send(photoUpd(id, 'F1', 'FA', 11200));
+  failEditText = true; failSend = () => true;
+  await send(photoUpd(id, 'F2', 'FA', 11201));
+  await sleep((tuning?.settleMs ?? 700) * 8); await idle();
+  assert.ok(sendAttempts.filter((t) => /2 из 3/.test(t)).length <= 3, `попыток: ${sendAttempts.length}`);
+  const a = await albumRow(id, 'FA');
+  assert.equal(a.rev, 2); assert.equal(a.shown, 1, 'не показанная версия не отмечена');
+  assert.ok(!a.sending, 'аренда снята');
+  assert.equal(statuses(id).length, 1, 'видно только исходное сообщение, лишнего нет');
+  assert.deepEqual(await photosOf(id), ['F1', 'F2']);
+
+  failSend = null; failEditText = false; sendAttempts = [];
+  id = await draft();                                                       // два сбоя, затем успех
+  await send(photoUpd(id, 'G1', 'GA', 11300));
+  failEditText = true; let k = 0; failSend = () => ++k <= 2;
+  await send(photoUpd(id, 'G2', 'GA', 11301));
+  await sleep((tuning?.settleMs ?? 700) * 8); await idle();
+  assert.deepEqual(statuses(id), [EXPECT[2]]);
+  const g = await albumRow(id, 'GA'); assert.equal(g.shown, 2); assert.equal(live(id)[0].id, g.msg);
+});
+
+test('длинные интервалы между фото (больше окна ожидания) при постоянном отказе правки: итог верный, одно сообщение, лимит попыток не исчерпывается', async () => {
+  for (const n of [4, 10]) {
+    const id = await draft();
+    failEditText = true;
+    for (const u of album(id, `LG${n}`, n, 11400 + n * 10)) { await send(u); await sleep((tuning?.settleMs ?? 700) * 2.5); await idle(); }
+    assert.deepEqual(statuses(id), [want(n)], `n=${n}: ${JSON.stringify(statuses(id))}`);
+    const a = await albumRow(id, `LG${n}`); assert.equal(a.shown, a.rev); assert.equal(live(id)[0].id, a.msg);
+    assert.equal(buttons(live(id)[0]), 1);
+  }
+});
+
+test('отмена черновика во время задержанной запасной отправки: отправленное сообщение удаляется, версия нового состояния не затрагивается', async () => {
+  const id = await draft();
+  await send(photoUpd(id, 'X1', 'XA', 11500));
+  failEditText = true;
+  const b = barrier((m, p) => m === 'sendMessage' && /2 из 3/.test(String(p.text)));
+  await send(photoUpd(id, 'X2', 'XA', 11501));
+  await b.reached;
+  await send(cmd(id, '/cancel'));
+  b.release(); await idle();
+  assert.ok(!statuses(id).some((t) => /2 из 3/.test(t)), `видно: ${JSON.stringify(statuses(id))}`);
+  assert.equal(await stepOf(id), undefined);
+});
+
+test('повторы ограничены: после устаревшей отправки новая попытка делается только пока актуальная версия не показана', async () => {
+  const id = await draft();
+  await send(photoUpd(id, 'H1', 'HA', 11600));
+  failEditText = true;
+  for (const u of album(id, 'HA', 3, 11601).slice(1)) await send(u);
+  await sleep((tuning?.settleMs ?? 700) * 6); await idle();
+  const before = sendAttempts.length;
+  await sleep((tuning?.settleMs ?? 700) * 6); await idle();
+  assert.equal(sendAttempts.length, before, 'после доставки итога новых отправок нет');
 });

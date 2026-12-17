@@ -125,13 +125,34 @@ export async function markAlbumShown(tgId: number, mg: string, rev: number, draf
   await mutateAlbum(tgId, mg, draftId, ['photos', 'preview'], (a) => { a.shown = Math.max(a.shown ?? 0, rev); });
 }
 
-const MAX_FALLBACKS = 3;
+const MAX_FALLBACKS = 12;      // страховка от бесконечных повторов; прежнее запасное сообщение при замене удаляется, спама нет
 /** Запасная отправка итога: для ещё не показанной версии, не более MAX_FALLBACKS на альбом, одним обработчиком (аренда). Версия «показана» отмечается после отправки. */
 export async function claimAlbumFallback(tgId: number, mg: string, draftId: string | null, rev: number): Promise<boolean> {
   return !!(await mutateAlbum(tgId, mg, draftId, ['photos'], (a) => {
     if ((a.fb ?? 0) >= MAX_FALLBACKS || (a.shown ?? 0) >= rev || !leaseFree(a)) return false;
     a.sending = Date.now();
   }));
+}
+
+export type FallbackAdopt = { result: 'adopted' | 'stale' | 'gone'; prevMsg: number | null; cur: ReturnType<typeof counters> };
+/**
+ * Итог запасной отправки версии `rev` под блокировкой: только свежая версия становится «видимым сообщением» альбома
+ * (msg, shown = rev). Запоздавшая (rev меньше текущей) НЕ подменяет указатель — вызывающий её удаляет. Аренда снимается всегда.
+ */
+export async function adoptFallback(tgId: number, mg: string, o: { draftId: string | null; msg: number; rev: number }): Promise<FallbackAdopt> {
+  return withTx(async (tx) => {
+    const row = (await tx.query(`SELECT step, data FROM bot_state WHERE tg_id=$1 FOR UPDATE`, [tgId])).rows[0];
+    const d = row?.data as Record<string, any> | undefined;
+    const a = d?.albums?.[mg] as Album | undefined;
+    if (!row || !d || !a || (d.draftId ?? null) !== o.draftId) return { result: 'gone', prevMsg: null, cur: null } as FallbackAdopt;
+    a.sending = null;
+    let result: FallbackAdopt['result'] = 'stale', prevMsg: number | null = null;
+    if (row.step === 'photos' && o.rev >= (a.rev ?? 0)) {
+      prevMsg = a.msg; a.msg = o.msg; a.shown = o.rev; a.fb = (a.fb ?? 0) + 1; result = 'adopted';
+    } else if (row.step !== 'photos') result = 'gone';
+    await tx.query(`UPDATE bot_state SET data=$2 WHERE tg_id=$1`, [tgId, d]);
+    return { result, prevMsg, cur: counters(d, mg, row.step) };
+  });
 }
 
 function counters(d: Record<string, any>, mg: string, step?: string) {

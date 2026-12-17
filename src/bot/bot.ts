@@ -17,7 +17,7 @@ import { startMessage } from './authNotice.js';
 import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
-import { addDraftPhoto, albumCounters, albumTuning, claimAlbumFallback, claimAlbumSend, markAlbumShown, finishPhotos, releaseAlbumSend, setAlbumMessage } from '../services/draftPhotos.js';
+import { addDraftPhoto, albumCounters, adoptFallback, albumTuning, claimAlbumFallback, claimAlbumSend, markAlbumShown, finishPhotos, releaseAlbumSend, setAlbumMessage } from '../services/draftPhotos.js';
 import { advanceStep, toggleOpt } from '../services/wizard.js';
 import { cityKb, fuelKb, FUELS, gearKb, GEARS, optsKb, photoKb } from './wizardKb.js';
 import { activeDraftStep, claimPriceInput, restorePriceInput } from '../services/botState.js';
@@ -452,20 +452,28 @@ export function createBot(token: string) {
   /** Для тестов: дождаться отложенных запасных отправок. */
   (bot as any).albumIdle = async () => { while (albumPending.size) await Promise.all([...albumPending]); };
 
-  // Запасное сообщение, если итог нельзя отредактировать: с задержкой «пока поток фото не затих», один раз на итоговую версию.
-  // Окно ожидания не блокирует обработку следующих апдейтов (отдельная отложенная задача).
-  function scheduleAlbumFallback(api: any, chatId: number, uid: number, mg: string, draftId: string | null, rev: number) {
+  // Запасное сообщение, если итог нельзя отредактировать: с задержкой «пока поток фото не затих», для актуальной версии.
+  // Окно ожидания не блокирует обработку следующих апдейтов (отдельная отложенная задача). После отправки версия перепроверяется:
+  // запоздавшее сообщение устаревшей версии удаляется и не подменяет актуальное; если актуальная версия ещё не показана — новая попытка.
+  function scheduleAlbumFallback(api: any, chatId: number, uid: number, mg: string, draftId: string | null, rev: number, chain = 0) {
+    const retry = (nextRev: number, c: number) => { if (c < 12) scheduleAlbumFallback(api, chatId, uid, mg, draftId, nextRev, c); };
     const job = (async () => {
       await new Promise((r) => setTimeout(r, albumTuning.settleMs));
       const c = await albumCounters(uid, mg);
       if (!c || c.draftId !== draftId || c.step !== 'photos' || c.rev !== rev) return;     // пришли новые фото — ими займётся их обработчик
       if (c.shown >= c.rev) return;
-      if (!(await claimAlbumFallback(uid, mg, draftId, rev))) return;
-      try {
-        const m = await api.sendMessage(chatId, albumText(c, photoLimit()), { reply_markup: photoKb(draftId ?? '', false) });
-        const ok = await setAlbumMessage(uid, mg, m.message_id, { draftId, shownRev: rev, fallback: true });
-        if (!ok) await neutralize(api, chatId, m.message_id);            // за время отправки черновик сменился/отменён
-      } catch (e) { console.error('album.fallback', safeErr(e)); await releaseAlbumSend(uid, mg, draftId); }
+      if (!(await claimAlbumFallback(uid, mg, draftId, rev))) return;                      // занято: по завершении занявший сам перепроверит версию
+      let m: { message_id: number };
+      try { m = await api.sendMessage(chatId, albumText(c, photoLimit()), { reply_markup: photoKb(draftId ?? '', false) }); }
+      catch (e) { console.error('album.fallback', safeErr(e)); await releaseAlbumSend(uid, mg, draftId); if (chain < 2) retry(rev, chain + 1); return; }
+      const r = await adoptFallback(uid, mg, { draftId, msg: m.message_id, rev });
+      if (r.result === 'gone') return void (await neutralize(api, chatId, m.message_id));        // отмена/предпросмотр/другой черновик
+      if (r.result === 'stale') {                                                              // за время отправки версия устарела
+        await neutralize(api, chatId, m.message_id);
+        if (r.cur && r.cur.shown < r.cur.rev) retry(r.cur.rev, chain + 1);
+        return;
+      }
+      if (r.prevMsg && r.prevMsg !== m.message_id) await safe('album.prev', () => api.deleteMessage(chatId, r.prevMsg!));   // остаётся одно актуальное сообщение
     })().catch((e) => console.error('album.fallback', safeErr(e))).finally(() => { albumPending.delete(job); });
     albumPending.add(job);
   }
