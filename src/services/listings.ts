@@ -270,7 +270,15 @@ export async function getPhoto(photoId: number, any = false) {
  */
 export function toPublic(l: any) {
   const { owner_id: _o, reject_reason: _r, contact_phone, contact_telegram, moderated_by: _m, ...pub } = l;
-  return { ...pub, contacts: { call: !!contact_phone, whatsapp: !!contact_phone, telegram: !!contact_telegram } };
+  const t = contactTargets(contact_phone, contact_telegram);
+  return { ...pub, contacts: { call: !!t.phone, whatsapp: !!t.phone, telegram: !!t.tg } };
+}
+
+/** Пригодные для перехода контакты: телефон — 10–15 цифр, Telegram — username 5–32 символа [A-Za-z0-9_]. Всё остальное считается «нет». */
+export function contactTargets(phone: string | null | undefined, telegram: string | null | undefined): { phone: string | null; tg: string | null } {
+  const digits = String(phone ?? '').replace(/\D/g, '');
+  const tg = String(telegram ?? '').trim().replace(/^@/, '');
+  return { phone: /^[0-9]{10,15}$/.test(digits) ? digits : null, tg: /^[A-Za-z0-9_]{5,32}$/.test(tg) ? tg : null };
 }
 
 const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|telegram|curl|wget|python|headless/i;
@@ -299,13 +307,13 @@ export async function getContactLink(listingId: number, raw: unknown): Promise<{
   const l = (await q<{ contact_phone: string | null; contact_telegram: string | null }>(
     `SELECT contact_phone, contact_telegram FROM listings WHERE id=$1 AND status='active'`, [listingId]))[0];
   if (!l) return null;
-  const digits = (l.contact_phone ?? '').replace(/\D/g, '');
-  const tg = (l.contact_telegram ?? '').replace(/^@/, '');
+  const { phone: digits, tg } = contactTargets(l.contact_phone, l.contact_telegram);
   const url = r.kind === 'call' && digits ? `tel:+${digits}`
     : r.kind === 'whatsapp' && digits ? `https://wa.me/${digits}`
     : r.kind === 'telegram' && tg ? `https://t.me/${tg}` : null;
   if (!url) return null;
-  await q('INSERT INTO contact_events (listing_id, kind, visit_id) VALUES ($1,$2,$3)', [listingId, r.kind, r.visitId ?? null]);
+  // visit_id сохраняем, только если такой визит существует: чужой/устаревший UUID не должен ломать выдачу контакта (FK → 500).
+  await q('INSERT INTO contact_events (listing_id, kind, visit_id) VALUES ($1,$2,(SELECT id FROM visits WHERE id=$3::uuid))', [listingId, r.kind, r.visitId ?? null]);
   return { kind: r.kind, url };
 }
 

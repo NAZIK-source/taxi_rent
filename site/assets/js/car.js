@@ -1,4 +1,5 @@
 import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js';
+import { createContactAction } from './contact.js';
 import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js';
 
 initChrome();
@@ -55,27 +56,30 @@ function contactButtons(l, cls) {
     ['whatsapp', 'WhatsApp', 'btn btn-wa', l.contacts.whatsapp],
     ['telegram', 'Telegram', 'btn btn-tg', l.contacts.telegram],
   ];
-  return defs.filter((d) => d[3]).map(([kind, label, c]) => h('button', { class: `${c} ${cls}`, type: 'button', 'data-kind': kind, onclick: (e) => contact(kind, e.currentTarget) }, label));
+  return defs.filter((d) => d[3]).map(([kind, label, c]) => h('button', { class: `${c} ${cls}`, type: 'button', 'data-kind': kind, onclick: () => { contact(kind); } }, label));
 }
 
-let busy = false;
-async function contact(kind, btn) {
-  if (busy) return;
-  busy = true; const prev = btn.textContent; btn.disabled = true; btn.textContent = 'Открываем…';
-  document.querySelectorAll('.cerr').forEach((n) => n.remove());
-  try {
-    const r = await getContact(id, kind);
-    closeSheet();
-    if (r.url.startsWith('tel:')) location.href = r.url;
-    else if (!window.open(r.url, '_blank', 'noopener')) location.href = r.url;
-  } catch (e) {
-    const msg = e instanceof ApiError && e.status === 429 ? 'Слишком много обращений. Попробуйте через несколько минут.'
-      : e instanceof ApiError && e.status === 404 ? 'Этот способ связи сейчас недоступен.' : 'Не удалось получить контакт. Попробуйте ещё раз.';
-    const box = btn.closest('.contacts, .sheet-list') || document.getElementById('contacts');
+// Одно нажатие = один запрос контакта и одна навигация в этой вкладке (без window.open: он при noopener возвращает null
+// даже после успешного открытия и давал вторую навигацию). Пока идёт обращение, все кнопки связи отключены.
+const LABEL = { call: 'Позвонить', whatsapp: 'WhatsApp', telegram: 'Telegram' };
+const cbtns = () => [...document.querySelectorAll('.cbtn')];
+const contact = createContactAction({
+  fetchContact: (kind) => getContact(id, kind),
+  navigate: (url) => location.assign(url),
+  onStart: (kind) => {
+    document.querySelectorAll('.cerr').forEach((n) => n.remove());
+    cbtns().forEach((b) => { b.disabled = true; if (b.dataset.kind === kind) b.textContent = 'Открываем…'; });
+  },
+  onEnd: () => cbtns().forEach((b) => { b.disabled = false; b.textContent = LABEL[b.dataset.kind] || b.textContent; }),
+  onNavigated: () => closeSheet(),
+  onError: (msg) => {
+    const box = document.querySelector('.sheet-list') || document.getElementById('contacts');
     box && box.append(h('p', { class: 'err cerr', role: 'alert' }, msg));
     toast(msg);
-  } finally { btn.disabled = false; btn.textContent = prev; busy = false; }
-}
+  },
+});
+// Возврат кнопкой «Назад» из восстановленной страницы (bfcache): кнопки снова доступны.
+window.addEventListener('pageshow', (e) => { if (e.persisted) contact.reset(); });
 
 function render(l) {
   const title = l.title || `${l.make} ${l.model} ${l.year}`;
