@@ -7,14 +7,25 @@ import { resetDb } from './helpers.js';
 import { cityKb, gearKb, fuelKb, optsKb, pickBtn, toggleBtn } from '../src/bot/wizardKb.js';
 
 let mid = 100, uid = 1, failMarkup = false, delayMarkup = 0;
+/** Управляемый барьер: подходящий вызов API замораживается до release(); применённая клавиатура сообщения хранится в `shownKb` (что видит пользователь). */
+let gate: ((method: string, payload: any) => Promise<void> | null) | null = null;
+const shownKb = new Map<string, any>();
+function barrier(match: (method: string, payload: any) => boolean) {
+  let release!: () => void, reachedRes!: () => void; let used = false;
+  const released = new Promise<void>((r) => { release = r; }); const reached = new Promise<void>((r) => { reachedRes = r; });
+  gate = (m, p) => { if (used || !match(m, p)) return null; used = true; reachedRes(); return released; };
+  return { reached, release };
+}
 const calls: { method: string; payload: any }[] = [];
 const bot = createBot('123456:FAKE_TOKEN_FOR_TESTS');
 (bot as any).botInfo = { id: 1, is_bot: true, first_name: 'T', username: 'tr_bot', can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false };
 bot.api.config.use(async (_p, method, payload: any) => {
   calls.push({ method, payload });
+  const g = gate?.(method, payload); if (g) await g;
   if (method === 'editMessageReplyMarkup') {
     if (delayMarkup) await new Promise((r) => setTimeout(r, delayMarkup));
     if (failMarkup) return { ok: false, error_code: 400, description: 'Bad Request: message is not modified' } as any;
+    shownKb.set(`${payload.chat_id}:${payload.message_id}`, payload.reply_markup);
   }
   if (method.startsWith('send')) return { ok: true, result: { message_id: ++mid, chat: { id: payload.chat_id, type: 'private' }, date: 0 } } as any;
   return { ok: true, result: true } as any;
@@ -33,7 +44,7 @@ let N = 930000;
 async function at(step: string, extra: object = {}) {
   const id = ++N;
   await q(`INSERT INTO bot_state (tg_id, step, data) VALUES ($1,$2,$3)`, [id, step, { make: 'Toyota', model: 'Camry', year: 2020, draftId: 'dr-' + id, ...extra }]);
-  calls.length = 0; failMarkup = false; delayMarkup = 0;
+  calls.length = 0; failMarkup = false; delayMarkup = 0; gate = null; shownKb.clear();
   return id;
 }
 before(async () => { await resetDb(); });
@@ -136,4 +147,35 @@ test('параллельные переключения при задержка�
   await Promise.all(['nodp', 'buyout', 'delivery'].map((k) => send(cb(id, `opt:${k}:${d}`))));
   const fin = (lastMarkup().payload.reply_markup.inline_keyboard as any[]).flat().map((b) => b.text);
   assert.ok(fin.includes('✅ Без первоначального взноса') && fin.includes('✅ Возможен выкуп') && fin.includes('✅ Есть доставка'));
+});
+
+const shownLabels = (id: number) => ((shownKb.get(`${id}:7`)?.inline_keyboard ?? []) as any[]).flat().map((b: any) => b.text);
+
+test('P4: запоздавшая правка клавиатуры после «Дальше» не возвращает «Дальше» и устаревший выбор', async () => {
+  const id = await at('opts'); const d = await draftOf(id);
+  const b = barrier((m, p) => m === 'editMessageReplyMarkup');
+  const slow = send(cb(id, `opt:nodp:${d}`));                      // его правка клавиатуры застряла в сети
+  await b.reached;
+  await send(cb(id, `opt:delivery:${d}`));                         // «Есть доставка»
+  await send(cb(id, `opt:done:${d}`));                             // «Дальше»: итоговая клавиатура показана
+  assert.ok(shownLabels(id).includes('✅ Есть доставка') && !shownLabels(id).includes('Дальше ➡️'));
+  b.release(); await slow;                                         // застрявшая правка приходит ПОСЛЕ
+  const l = shownLabels(id);
+  assert.equal((await st(id)).step, 'gearbox'); assert.equal((await st(id)).data.delivery, true);
+  assert.ok(l.includes('✅ Есть доставка') && l.includes('✅ Без первоначального взноса'), `экран: ${JSON.stringify(l)}`);
+  assert.ok(!l.includes('Дальше ➡️'), 'кнопка «Дальше» не вернулась');
+});
+
+test('P4: то же, если черновик отменён/заменён до завершения запоздавшей правки; быстрые повторные нажатия', async () => {
+  const id = await at('opts'); const d = await draftOf(id);
+  const b = barrier((m, p) => m === 'editMessageReplyMarkup');
+  const slow = send(cb(id, `opt:buyout:${d}`));
+  await b.reached;
+  await send(cb(id, `opt:buyout:${d}`)); await send(cb(id, `opt:app.indrive:${d}`)); await send(cb(id, `opt:app.indrive:${d}`)); await send(cb(id, `opt:nodp:${d}`));
+  await send(cb(id, `opt:done:${d}`));
+  await q(`DELETE FROM bot_state WHERE tg_id=$1`, [id]);          // /cancel
+  b.release(); await slow;
+  const l = shownLabels(id);
+  assert.deepEqual(l.filter((x) => x.startsWith('✅')), ['✅ Без первоначального взноса'], `экран: ${JSON.stringify(l)}`);   // выбран только он; повторные нажатия сняли остальное
+  assert.ok(!l.includes('Дальше ➡️'));
 });

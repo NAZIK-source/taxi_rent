@@ -17,7 +17,7 @@ import { startMessage } from './authNotice.js';
 import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
-import { addDraftPhoto, albumCounters, claimAlbumFallback, claimAlbumSend, markAlbumShown, finishPhotos, releaseAlbumSend, setAlbumMessage } from '../services/draftPhotos.js';
+import { addDraftPhoto, albumCounters, albumTuning, claimAlbumFallback, claimAlbumSend, markAlbumShown, finishPhotos, releaseAlbumSend, setAlbumMessage } from '../services/draftPhotos.js';
 import { advanceStep, toggleOpt } from '../services/wizard.js';
 import { cityKb, fuelKb, FUELS, gearKb, GEARS, optsKb, photoKb } from './wizardKb.js';
 import { activeDraftStep, claimPriceInput, restorePriceInput } from '../services/botState.js';
@@ -317,6 +317,15 @@ export function createBot(token: string) {
     try { await ctx.editMessageReplyMarkup({ reply_markup: kb }); }
     catch (e) { if (!isNotModified(e)) console.error(label, safeErr(e)); }   // выбор уже сохранён; ошибка обновления клавиатуры его не теряет
   };
+  // Итог выбора условий после «Дальше» (в памяти процесса, ненадолго): нужен, чтобы запоздавшая правка клавиатуры исправила себя,
+  // даже если черновик уже отменён или заменён.
+  const finalOpts = new Map<string, { draftId: string; data: Record<string, any>; at: number }>();
+  const finalKey = (ctx: any) => `${ctx.chat?.id}:${ctx.callbackQuery?.message?.message_id}`;
+  const rememberFinalOpts = (ctx: any, draftId: string, data: Record<string, any>) => {
+    const now = Date.now();
+    for (const [k, v] of finalOpts) if (now - v.at > 10 * 60_000) finalOpts.delete(k);
+    finalOpts.set(finalKey(ctx), { draftId, data: { apps: data.apps, nodp: data.nodp, buyout: data.buyout, delivery: data.delivery }, at: now });
+  };
   const ack = (ctx: any, text?: string) => safe('wizard.ack', () => ctx.answerCallbackQuery(text ? { text } : undefined));
 
   const askGear = (ctx: any, id: string) => ctx.reply('Коробка передач?', { reply_markup: gearKb(id) });
@@ -372,19 +381,25 @@ export function createBot(token: string) {
       const d = await advanceStep(uid, draftId, 'opts', 'gearbox', () => {});
       if (!d) return void (await ack(ctx, STALE_BTN));
       await ack(ctx);
+      rememberFinalOpts(ctx, draftId, d);
       await tryMarkup(ctx, optsKb(d, draftId, true), 'wizard.opts.markup');   // выбор остаётся видимым, «Дальше» убирается
       return void (await safe('wizard.reply', () => askGear(ctx, draftId)));
     }
     const d = await toggleOpt(uid, draftId, key);
     if (!d) return void (await ack(ctx, STALE_BTN));
     await ack(ctx);
-    // Показываем состояние ИЗ БД и перепроверяем после правки: поздний (устаревший) ответ не затрёт более новый выбор
+    // Показываем состояние ИЗ БД и перепроверяем после каждой правки: запоздавший (устаревший) ответ Telegram не должен остаться последним.
+    // Если шаг уже завершён («Дальше») или черновик сменился — восстанавливаем ФИНАЛЬНУЮ клавиатуру (без «Дальше»), а не активную.
     let shown = JSON.stringify([d.apps, d.nodp, d.buyout, d.delivery]);
-    let cur: Record<string, any> | null = d;
-    for (let i = 0; i < 5 && cur; i++) {
+    let cur: Record<string, any> = d;
+    for (let i = 0; i < 6; i++) {
       await tryMarkup(ctx, optsKb(cur, draftId), 'wizard.opts.markup');
       const st = await getState(uid);
-      if (!st || st.data.draftId !== draftId || st.step !== 'opts') return;
+      if (!st || st.data.draftId !== draftId || st.step !== 'opts') {
+        const fin = finalOpts.get(finalKey(ctx))?.draftId === draftId ? finalOpts.get(finalKey(ctx))!.data : (st && st.data.draftId === draftId ? st.data : cur);
+        await tryMarkup(ctx, optsKb(fin, draftId, true), 'wizard.opts.markup');
+        return;
+      }
       const now = JSON.stringify([st.data.apps, st.data.nodp, st.data.buyout, st.data.delivery]);
       if (now === shown) return;
       shown = now; cur = st.data;
@@ -427,39 +442,79 @@ export function createBot(token: string) {
 
   // Обновление итогового сообщения альбома: текст ВСЕГДА строится из БД; после правки версия перепроверяется, поэтому устаревший
   // ответ параллельного запроса не может остаться последним. Если сообщение нельзя изменить — одно запасное сообщение (без спама).
+  // Сообщение стало лишним (отмена, предпросмотр, другой черновик): удаляем именно его, а если нельзя — убираем кнопки.
+  async function neutralize(api: any, chatId: number, msgId: number) {
+    try { await api.deleteMessage(chatId, msgId); return; }
+    catch (e) { console.error('album.delete', safeErr(e)); }
+    await safe('album.neutralize', () => api.editMessageReplyMarkup(chatId, msgId, { reply_markup: new InlineKeyboard() }));
+  }
+  const albumPending = new Set<Promise<void>>();
+  /** Для тестов: дождаться отложенных запасных отправок. */
+  (bot as any).albumIdle = async () => { while (albumPending.size) await Promise.all([...albumPending]); };
+
+  // Запасное сообщение, если итог нельзя отредактировать: с задержкой «пока поток фото не затих», один раз на итоговую версию.
+  // Окно ожидания не блокирует обработку следующих апдейтов (отдельная отложенная задача).
+  function scheduleAlbumFallback(api: any, chatId: number, uid: number, mg: string, draftId: string | null, rev: number) {
+    const job = (async () => {
+      await new Promise((r) => setTimeout(r, albumTuning.settleMs));
+      const c = await albumCounters(uid, mg);
+      if (!c || c.draftId !== draftId || c.step !== 'photos' || c.rev !== rev) return;     // пришли новые фото — ими займётся их обработчик
+      if (c.shown >= c.rev) return;
+      if (!(await claimAlbumFallback(uid, mg, draftId, rev))) return;
+      try {
+        const m = await api.sendMessage(chatId, albumText(c, photoLimit()), { reply_markup: photoKb(draftId ?? '', false) });
+        const ok = await setAlbumMessage(uid, mg, m.message_id, { draftId, shownRev: rev, fallback: true });
+        if (!ok) await neutralize(api, chatId, m.message_id);            // за время отправки черновик сменился/отменён
+      } catch (e) { console.error('album.fallback', safeErr(e)); await releaseAlbumSend(uid, mg, draftId); }
+    })().catch((e) => console.error('album.fallback', safeErr(e))).finally(() => { albumPending.delete(job); });
+    albumPending.add(job);
+  }
+
+  // Обновление итогового сообщения альбома: текст ВСЕГДА строится из БД; после правки версия перепроверяется, поэтому устаревший
+  // ответ параллельного запроса не может остаться последним. Кнопки есть только пока черновик на шаге «фото».
   async function syncAlbumMessage(ctx: any, mg: string, draftId: string | null) {
     const chatId = ctx.chat.id, uid = ctx.from.id, lim = photoLimit();
-    let wrote = -1;                                    // версия, которую этот обработчик записал последней
-    for (let i = 0; i < 6; i++) {
+    let wroteKey: string | null = null, lastMsg: number | null = null;
+    for (let i = 0; i < 8; i++) {
       const c = await albumCounters(uid, mg);
-      if (!c || c.draftId !== draftId || !c.msg) return;
-      if (wrote === -1 ? c.shown >= c.rev : c.rev === wrote) return;   // свою версию после правки перепроверяем: чужой запрос мог завершиться позже   // нечего обновлять / черновик уже другой
-      const txt = albumText(c, lim), kb = { reply_markup: photoKb(draftId ?? '', false) };
-      try { await ctx.api.editMessageText(chatId, c.msg, txt, kb); }
+      if (!c || c.draftId !== draftId || !c.msg) {
+        if (lastMsg) await neutralize(ctx.api, chatId, lastMsg);      // черновик отменён/заменён, пока правили: не оставляем живых кнопок
+        return;
+      }
+      const key = `${c.rev}:${c.step}`;
+      if (wroteKey === null ? c.shown >= c.rev : key === wroteKey) return;   // свою запись после правки перепроверяем: чужой запрос мог завершиться позже
+      lastMsg = c.msg;
+      const kb = c.step === 'photos' ? { reply_markup: photoKb(draftId ?? '', false) } : {};
+      try { await ctx.api.editMessageText(chatId, c.msg, albumText(c, lim), kb); }
       catch (e) {
         if (!isNotModified(e)) {
           console.error('album.edit', safeErr(e));
-          if (!(await claimAlbumFallback(uid, mg, c.rev))) return;
-          try { const m = await ctx.api.sendMessage(chatId, txt, kb); await setAlbumMessage(uid, mg, m.message_id, c.rev); wrote = c.rev; continue; }
-          catch (e2) { console.error('album.fallback', safeErr(e2)); return; }
+          scheduleAlbumFallback(ctx.api, chatId, uid, mg, draftId, c.rev);
+          return;
         }
       }
-      wrote = c.rev;
-      await markAlbumShown(uid, mg, c.rev);          // и затем повторная проверка: пока правили, могло прийти новое фото
+      wroteKey = key;
+      await markAlbumShown(uid, mg, c.rev, draftId);
     }
   }
 
   bot.on('message:photo', async (ctx) => {
     const fileId = ctx.message.photo.at(-1)!.file_id; // самое большое разрешение
     const r = await addDraftPhoto(ctx.from.id, fileId, ctx.message.message_id, ctx.message.media_group_id);
-    if (r.kind === 'nostate' || r.kind === 'dup') return;
+    if (r.kind === 'nostate' || r.kind === 'dup' || r.kind === 'stale') return;
     if (r.kind === 'late') return void (await ctx.reply('Предпросмотр уже сформирован, эта фотография не добавлена. Чтобы изменить фото, отмените предпросмотр и начните заново.'));
     const lim = r.limit, draftId = r.draftId ?? '';
     // После первой фотографии «Пропустить» исчезает и из сообщения-запроса
     if (r.firstPhoto && r.promptMsg) await safe('photos.prompt', () => ctx.api.editMessageReplyMarkup(ctx.chat.id, r.promptMsg!, { reply_markup: photoKb(draftId, false) }));
     if (!r.album) {
       // Статусные сообщения несут ИНЛАЙН-кнопку: их можно редактировать (сообщения с обычной клавиатурой ответа Telegram править не даёт)
-      return void (await safe('photos.reply', () => ctx.reply(r.kind === 'full' ? `${photoOverLimitText(lim)}\nНажмите «✅ Готово», чтобы продолжить.` : photoAddedText(r.count, lim), { reply_markup: photoKb(draftId, false) })));
+      const m = await safe('photos.reply', () => ctx.reply(r.kind === 'full' ? `${photoOverLimitText(lim)}\nНажмите «✅ Готово», чтобы продолжить.` : photoAddedText(r.count, lim), { reply_markup: photoKb(draftId, false) }));
+      const sent = (m as any)?.message_id as number | undefined;
+      if (sent) {                                      // пока шёл запрос, черновик могли отменить/завершить: лишнее сообщение убираем
+        const st = await getState(ctx.from.id);
+        if (!st || st.step !== 'photos' || (st.data.draftId ?? '') !== draftId) await neutralize(ctx.api, ctx.chat.id, sent);
+      }
+      return;
     }
     // Альбом: одно итоговое сообщение; право отправки у одного обработчика (под блокировкой, только пока шаг «фото» этого же черновика)
     const mg = ctx.message.media_group_id!;
@@ -467,8 +522,10 @@ export function createBot(token: string) {
       try {
         const c = await albumCounters(ctx.from.id, mg);
         const m = await ctx.reply(albumText(c ?? { count: r.count, ok: r.album.ok, no: r.album.no }, lim), { reply_markup: photoKb(draftId, false) });
-        await setAlbumMessage(ctx.from.id, mg, m.message_id, c?.rev ?? 0);
-      } catch (e) { console.error('album.send', safeErr(e)); await releaseAlbumSend(ctx.from.id, mg); }
+        // Запись id — после успешной отправки и только если черновик всё ещё тот же и на шаге «фото»; иначе сообщение нейтрализуется
+        const ok = await setAlbumMessage(ctx.from.id, mg, m.message_id, { draftId: r.draftId, shownRev: c?.rev ?? 0 });
+        if (!ok) await neutralize(ctx.api, ctx.chat.id, m.message_id);
+      } catch (e) { console.error('album.send', safeErr(e)); await releaseAlbumSend(ctx.from.id, mg, r.draftId); }
     }
     await syncAlbumMessage(ctx, mg, r.draftId);
   });
@@ -527,7 +584,7 @@ export function createBot(token: string) {
   // 2) снятие кнопок, 3) подтверждение владельцу, 4) уведомление администраторов. Сбой этапов 2–4 не откатывает этап 1
   // и не мешает остальным. В журнал пишутся только тип и код ошибки — без текста, токенов и персональных данных.
   const safeErr = (e: any) => [e?.name, e?.code, e?.error_code].filter(Boolean).join(':') || 'error';
-  const safe = async (label: string, fn: () => Promise<unknown>) => { try { await fn(); } catch (e) { console.error(label, safeErr(e)); } };
+  const safe = async <T>(label: string, fn: () => Promise<T>): Promise<T | undefined> => { try { return await fn(); } catch (e) { console.error(label, safeErr(e)); return undefined; } };
 
   bot.callbackQuery(/^pub:ok:/, async (ctx) => {
     const m = PUB_RE.exec(ctx.callbackQuery.data);
@@ -617,6 +674,8 @@ export function createBot(token: string) {
       }
       case 'terms': {
         if (text !== '-') d.terms = text.slice(0, 500);
+        d.photoFrom = ctx.message.message_id;            // граница этапа: фото, отправленные раньше этого сообщения, к новому объявлению не относятся
+        delete d.photos; delete d.photoMsgs; delete d.photoMgs; delete d.albums; delete d.photoPrompt;
         await setState(ctx.from.id, 'photos', d);
         const m = await ctx.reply(photoPromptText(), { reply_markup: photoKb(d.draftId, true) });
         // запоминаем сообщение-запрос: после первой фотографии из него убирается «Пропустить»

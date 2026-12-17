@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { pool, q } from '../src/db.js';
 import { createBot } from '../src/bot/bot.js';
 import { resetDb } from './helpers.js';
+import * as dp from '../src/services/draftPhotos.js';
+const tuning = (dp as any).albumTuning as { settleMs: number } | undefined;   // в старых версиях отсутствует
 
 // ---------- СТРОГАЯ имитация Telegram: хранит видимые сообщения, как настоящий чат ----------
 // Правила настоящего Bot API, которые воспроизведены:
@@ -15,6 +17,14 @@ const store = new Map<number, Msg[]>();           // chat_id → сообщен�
 let mid = 100, uid = 1, msgId = 1000;
 let delayFn: ((method: string, payload: any, n: number) => number) | null = null;
 let failEditText = false;
+/** Управляемый барьер: вызов API, подошедший под условие, замораживается до release() — порядок событий задаётся явно, без sleep. */
+let gate: ((method: string, payload: any) => Promise<void> | null) | null = null;
+function barrier(match: (method: string, payload: any) => boolean) {
+  let release!: () => void, reachedRes!: () => void; let used = false;
+  const released = new Promise<void>((r) => { release = r; }); const reached = new Promise<void>((r) => { reachedRes = r; });
+  gate = (m, p) => { if (used || !match(m, p)) return null; used = true; reachedRes(); return released; };
+  return { reached, release };
+}
 let nEdit = 0;
 const log: string[] = [];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -24,6 +34,7 @@ const err = (d: string) => ({ ok: false, error_code: 400, description: 'Bad Requ
 bot.api.config.use(async (_p, method, payload: any) => {
   const n = ++nEdit;
   if (delayFn) await sleep(delayFn(method, payload, n));
+  const g = gate?.(method, payload); if (g) await g;
   const chatId = payload.chat_id;
   const list = store.get(chatId) ?? []; store.set(chatId, list);
   if (method === 'sendMessage') {
@@ -39,6 +50,10 @@ bot.api.config.use(async (_p, method, payload: any) => {
     if (same) return err('message is not modified');
     m.text = String(payload.text); m.markup = payload.reply_markup; log.push(`edit:${m.id}`);
     return { ok: true, result: m } as any;
+  }
+  if (method === 'deleteMessage') {
+    const i = list.findIndex((x) => x.id === payload.message_id);
+    if (i < 0) return err('message to delete not found'); list.splice(i, 1); return { ok: true, result: true } as any;
   }
   if (method === 'editMessageReplyMarkup') {
     const m = list.find((x) => x.id === payload.message_id);
@@ -69,14 +84,16 @@ async function draft(extra: object = {}) {
   return id;
 }
 /** Что пользователь ВИДИТ в итоге: ровно одно итоговое сообщение, и его текст равен ожидаемому. */
-function expectVisible(id: number, want: string) {
+async function expectVisible(id: number, want: string) {
+  await idle();
   const s = statuses(id);
   assert.deepEqual(s, [want], `видимые статусы: ${JSON.stringify(s)}`);
 }
 const album = (id: number, mg: string, n: number, base: number) => Array.from({ length: n }, (_, i) => photoUpd(id, `${mg}${i + 1}`, mg, base + i));
 
 before(async () => { await resetDb(); });
-beforeEach(() => { delayFn = null; failEditText = false; log.length = 0; });
+beforeEach(() => { delayFn = null; gate = null; failEditText = false; log.length = 0; if (tuning) tuning.settleMs = 30; });
+const idle = async () => { await (bot as any).albumIdle?.(); };
 after(async () => { await q(`DELETE FROM bot_state WHERE tg_id > 920000`); await pool.end(); });
 
 const EXPECT: Record<number, string> = {
@@ -91,14 +108,14 @@ for (const n of [1, 2, 3, 4, 5, 10]) {
   test(`альбом из ${n}: последовательно, итог на экране верный, сообщение одно`, async () => {
     const id = await draft();
     for (const u of album(id, 'A' + n, n, 5000)) await send(u);
-    expectVisible(id, want(n));
+    await expectVisible(id, want(n));
     assert.equal((await photos(id)).length, Math.min(n, 3));
   });
   test(`альбом из ${n}: все обновления параллельно, задержки и обратный порядок завершения запросов`, async () => {
     const id = await draft();
     delayFn = (_m, _p, k) => ((k * 37) % 11) * 4;                 // запросы Telegram завершаются вперемешку
     await Promise.all(album(id, 'B' + n, n, 6000).reverse().map(send));
-    expectVisible(id, want(n));
+    await expectVisible(id, want(n));
     assert.deepEqual(await photos(id), Array.from({ length: Math.min(n, 3) }, (_, i) => `B${n}${i + 1}`));   // первые по message_id, независимо от порядка прихода
   });
 }
@@ -110,7 +127,7 @@ test('случайные порядки и задержки: итог на эк�
     delayFn = () => Math.floor(rnd() * 25);
     const ups = album(id, 'R' + round, n, 7000).sort(() => rnd() - 0.5);
     await Promise.all(ups.map(send));
-    expectVisible(id, want(n));
+    await expectVisible(id, want(n));
     assert.equal((await photos(id)).length, Math.min(n, 3));
   }
 });
@@ -140,58 +157,15 @@ test('регрессия: Telegram запрещает правку сообще�
   const id = await draft();
   await Promise.all(album(id, 'K', 3, 8300).map(send));
   for (const m of store.get(id)!.slice(1)) assert.ok(!m.markup?.keyboard, 'статусное сообщение без ReplyKeyboardMarkup');
-  expectVisible(id, EXPECT[3]);
-});
-
-test('editMessageText всегда падает: итог всё равно верный, запасных сообщений не больше трёх (по одному на изменившийся итог)', async () => {
-  const id = await draft();
-  failEditText = true;
-  for (const u of album(id, 'F', 3, 8400)) await send(u);
-  const s = statuses(id);
-  assert.equal(s.at(-1), EXPECT[3]);                              // актуальный результат показан
-  assert.ok(s.length <= 3, `сообщений: ${s.length}`);
-  assert.ok(!JSON.stringify(log).includes('FAKE_TOKEN'));
+  await expectVisible(id, EXPECT[3]);
 });
 
 test('повторная доставка того же альбомного апдейта не меняет итог и не плодит сообщения', async () => {
   const id = await draft();
   const ups = album(id, 'D', 3, 8500);
   await Promise.all(ups.map(send)); await Promise.all(ups.map(send));
-  expectVisible(id, EXPECT[3]);
+  await expectVisible(id, EXPECT[3]);
   assert.equal((await photos(id)).length, 3);
-});
-
-test('быстрый «Готово» посреди альбома и отмена: после перехода новых сообщений о загрузке нет', async () => {
-  let id = await draft();
-  delayFn = (m) => (m === 'sendMessage' ? 30 : 0);
-  const ups = album(id, 'G', 3, 8600);
-  const run = Promise.all(ups.map(send));
-  await sleep(5);
-  await send(text(id, '✅ Готово'));
-  await run;
-  const before = statuses(id).length;
-  assert.ok(before <= 1);
-  assert.equal((await q(`SELECT step FROM bot_state WHERE tg_id=$1`, [id]))[0].step === 'photos', false);
-
-  id = await draft();
-  delayFn = (m) => (m === 'sendMessage' ? 30 : 0);
-  const run2 = Promise.all(album(id, 'H', 3, 8700).map(send));
-  await sleep(5);
-  await send(cmd(id, '/cancel'));
-  await run2;
-  assert.equal(statuses(id).length, 0, 'после отмены сообщений о загрузке нет');
-  assert.equal((await q(`SELECT 1 FROM bot_state WHERE tg_id=$1`, [id])).length, 0);
-});
-
-test('альбом старого черновика не пишет в новый черновик', async () => {
-  const id = await draft();
-  delayFn = (m) => (m === 'sendMessage' ? 40 : 0);
-  const run = Promise.all(album(id, 'O', 3, 8800).map(send));
-  await sleep(5);
-  await q(`UPDATE bot_state SET data = jsonb_set(data,'{draftId}','"new-draft"') - 'albums' WHERE tg_id=$1`, [id]);
-  await run;
-  assert.equal((await photos(id)).filter((f: string) => f.startsWith('O')).length <= 3, true);
-  assert.ok(statuses(id).length <= 1);
 });
 
 test('«Готово»/«Пропустить»: кнопки работают, «Пропустить» исчезает после первого фото', async () => {
@@ -207,15 +181,169 @@ test('«Готово»/«Пропустить»: кнопки работают, 
   assert.equal((await q(`SELECT step FROM bot_state WHERE tg_id=$1`, [id]))[0].step, 'preview');
 });
 
-test('запоздавший устаревший запрос не остаётся последним: старая правка «1 из 3» приходит после новой', async () => {
+
+const photosOf = async (id: number) => ((await q(`SELECT data FROM bot_state WHERE tg_id=$1`, [id]))[0]?.data?.photos ?? []) as string[];
+const stepOf = async (id: number) => (await q(`SELECT step FROM bot_state WHERE tg_id=$1`, [id]))[0]?.step as string | undefined;
+
+// ---------- ПРОБЛЕМА 1: запоздавшие фото предыдущего объявления ----------
+test('P1: граница этапа по photoPrompt — одиночные и альбомные фото ДО запроса не попадают в новый черновик, новые принимаются', async () => {
+  const id = await draft({ photoPrompt: 7500 });
+  await send(photoUpd(id, 'OLD1', undefined, 7200));
+  for (const u of album(id, 'OLDA', 3, 7210)) await send(u);
+  assert.deepEqual(await photosOf(id), []);
+  assert.deepEqual(statuses(id), [], 'пользователь не видит «Загружено» от чужих фото');
+  await send(photoUpd(id, 'NEW1', undefined, 7600));
+  for (const u of album(id, 'NEWA', 2, 7610)) await send(u);
+  assert.deepEqual(await photosOf(id), ['NEW1', 'NEWA1', 'NEWA2']);
+});
+
+test('P1: граница photoFrom (сообщение пользователя перед этапом): работает без photoPrompt, гонка отправки запроса не важна', async () => {
+  const id = await draft({ photoFrom: 8000, photoPrompt: undefined });
+  await send(photoUpd(id, 'OLD', undefined, 7999)); await send(photoUpd(id, 'OLD0', undefined, 8000));
+  assert.deepEqual(await photosOf(id), []);
+  await send(photoUpd(id, 'NEW', undefined, 8001));                // отправлено до того, как запрос дошёл, но ПОСЛЕ границы
+  assert.deepEqual(await photosOf(id), ['NEW']);
+});
+
+test('P1: черновик версии 3d5c764 без границы — фото принимаются (совместимость), чужие фото активного черновика не теряются', async () => {
+  const id = await draft({ photoPrompt: undefined });
+  await send(photoUpd(id, 'C1', undefined, 100)); for (const u of album(id, 'CA', 2, 90)) await send(u);
+  assert.deepEqual((await photosOf(id)).sort(), ['C1', 'CA1', 'CA2']);
+});
+
+test('P1: сквозной сценарий — запоздавший альбом прежнего объявления после начала нового этапа фото не добавляется', async () => {
+  const id = ++N;
+  await q(`INSERT INTO bot_state (tg_id, step, data) VALUES ($1,'terms',$2)`, [id, { make: 'T', model: 'C', year: 2020, draftId: 'x-' + id }]);
+  await send(text(id, '-', {}));                                    // шаг «фото»; граница = id этого сообщения
+  const boundary = (await q(`SELECT data->>'photoFrom' AS f FROM bot_state WHERE tg_id=$1`, [id]))[0].f;
+  assert.ok(boundary, 'photoFrom записан в том же шаге');
+  for (const u of album(id, 'LATE', 3, Number(boundary) - 5)) await send(u);
+  assert.deepEqual(await photosOf(id), []);
+  await send(photoUpd(id, 'FRESH', undefined, Number(boundary) + 50));
+  assert.deepEqual(await photosOf(id), ['FRESH']);
+});
+
+test('P1: все операции над альбомом проверяют черновик — запись альбома старого черновика ничего не меняет в новом', async () => {
+  const id = await draft({ photoPrompt: 9000 });
+  for (const u of album(id, 'NN', 2, 9100)) await send(u);
+  const before = JSON.stringify((await q(`SELECT data FROM bot_state WHERE tg_id=$1`, [id]))[0].data);
+  const m = await import('../src/services/draftPhotos.js');
+  assert.equal(await m.claimAlbumSend(id, 'NN', 'other-draft'), false);
+  assert.equal(await m.setAlbumMessage(id, 'NN', 5, { draftId: 'other-draft', shownRev: 9 }), null);
+  await m.markAlbumShown(id, 'NN', 99, 'other-draft'); await m.releaseAlbumSend(id, 'NN', 'other-draft');
+  assert.equal(await m.claimAlbumFallback(id, 'NN', 'other-draft', 5), false);
+  assert.equal(JSON.stringify((await q(`SELECT data FROM bot_state WHERE tg_id=$1`, [id]))[0].data), before);
+});
+
+// ---------- ПРОБЛЕМА 2: запоздалое сообщение после отмены / предпросмотра ----------
+test('P2: sendMessage со счётчиком задержан, /cancel выполнен полностью, затем запрос завершён — на экране нет живого сообщения о загрузке', async () => {
   const id = await draft();
-  const [p1, p2] = album(id, 'L', 2, 9000);
-  await send(p1);                                                // сообщение «1 из 3» создано
-  delayFn = (m, payload) => (m === 'editMessageText' && /Загружено: 1 из 3/.test(String(payload.text)) ? 80 : 0);
-  // дописываем первое фото в состояние так, чтобы первый обработчик пошёл в правку со старыми данными и застрял в сети
-  const slow = send(photoUpd(id, 'L0', 'L', 8999));
-  await sleep(10);
-  await send(p2);
-  await slow;
-  expectVisible(id, EXPECT[3]);
+  const b = barrier((m, p) => m === 'sendMessage' && /Загружено/.test(String(p.text)));
+  const run = send(photoUpd(id, 'Z1', 'ZA', 9300));
+  await b.reached;
+  await send(cmd(id, '/cancel'));
+  assert.equal(await stepOf(id), undefined);
+  b.release(); await run; await idle();
+  assert.deepEqual(statuses(id), [], `видно: ${JSON.stringify(visible(id))}`);
+  assert.ok(visible(id).some((t) => /Отменено/.test(t)));
+});
+
+test('P2: то же при переходе к предпросмотру и при начале нового черновика — устаревшее сообщение с кнопками не остаётся', async () => {
+  let id = await draft();
+  let b = barrier((m, p) => m === 'sendMessage' && /Загружено/.test(String(p.text)));
+  let run = send(photoUpd(id, 'Y1', 'YA', 9400));
+  await b.reached;
+  await q(`UPDATE bot_state SET step='preview' WHERE tg_id=$1`, [id]);          // «Готово» уже выполнено
+  b.release(); await run; await idle();
+  assert.deepEqual((store.get(id) ?? []).filter((m) => /Загружено/.test(m.text) && m.markup?.inline_keyboard?.flat().length), [], 'нет живых кнопок');
+
+  id = await draft();
+  b = barrier((m, p) => m === 'sendMessage' && /Загружено/.test(String(p.text)));
+  run = send(photoUpd(id, 'W1', 'WA', 9500));
+  await b.reached;
+  await q(`UPDATE bot_state SET data = jsonb_set(data,'{draftId}','"another"') - 'albums' - 'photos' WHERE tg_id=$1`, [id]);
+  b.release(); await run; await idle();
+  assert.deepEqual(statuses(id), []);
+});
+
+test('P2: задержанная ПРАВКА после отмены не оставляет активных кнопок; запасное сообщение после отмены не появляется', async () => {
+  let id = await draft();
+  await send(photoUpd(id, 'V1', 'VA', 9600));                              // сообщение создано
+  const b = barrier((m, p) => m === 'editMessageText');
+  const run = send(photoUpd(id, 'V2', 'VA', 9601));
+  await b.reached;
+  await send(cmd(id, '/cancel'));
+  b.release(); await run; await idle();
+  assert.deepEqual(statuses(id), []);
+
+  id = await draft();
+  failEditText = true;
+  await send(photoUpd(id, 'U1', 'UA', 9700));
+  const run2 = send(photoUpd(id, 'U2', 'UA', 9701));
+  await run2;
+  await send(cmd(id, '/cancel'));
+  await sleep(120); await idle();                                          // окно ожидания запасной отправки прошло
+  assert.ok(statuses(id).length <= 1 && !statuses(id).some((t) => /2 из 3/.test(t)), `видно: ${JSON.stringify(statuses(id))}`);
+});
+
+test('P2: «Готово» посреди альбома — после предпросмотра правка не возвращает кнопки «Готово»', async () => {
+  const id = await draft();
+  await send(photoUpd(id, 'T1', 'TA', 9800));
+  const b = barrier((m, p) => m === 'editMessageText');
+  const run = send(photoUpd(id, 'T2', 'TA', 9801));
+  await b.reached;
+  await send(text(id, '✅ Готово'));
+  b.release(); await run; await idle();
+  const st = (store.get(id) ?? []).filter((m) => /Загружено/.test(m.text) && !/^📷 Фотографии/.test(m.text));
+  assert.ok(st.every((m) => !(m.markup?.inline_keyboard ?? []).flat().length), 'на итоге альбома нет активных кнопок');
+  assert.match(st.at(-1)!.text, /2 из 3/);                                  // текст точный
+});
+
+// ---------- ПРОБЛЕМА 3: постоянный отказ editMessageText ----------
+for (const n of [3, 4, 5, 10]) {
+  for (const mode of ['seq', 'par', 'delay'] as const) {
+    test(`P3: ${n} фото (${mode}), editMessageText всегда 400 — последний видимый итог верный, запасных сообщений не больше одного`, async () => {
+      const id = await draft();
+      failEditText = true;
+      const ups = album(id, `E${n}${mode}`, n, 10000);
+      if (mode === 'seq') for (const u of ups) await send(u);
+      else {
+        if (mode === 'delay') delayFn = (_m, _p, k) => ((k * 7) % 5) * 3;
+        await Promise.all(ups.slice().reverse().map(send));
+      }
+      await idle();
+      const s = statuses(id);
+      assert.equal(s.at(-1), want(n), `видно: ${JSON.stringify(s)}`);
+      assert.ok(s.length <= 2, `сообщений: ${s.length}`);
+      assert.deepEqual(await photosOf(id), Array.from({ length: Math.min(n, 3) }, (_, i) => `E${n}${mode}${i + 1}`));
+    });
+  }
+}
+
+test('P3: после неудачной отправки запасного сообщения версия не считается показанной — следующая попытка возможна', async () => {
+  const id = await draft();
+  await send(photoUpd(id, 'S1', 'SA', 10100));                       // первое сообщение создано
+  failEditText = true;
+  const b = barrier((m, p) => m === 'sendMessage' && /Загружено/.test(String(p.text)));
+  await send(photoUpd(id, 'S2', 'SA', 10101));                       // правка падает → запасная отправка запланирована и замерла в сети
+  await b.reached;
+  const mid1 = (await q(`SELECT data FROM bot_state WHERE tg_id=$1`, [id]))[0].data.albums.SA;
+  assert.ok((mid1.shown ?? 0) < mid1.rev, 'версия не помечена показанной до успешной отправки');
+  b.release(); await idle();
+  const after = (await q(`SELECT data FROM bot_state WHERE tg_id=$1`, [id]))[0].data.albums.SA;
+  assert.equal(after.shown, after.rev);
+  assert.equal(statuses(id).at(-1), EXPECT[2]);
+});
+
+// ---------- ТЕСТ ЗАЩИТЫ ОТ ЗАПОЗДАВШЕГО УСТАРЕВШЕГО ЗАПРОСА (управляемый порядок) ----------
+test('запоздавшая правка «2 из 3» завершается ПОСЛЕ показа «3 из 3» — итог на экране «3 из 3»', async () => {
+  const id = await draft();
+  await send(photoUpd(id, 'L1', 'LA', 10200));                        // 1 фото полностью обработано
+  const b = barrier((m, p) => m === 'editMessageText' && /2 из 3/.test(String(p.text)));
+  const slow = send(photoUpd(id, 'L2', 'LA', 10201));                 // его правка «2 из 3» застряла в сети
+  await b.reached;
+  await send(photoUpd(id, 'L3', 'LA', 10202));                        // третье фото полностью обработано: «3 из 3»
+  assert.match(visible(id).filter((t) => /Загружено/.test(t)).at(-1)!, /3 из 3/);
+  b.release(); await slow; await idle();                              // застрявшая правка «2 из 3» применяется позже
+  await expectVisible(id, EXPECT[3]);
 });

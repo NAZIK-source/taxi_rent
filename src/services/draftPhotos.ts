@@ -5,6 +5,7 @@ type Album = { seen: string[]; msg: number | null; rev?: number; sending?: numbe
 export type AlbumInfo = { first: boolean; ok: number; no: number; msg: number | null };
 export type DraftPhotoResult =
   | { kind: 'nostate' }
+  | { kind: 'stale' }                              // фото отправлено до начала текущего этапа загрузки (запоздавшее от прежнего объявления)
   | { kind: 'late' }                               // предпросмотр уже сформирован — фото в объявление не попадёт
   | { kind: 'dup'; count: number }
   | { kind: 'added' | 'full'; count: number; limit: number; album: AlbumInfo | null; draftId: string | null; firstPhoto: boolean; promptMsg: number | null };
@@ -46,6 +47,10 @@ export async function addDraftPhoto(tgId: number, fileId: string, msgId: number,
     if (row.step === 'preview') return { kind: 'late' } as const;
     if (row.step !== 'photos') return { kind: 'nostate' } as const;
     const d = row.data as Record<string, any>;
+    // Граница этапа загрузки: сообщение пользователя, после которого начался шаг «фото» (photoFrom), а для черновиков прежних версий —
+    // сообщение-запрос (photoPrompt). Всё, что отправлено раньше, относится к прежнему объявлению. Без границы (старые черновики) — принимаем.
+    const boundary = (d.photoFrom ?? d.photoPrompt ?? null) as number | null;
+    if (boundary != null && msgId <= boundary) return { kind: 'stale' } as const;
     const s: PhotoSet = { photos: d.photos ?? [], msgs: d.photoMsgs ?? (d.photos ?? []).map(() => 0), mgs: d.photoMgs ?? (d.photos ?? []).map(() => null) };
     const limit = photoLimit();
     const albums: Record<string, Album> = d.albums ?? {};
@@ -74,55 +79,59 @@ export async function addDraftPhoto(tgId: number, fileId: string, msgId: number,
 }
 
 const SEND_LEASE_MS = 15_000;
+/** Параметры показа итога альбома (в тестах окно ожидания уменьшается). */
+export const albumTuning = { settleMs: 700 };
 
-/** Право отправить (одно) служебное сообщение альбома: только пока черновик на шаге «фото» и сообщения ещё нет. */
-export async function claimAlbumSend(tgId: number, mediaGroupId: string, draftId: string | null): Promise<boolean> {
+type AlbumRow = { step: string; d: Record<string, any>; a: Album };
+/**
+ * Любая операция над состоянием альбома: под блокировкой строки и только если состояние принадлежит ЭТОМУ черновику
+ * (draftId), находится на допустимом шаге и альбом существует. fn возвращает false — ничего не записывать.
+ */
+async function mutateAlbum(tgId: number, mg: string, draftId: string | null, steps: string[], fn: (a: Album, d: Record<string, any>) => boolean | void) {
   return withTx(async (tx) => {
     const row = (await tx.query(`SELECT step, data FROM bot_state WHERE tg_id=$1 FOR UPDATE`, [tgId])).rows[0];
     const d = row?.data as Record<string, any> | undefined;
-    const a = d?.albums?.[mediaGroupId] as Album | undefined;
-    if (!row || row.step !== 'photos' || !a || (d!.draftId ?? null) !== draftId || a.msg) return false;
-    if (a.sending && Date.now() - a.sending < SEND_LEASE_MS) return false;
-    a.sending = Date.now();
+    const a = d?.albums?.[mg] as Album | undefined;
+    if (!row || !d || !a || !steps.includes(row.step) || (d.draftId ?? null) !== draftId) return null;
+    if (fn(a, d) === false) return null;
     await tx.query(`UPDATE bot_state SET data=$2 WHERE tg_id=$1`, [tgId, d]);
-    return true;
+    return counters(d, mg, row.step);
+  });
+}
+const leaseFree = (a: Album) => !(a.sending && Date.now() - a.sending < SEND_LEASE_MS);
+
+/** Право отправить (одно) служебное сообщение альбома: только пока черновик на шаге «фото» и сообщения ещё нет. */
+export async function claimAlbumSend(tgId: number, mg: string, draftId: string | null): Promise<boolean> {
+  return !!(await mutateAlbum(tgId, mg, draftId, ['photos'], (a) => { if (a.msg || !leaseFree(a)) return false; a.sending = Date.now(); }));
+}
+
+export async function releaseAlbumSend(tgId: number, mg: string, draftId: string | null) {
+  await mutateAlbum(tgId, mg, draftId, ['photos', 'preview'], (a) => { a.sending = null; });
+}
+
+/**
+ * Запомнить id служебного сообщения альбома (после УСПЕШНОЙ отправки). null — состояние уже не то (отмена, предпросмотр,
+ * другой черновик): сообщение стало лишним, вызывающий его нейтрализует.
+ */
+export async function setAlbumMessage(tgId: number, mg: string, msg: number, o: { draftId: string | null; shownRev?: number; fallback?: boolean }) {
+  return mutateAlbum(tgId, mg, o.draftId, ['photos'], (a) => {
+    a.msg = msg; a.sending = null; a.shown = Math.max(a.shown ?? 0, o.shownRev ?? 0);
+    if (o.fallback) a.fb = (a.fb ?? 0) + 1;
   });
 }
 
-export async function releaseAlbumSend(tgId: number, mediaGroupId: string) {
-  await q(`UPDATE bot_state SET data=jsonb_set(data, ARRAY['albums',$2::text,'sending'], 'null'::jsonb) WHERE tg_id=$1 AND data->'albums'->$2::text IS NOT NULL`, [tgId, mediaGroupId]);
-}
-
-/** Запомнить id служебного сообщения альбома. */
-export async function setAlbumMessage(tgId: number, mediaGroupId: string, msg: number, shownRev = 0) {
-  return withTx(async (tx) => {
-    const row = (await tx.query(`SELECT data FROM bot_state WHERE tg_id=$1 AND step IN ('photos','preview') FOR UPDATE`, [tgId])).rows[0];
-    const d = row?.data as Record<string, any> | undefined;
-    const a = d?.albums?.[mediaGroupId] as Album | undefined;
-    if (!a) return null;
-    a.msg = msg; a.sending = null; a.shown = Math.max(a.shown ?? 0, shownRev);
-    await tx.query(`UPDATE bot_state SET data=$2 WHERE tg_id=$1`, [tgId, d]);
-    return counters(d!, mediaGroupId);
-  });
-}
-
-/** Запомнить, какая версия счётчиков уже показана пользователю (не откатывается назад). */
-export async function markAlbumShown(tgId: number, mediaGroupId: string, rev: number) {
-  await q(`UPDATE bot_state SET data=jsonb_set(data, ARRAY['albums',$2::text,'shown'], to_jsonb(GREATEST(COALESCE((data->'albums'->$2::text->>'shown')::int,0), $3::int)))
-           WHERE tg_id=$1 AND data->'albums'->$2::text IS NOT NULL`, [tgId, mediaGroupId, rev]);
+/** Версия счётчиков показана пользователю — отмечается только ПОСЛЕ успешной отправки/правки. */
+export async function markAlbumShown(tgId: number, mg: string, rev: number, draftId: string | null) {
+  await mutateAlbum(tgId, mg, draftId, ['photos', 'preview'], (a) => { a.shown = Math.max(a.shown ?? 0, rev); });
 }
 
 const MAX_FALLBACKS = 3;
-/** Запасная отправка итога альбома, если сообщение нельзя изменить: только для ещё не показанной версии и не более MAX_FALLBACKS раз (без спама). */
-export async function claimAlbumFallback(tgId: number, mediaGroupId: string, rev: number): Promise<boolean> {
-  return withTx(async (tx) => {
-    const row = (await tx.query(`SELECT step, data FROM bot_state WHERE tg_id=$1 FOR UPDATE`, [tgId])).rows[0];
-    const a = row?.data?.albums?.[mediaGroupId] as Album | undefined;
-    if (!row || row.step !== 'photos' || !a || (a.fb ?? 0) >= MAX_FALLBACKS || (a.shown ?? 0) >= rev) return false;
-    a.fb = (a.fb ?? 0) + 1; a.shown = rev;
-    await tx.query(`UPDATE bot_state SET data=$2 WHERE tg_id=$1`, [tgId, row.data]);
-    return true;
-  });
+/** Запасная отправка итога: для ещё не показанной версии, не более MAX_FALLBACKS на альбом, одним обработчиком (аренда). Версия «показана» отмечается после отправки. */
+export async function claimAlbumFallback(tgId: number, mg: string, draftId: string | null, rev: number): Promise<boolean> {
+  return !!(await mutateAlbum(tgId, mg, draftId, ['photos'], (a) => {
+    if ((a.fb ?? 0) >= MAX_FALLBACKS || (a.shown ?? 0) >= rev || !leaseFree(a)) return false;
+    a.sending = Date.now();
+  }));
 }
 
 function counters(d: Record<string, any>, mg: string, step?: string) {
