@@ -20,7 +20,7 @@ export const PUBLIC_STATUSES = ['active', 'rented', 'paused'];
 // ---------- Пользователи ----------
 
 /** Совместимость со старым кодом: вход/регистрация по Telegram теперь идёт через AuthIdentityService (auth_identities). */
-export const upsertTelegramUser = (tg: { id: number; username?: string | null; name?: string | null }) => resolveTelegramUser(tg);
+export const upsertTelegramUser = (tg: { id: number; username?: string | null; name?: string | null }, opts?: { webRegistration?: boolean }) => resolveTelegramUser(tg, opts);
 
 /** @deprecated используйте confirmPhoneViaTelegramContact: он же создаёт подтверждённый идентификатор. */
 export async function setUserPhone(userId: number, phone: string) {

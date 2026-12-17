@@ -67,7 +67,7 @@ export async function listModeratorTelegramIds(): Promise<number[]> {
  *  - новый → аккаунт с ролью user + идентификатор + telegram_accounts в ОДНОЙ транзакции;
  *  - гонка двух одинаковых регистраций: проигравшая откатывается целиком (пользователь-сирота не остаётся) и читает победителя.
  */
-export async function resolveTelegramUser(tg: { id: number; username?: string | null; name?: string | null }): Promise<UserWithRoles> {
+export async function resolveTelegramUser(tg: { id: number; username?: string | null; name?: string | null }, opts: { webRegistration?: boolean } = {}): Promise<UserWithRoles> {
   const uid = normalizeUid('telegram', tg.id);
   for (let attempt = 0; attempt < 3; attempt++) {
     const found = await findUserByIdentity('telegram', uid);
@@ -83,6 +83,8 @@ export async function resolveTelegramUser(tg: { id: number; username?: string | 
         const i = (await tx.query(
           `INSERT INTO auth_identities (user_id, provider, provider_uid, verified_at, verified_via) VALUES ($1,'telegram',$2,now(),'telegram_bot') RETURNING id`, [u.id, uid])).rows[0];
         await tx.query('INSERT INTO telegram_accounts (user_id, tg_id, username) VALUES ($1,$2,$3)', [u.id, uid, tg.username ?? null]);
+        // Новая регистрация с сайта фиксируется В ЭТОЙ ЖЕ транзакции, что и создание пользователя: без часов, счётчиков и гонок с опросом браузера.
+        if (opts.webRegistration) await tx.query('INSERT INTO web_registrations (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [u.id]);
         await writeAudit(tx, u.id, 'auth.register', 'user', u.id, { provider: 'telegram' });
         await writeAudit(tx, u.id, 'identity.link', 'identity', i.id, { provider: 'telegram', via: 'telegram_bot' });
       });

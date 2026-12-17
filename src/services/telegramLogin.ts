@@ -127,10 +127,7 @@ export async function pollLogin(id: string, pollSecret: string, ctx: Ctx): Promi
       if (c.expires_at <= now) { await tx.query(`UPDATE auth_challenges SET status='expired' WHERE id=$1`, [c.id]); return { status: 'expired' }; }
       const user = (await tx.query(`SELECT i.user_id FROM auth_identities i WHERE i.provider='telegram' AND i.provider_uid=$1 AND i.verified_at IS NOT NULL`, [String(c.tg_id)])).rows[0];
       if (!user) throw new SessionDeniedError();
-      // Новая регистрация на сайте: пользователь создан этим входом (позже challenge) → контакт обязателен; существующие аккаунты ничем не ограничиваются.
-      const nu = (await tx.query(`SELECT created_at, phone, (SELECT count(*) FROM listings WHERE owner_id=$1)::int AS n FROM users WHERE id=$1`, [user.user_id])).rows[0];
-      if (nu && nu.n === 0 && new Date(nu.created_at).getTime() >= new Date(c.created_at).getTime())
-        await tx.query(`INSERT INTO web_registrations (user_id, completed_at) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [user.user_id, nu.phone ? now : null]);
+      // Признак новой веб-регистрации (web_registrations) ставится при создании пользователя в боте и здесь не вычисляется.
       const tokens = await createSession(user.user_id, { method: 'telegram_bot', deviceLabel: c.client_summary ?? undefined, ip: ctx.ip, userAgent: c.user_agent ?? ctx.userAgent }, tx);
       await tx.query(`UPDATE auth_challenges SET status='consumed', consumed_at=$2, session_id=$3 WHERE id=$1`, [c.id, now, tokens.sessionId]);
       return { status: 'ok', tokens, replayed: false, notice: { tgId: c.tg_id, summary: c.client_summary, ipHint: c.ip_hint, at: now } };
@@ -145,9 +142,9 @@ export async function pollLogin(id: string, pollSecret: string, ctx: Ctx): Promi
  * Отмена входа клиентом (закрыл окно / начал заново). Ожидающий или подтверждённый, но не выданный challenge закрывается (denied) —
  * запоздавший опрос уже ничего не выдаст. Если опрос успел выдать сессию — она отзывается. Нужен poll_secret (знает только инициатор).
  */
-export async function cancelLogin(id: string, pollSecret: string): Promise<{ found: boolean; revokedSession: boolean }> {
+export async function cancelLogin(id: string, pollSecret: string, purpose: 'login' | 'link' = 'login'): Promise<{ found: boolean; revokedSession: boolean }> {
   return withTx(async (tx) => {
-    const c = await loadOwned(id, pollSecret, 'login', tx, true);
+    const c = await loadOwned(id, pollSecret, purpose, tx, true);
     if (!c) return { found: false, revokedSession: false };
     if (c.status === 'pending' || c.status === 'confirmed') { await tx.query(`UPDATE auth_challenges SET status='denied' WHERE id=$1`, [c.id]); return { found: true, revokedSession: false }; }
     if (c.status === 'consumed' && c.session_id) {

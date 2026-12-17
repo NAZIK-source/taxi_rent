@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { pool, q } from '../src/db.js';
 import { config } from '../src/config.js';
 import { buildServer } from '../src/api/server.js';
+import { createBot } from '../src/bot/bot.js';
 import { confirmChallengeByBot } from '../src/services/telegramLogin.js';
 import { confirmPhoneViaTelegramContact } from '../src/services/authIdentities.js';
 import { createCarListing, upsertTelegramUser } from '../src/services/listings.js';
@@ -14,7 +15,20 @@ import { normalizeEmail, maskEmail } from '../src/services/emailLogin.js';
 import { car, makeAdmin, resetDb } from './helpers.js';
 
 config.botToken = '123456:FAKE_TOKEN_FOR_TESTS'; config.botUsername = 'taxirent_test_bot'; config.emailLogin = true;
-const app = buildServer();
+const calls: { method: string; payload: any }[] = [];
+const bot = createBot('123456:FAKE_TOKEN_FOR_TESTS');
+(bot as any).botInfo = { id: 1, is_bot: true, first_name: 'T', username: 'taxirent_test_bot', can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false };
+bot.api.config.use(async (_p, method, payload: any) => { calls.push({ method, payload }); return { ok: true, result: method.startsWith('send') ? { message_id: 1, chat: { id: payload.chat_id, type: 'private' }, date: 0 } : true } as any; });
+const app = buildServer(bot);
+let upd = 700_000;
+const tgFrom = (id: number) => ({ id, is_bot: false, first_name: 'Новый', last_name: 'Человек', username: 'u' + id });
+const tgChat = (id: number) => ({ id, type: 'private' as const, first_name: 'U' });
+/** Настоящий путь бота: /start <токен> → нажатие верного числа. Пользователь создаётся ТОЛЬКО здесь. */
+async function botConfirm(tg: number, c: { deep_link: string; challenge_id: string; match_number: number }) {
+  const tok = new URL(c.deep_link).searchParams.get('start')!;
+  await bot.handleUpdate({ update_id: ++upd, message: { message_id: 1, date: 0, chat: tgChat(tg), from: tgFrom(tg), text: `/start ${tok}`, entities: [{ type: 'bot_command', offset: 0, length: 6 }] } } as any);
+  await bot.handleUpdate({ update_id: ++upd, callback_query: { id: String(upd), from: tgFrom(tg), chat_instance: 'c', data: `ac:${c.challenge_id}:${c.match_number}`, message: { message_id: 1, date: 0, chat: tgChat(tg), text: 'x' } } } as any);
+}
 const ORIGIN = 'https://taxirent.test';
 let ipn = 1, tgSeq = 9_960_000, mailSeq = 0;
 const newTg = () => ++tgSeq;
@@ -38,19 +52,21 @@ class Browser {
     return r;
   }
   async login(tg: number, name = 'Иван Петров') {
-    await upsertTelegramUser({ id: tg, username: 'u' + tg, name });
+    await upsertTelegramUser({ id: tg, username: 'u' + tg, name });      // прежний аккаунт: создан раньше, не через веб-вход
     const b = (await this.call('POST', '/api/web/auth/challenge')).json();
     assert.equal((await confirmChallengeByBot(b.challenge_id, tg, b.match_number)).result, 'confirmed');
     assert.equal((await this.call('POST', `/api/web/auth/challenge/${b.challenge_id}/poll`)).json().status, 'ok');
   }
-  /** Новая регистрация через Telegram: аккаунт создаётся ПОСЛЕ начала входа (как в боте). */
+  async challenge() { const r = await this.call('POST', '/api/web/auth/challenge'); assert.equal(r.statusCode, 201, r.body); return r.json(); }
+  poll = async (id: string) => (await this.call('POST', `/api/web/auth/challenge/${id}/poll`)).json().status;
+  /** Новая регистрация через сайт: настоящий бот создаёт пользователя при подтверждении входа. */
   async loginNew(tg: number, o: { phone?: string } = {}) {
-    const b = (await this.call('POST', '/api/web/auth/challenge')).json();
-    const u = await upsertTelegramUser({ id: tg, username: 'n' + tg, name: 'Новый Человек' });
-    if (o.phone) await confirmPhoneViaTelegramContact(u.id, o.phone);
-    assert.equal((await confirmChallengeByBot(b.challenge_id, tg, b.match_number)).result, 'confirmed');
-    assert.equal((await this.call('POST', `/api/web/auth/challenge/${b.challenge_id}/poll`)).json().status, 'ok');
-    return u.id;
+    const b = await this.challenge();
+    await botConfirm(tg, b);
+    const uid = (await q(`SELECT user_id FROM auth_identities WHERE provider='telegram' AND provider_uid=$1`, [String(tg)]))[0].user_id as number;
+    if (o.phone) await confirmPhoneViaTelegramContact(uid, o.phone);
+    assert.equal(await this.poll(b.challenge_id), 'ok');
+    return uid;
   }
   start = (email: string) => this.call('POST', '/api/web/auth/email/start', { payload: { email } });
   verify = (id: string, code: string) => this.call('POST', `/api/web/auth/email/${id}/verify`, { payload: { code } });
@@ -355,4 +371,53 @@ test('17: код и адрес не попадают в логи и ответы
     const e2 = newMail(); const s2 = await br.start(e2); const c2 = codeTo(e2); const prevSecret = config.emailCodeSecret; config.emailCodeSecret = 'x'.repeat(40);
     assert.equal((await br.verify(s2.json().attempt_id, c2)).statusCode, 422, 'с другим серверным секретом прежний хэш не сходится'); config.emailCodeSecret = prevSecret;
   } finally { console.log = orig.l; console.error = orig.e; console.warn = orig.w; }
+});
+
+const pending = async (uid: number) => (await import('../src/services/registration.js')).registrationPending(uid);
+const uidOfTg = async (tg: number) => (await q(`SELECT user_id FROM auth_identities WHERE provider='telegram' AND provider_uid=$1`, [String(tg)]))[0]?.user_id as number | undefined;
+const regRows = async (uid: number) => (await q('SELECT count(*)::int n FROM web_registrations WHERE user_id=$1', [uid]))[0].n as number;
+
+test('18: прерванный вход: бот создал пользователя, браузер закрыт до первого poll — при повторном входе контакт всё равно обязателен', async () => {
+  const tg = newTg(); const first = new Browser(); const c = await first.challenge();
+  await botConfirm(tg, c);                                   // подтверждено и создано; первый poll не выполнялся (вкладка закрыта)
+  const uid = (await uidOfTg(tg))!; assert.ok(uid);
+  assert.equal(await regRows(uid), 1, 'факт веб-регистрации записан вместе с созданием пользователя');
+  assert.equal(await pending(uid), true);
+  const again = new Browser(); await again.login(tg);        // спустя время, новый вход тем же Telegram
+  assert.equal((await again.session()).user.registration, 'pending', 'ограничение не пропало');
+  assert.equal((await again.call('GET', '/api/web/me/listings')).statusCode, 403);
+  assert.equal(await first.poll(c.challenge_id), 'ok', 'запоздалый poll первого браузера выдаёт сессию');
+  assert.equal((await first.session()).user.registration, 'pending');
+  assert.equal(await regRows(uid), 1);
+});
+
+test('19: повторное подтверждение и параллельные входы: одна запись, без дублей пользователя; завершённая регистрация не сбрасывается', async () => {
+  const tg = newTg(); const a = new Browser(), b = new Browser(); const ca = await a.challenge(), cb = await b.challenge(); const n0 = await usersCount();
+  await Promise.all([botConfirm(tg, ca), botConfirm(tg, cb)]);
+  assert.equal(await usersCount(), n0 + 1, 'один пользователь на два параллельных подтверждения');
+  const uid = (await uidOfTg(tg))!; assert.equal(await regRows(uid), 1);
+  assert.deepEqual([await a.poll(ca.challenge_id), await b.poll(cb.challenge_id)], ['ok', 'ok']);
+  assert.equal((await a.session()).user.registration, 'pending'); assert.equal((await b.session()).user.registration, 'pending');
+  await bot.handleUpdate({ update_id: ++upd, callback_query: { id: String(upd), from: tgFrom(tg), chat_instance: 'c', data: `ac:${ca.challenge_id}:${ca.match_number}`, message: { message_id: 1, date: 0, chat: tgChat(tg), text: 'x' } } } as any);   // повторное нажатие
+  assert.equal(await regRows(uid), 1); assert.equal(await usersCount(), n0 + 1);
+  assert.equal((await a.call('POST', '/api/web/me/registration/contact', { payload: { phone: PHONE } })).statusCode, 200);
+  const c3 = new Browser(); const ch = await c3.challenge(); await botConfirm(tg, ch); assert.equal(await c3.poll(ch.challenge_id), 'ok');
+  assert.equal((await c3.session()).user.registration, null, 'после завершения новый вход не возвращает шаг контакта');
+  assert.equal(await regRows(uid), 1);
+});
+
+test('20: контакт, полученный ботом, снимает обязательность; прежний аккаунт без телефона и без объявлений не считается новым', async () => {
+  const tg = newTg(); const br = new Browser(); const c = await br.challenge(); await botConfirm(tg, c);
+  const uid = (await uidOfTg(tg))!; assert.equal(await pending(uid), true);
+  await confirmPhoneViaTelegramContact(uid, '+77015559900');
+  assert.equal(await pending(uid), false, 'собственный контакт через бота: повторно не спрашиваем');
+  assert.equal(await br.poll(c.challenge_id), 'ok'); assert.equal((await br.session()).user.registration, null);
+  // прежний аккаунт (создан ботом вне веб-входа, в том числе УЖЕ ПОСЛЕ начала входа на сайте) — не ограничивается
+  const tg2 = newTg(); const w = new Browser(); const c2 = await w.challenge();
+  const oldU = await upsertTelegramUser({ id: tg2, username: 'old', name: 'Старый' });
+  await botConfirm(tg2, c2); assert.equal(await w.poll(c2.challenge_id), 'ok');
+  assert.equal(await regRows(oldU.id), 0); assert.equal((await w.session()).user.registration, null);
+  assert.equal((await w.call('GET', '/api/web/me/profile')).statusCode, 200);
+  // обычный вход через бота (без сайта) регистрации не помечает
+  const tg3 = newTg(); const viaBot = await upsertTelegramUser({ id: tg3, username: 'b', name: 'Из бота' }); assert.equal(await regRows(viaBot.id), 0);
 });

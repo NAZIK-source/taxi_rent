@@ -1,8 +1,9 @@
 // Вход на сайте через Telegram-бота. Токены живут только в HttpOnly-cookie и недоступны этому коду;
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
-import { h, toast } from './ui.js?v=3d3a821bbe';
-import { avatarEl } from './avatar.js?v=41147eacfd';
-import { mountEmailFlow } from './emailflow.js?v=cb38fc4668';
+import { clearToasts, h, toast } from './ui.js?v=04e446a3fb';
+import { avatarEl } from './avatar.js?v=b9e25bc6ab';
+import { mountEmailFlow } from './emailflow.js?v=1c7fff86e3';
+import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
 const hasHint = () => /(?:^|;\s*)tr_s=1(?:;|$)/.test(document.cookie);   // не секрет: «возможно, есть сессия»
@@ -21,8 +22,10 @@ export const auth = { status: hasHint() ? 'loading' : 'anon', user: null };     
 const listeners = new Set();
 export const onAuth = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 const bc = typeof BroadcastChannel === 'function' ? new BroadcastChannel('taxirent-auth') : null;
+let seenKey = null;
 function setState(status, user = null, fromPeer = false) {
   const changed = auth.status !== status;
+  if (status !== 'loading') { const key = status === 'auth' && user ? 'u:' + user.sid : 'anon'; if (seenKey !== null && seenKey !== key) clearToasts(); seenKey = key; }     // другой аккаунт или выход: чужие уведомления не остаются
   auth.status = status; auth.user = user;
   renderHeader(); listeners.forEach((fn) => fn(auth));
   contactGate();
@@ -153,7 +156,7 @@ function viewStart(err) {
     err ? h('p', { class: 'modal-err', role: 'alert' }, err) : null, btn,
     options && options.email ? h('div', { class: 'btn-or' }, 'или') : null,
     options && options.email ? h('button', { class: 'btn btn-line btn-block', type: 'button', 'data-login-email': '', onclick: () => viewEmail() }, ico('mail'), 'По электронной почте') : null,
-    h('p', { class: 'modal-note' }, 'При первом входе аккаунт создастся автоматически.'));
+    h('p', { class: 'modal-note' }, options && options.email ? 'Через Telegram аккаунт создаётся автоматически. Для новой почты вы сами выберете: создать аккаунт или войти в существующий.' : 'При первом входе аккаунт создастся автоматически.'));
   if (!options || Date.now() - optionsAt >= 60000) loadOptions().then((o) => { if (modal && o.email && !current && !emailFlow && !modal.querySelector('[data-login-email]') && modal.querySelector('#login-title') && modal.querySelector('#login-title').textContent === 'Вход в TaxiRent') viewStart(err); });
 }
 let emailFlow = null;
@@ -278,14 +281,30 @@ function contactGate() {
 // ───── привязка способа входа из кабинета (почта или Telegram) ─────
 let linkDlg = null, linkDone = null;
 export function closeLinkDialog() { if (!linkDlg) return; const d = linkDlg; linkDlg = null; if (d.stop) d.stop(); d.el.remove(); if (!modal && !gate) document.body.classList.remove('no-scroll'); if (d.prev && document.contains(d.prev)) d.prev.focus(); }
-export function openLinkDialog(kind, onDone) {
+export function openLinkDialog(kind, onDone, opts = {}) {
   if (linkDlg) return;
-  const t = h('h2', { id: 'link-title' }, kind === 'email' ? 'Добавить почту' : 'Подключить Telegram'); const body = h('div', { class: 'modal-body' });
+  const place = !!opts.place;
+  const t = h('h2', { id: 'link-title' }, place ? 'Сначала подключите Telegram' : kind === 'email' ? 'Добавить почту' : 'Подключить Telegram'); const body = h('div', { class: 'modal-body' });
   const el = h('div', { class: 'modal-ov', onclick: (e) => { if (e.target === el) closeLinkDialog(); } }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'link-title' },
     h('button', { class: 'modal-x', type: 'button', 'aria-label': 'Закрыть', onclick: () => closeLinkDialog() }, '✕'), t, body));
   el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeLinkDialog(); } if (e.key === 'Tab') { const f = [...el.querySelectorAll('button:not([disabled]), a[href], input:not([disabled])')].filter((x) => !x.hidden && x.offsetParent !== null); if (!f.length) return; const a = f[0], z = f[f.length - 1]; if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); } else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); } } });
   linkDlg = { el, prev: document.activeElement, stop: null }; document.body.append(el); document.body.classList.add('no-scroll');
-  const fin = () => { closeLinkDialog(); if (onDone) onDone(); };
+  const fin = () => {
+    if (!place) { closeLinkDialog(); if (onDone) onDone(); return; }
+    checkSession(true); if (onDone) onDone();
+    t.textContent = 'Telegram подключён';
+    body.replaceChildren(h('p', { class: 'modal-p' }, 'Теперь объявления, размещённые через бота, появятся в этом же кабинете. Можно продолжить размещение.'),
+      h('a', { class: 'btn btn-y btn-block', href: BOT_URL, target: '_blank', rel: 'noopener', 'data-autofocus': '', 'data-place-continue': '', onclick: () => setTimeout(closeLinkDialog, 0) }, 'Продолжить размещение'),
+      h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Закрыть'));
+    body.querySelector('[data-autofocus]').focus();
+  };
+  if (place) {
+    body.replaceChildren(h('p', { class: 'modal-p' }, 'Объявления размещаются через Telegram-бота. Чтобы они появились в этом же кабинете, подключите Telegram к своему аккаунту.'),
+      h('button', { class: 'btn btn-y btn-block', type: 'button', 'data-autofocus': '', 'data-place-link': '', onclick: () => linkTelegram(body, linkDlg, fin) }, ico('tg'), 'Подключить Telegram'),
+      h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Отмена'),
+      h('p', { class: 'modal-note' }, 'Аккаунты не объединяются автоматически: подключается только Telegram, который вы подтвердите в боте.'));
+    body.querySelector('[data-autofocus]').focus(); return;
+  }
   if (kind === 'email') {
     const f = mountEmailFlow(body, { mode: 'link', startPath: '/api/web/auth/email/link/start', setTitle: (x) => { t.textContent = x; }, onLinked: fin, onLogin: fin });
     linkDlg.stop = () => f.destroy();
@@ -293,7 +312,12 @@ export function openLinkDialog(kind, onDone) {
 }
 async function linkTelegram(body, dlg, fin) {
   let id = null, timer = null, dead = false;
-  dlg.stop = () => { dead = true; clearTimeout(timer); if (id) fetch(`/api/web/auth/challenge/${encodeURIComponent(id)}/cancel`, { method: 'POST', headers: HDR, credentials: 'same-origin', body: '{}', keepalive: true }).catch(() => {}); };
+  dlg.stop = () => { dead = true; clearTimeout(timer); if (id) fetch(`/api/web/auth/telegram/link/${encodeURIComponent(id)}/cancel`, { method: 'POST', headers: HDR, credentials: 'same-origin', body: '{}', keepalive: true }).catch(() => {}); };
+  const conflict = () => { if (dead) return; id = null; body.replaceChildren(
+    h('p', { class: 'modal-err', role: 'alert' }, 'Этот Telegram уже связан с другим аккаунтом TaxiRent. Аккаунты автоматически не объединяются, данные не переносятся.'),
+    h('p', { class: 'modal-p' }, 'Чтобы продолжить в исходном аккаунте: выйдите и войдите через Telegram. Почту можно будет добавить там, в разделе «Способы входа».'),
+    h('button', { class: 'btn btn-y btn-block', type: 'button', 'data-autofocus': '', onclick: async () => { closeLinkDialog(); if (await logout()) openLogin(); } }, 'Выйти и войти через Telegram'),
+    h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Закрыть')); const f = body.querySelector('[data-autofocus]'); if (f) f.focus(); };
   const fail = (m) => { if (dead) return; body.replaceChildren(h('p', { class: 'modal-err', role: 'alert' }, m), h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Закрыть')); };
   const r = await postJson('/api/web/auth/telegram/link/start');
   if (dead) return;
@@ -317,12 +341,27 @@ async function linkTelegram(body, dlg, fin) {
     if (p.status === 200 && st === 'pending') { timer = setTimeout(poll, step); return; }
     if (p.net || p.status >= 500 || p.status === 429) { timer = setTimeout(poll, step * 2); return; }
     id = null;
-    if (st === 'conflict' || p.status === 409) return fail('Этот Telegram уже подключён к другому аккаунту TaxiRent. Он не переносится автоматически.');
+    if (st === 'conflict' || p.status === 409) return conflict();
     if (st === 'denied') return fail(MSG.denied);
     fail(MSG.expired);
   };
   timer = setTimeout(poll, step);
 }
+
+// ───── кнопки «Разместить авто» и ссылки на бота: пользователь только с почтой сначала подключает Telegram ─────
+// Иначе обычный /start в боте создал бы второго владельца. Гость и пользователь с Telegram идут по ссылке как раньше.
+document.addEventListener('click', (e) => {
+  if (e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+  if (!a || a.getAttribute('href').replace(/\/$/, '') !== BOT_URL || a.hasAttribute('data-place-continue')) return;
+  const emailOnly = () => auth.status === 'auth' && auth.user && auth.user.has_telegram === false;
+  if (auth.status === 'loading') {
+    e.preventDefault();
+    checkSession().then(() => { if (emailOnly()) openLinkDialog('telegram', null, { place: true }); else if (!window.open(BOT_URL, '_blank', 'noopener')) location.href = BOT_URL; });
+    return;
+  }
+  if (emailOnly()) { e.preventDefault(); openLinkDialog('telegram', null, { place: true }); }
+}, true);
 
 // ───── запуск ─────
 function init() {

@@ -8,6 +8,7 @@ export async function runMaintenance() {
     // отозванные/истёкшие более 30 дней назад сессии (refresh-токены удаляются каскадом)
     sessions: (await q(`DELETE FROM auth_sessions WHERE COALESCE(revoked_at, expires_at) < now() - interval '30 days' RETURNING 1`)).length,
     challenges: (await q(`DELETE FROM auth_challenges WHERE expires_at < now() - interval '1 day' RETURNING 1`)).length,
+    emailAttempts: (await q(`DELETE FROM auth_email_attempts WHERE expires_at < now() - interval '1 day' RETURNING 1`)).length,     // только временные хэши кодов; контакты и фото здесь не трогаются
     replay: (await q(`DELETE FROM telegram_auth_replay WHERE used_at < now() - interval '1 day' RETURNING 1`)).length,
     throttle: (await q(`DELETE FROM auth_throttle WHERE window_start < now() - interval '1 day' RETURNING 1`)).length,
     botStates: (await q(`DELETE FROM bot_state WHERE updated_at < now() - interval '24 hours' RETURNING 1`)).length,

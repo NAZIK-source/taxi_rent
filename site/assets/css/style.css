@@ -491,7 +491,7 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .modal input[type=email], .modal input[type=tel], .modal .em-code { width: 100%; min-height: 48px; padding: 0 14px; border-radius: var(--r-sm); border: 2px solid var(--line); background: #fff; font-size: 16px; }
 .modal input[type=email]:focus, .modal input[type=tel]:focus, .modal .em-code:focus { border-color: var(--ink); outline: none; }
 .modal .em-code { font-size: 28px; font-weight: 800; letter-spacing: .3em; text-align: center; padding-left: .3em; }
-.em-addr { word-break: break-all; }
+.em-addr { display: block; margin: 0; font-weight: 800; font-size: 17px; text-align: center; overflow-wrap: anywhere; word-break: break-all; }
 .modal-err.ok { background: #F0FDF4; color: #166534; }
 .btn-or { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 13px; margin: 2px 0; }
 .btn-or::before, .btn-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
@@ -505,3 +505,4 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .cab-login .cab-help { margin: 0; }
 .ico-mail::before { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1.5 2.2v.3L12 12.6l7.5-5.1v-.3zm15 2.7L12 15 4.5 9.9V17h15z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1.5 2.2v.3L12 12.6l7.5-5.1v-.3zm15 2.7L12 15 4.5 9.9V17h15z'/%3E%3C/svg%3E"); }
 .cab-lbl { font-weight: 700; font-size: 14px; }
+.em-box { display: grid; gap: 14px; }

@@ -72,16 +72,24 @@ test('перенос старых ролей/Telegram: соответствие,
     for (const f of ['004_auth_roles_identities', '005_auth_sessions', '006_auth_challenges', '008_auth_challenge_session', '009_auth_challenge_context']) await runFile(c, `db/migrations/${f}.sql`); // повторное исполнение SQL
     assert.equal((await c.query(`SELECT count(*)::int n FROM user_roles`)).rows[0].n, 1517 /* 1510 user + 5 landlord (2,4,5,7,8) + 2 admin (6,7) */, 'повторное исполнение не плодит строки');
 
+    // данные 011/012 (фото и контакты) до отката
+    await c.query(`INSERT INTO user_avatars (user_id, content_type, data, version) VALUES (1,'image/webp','\\x52494646','0123456789abcdef')`);
+    await c.query(`INSERT INTO user_contacts (user_id, phone, source) VALUES (1,'+77001234567','web_registration')`);
+    await c.query(`INSERT INTO web_registrations (user_id) VALUES (2)`);
     // откат
     for (const f of ['012', '011', '009', '008', '007', '006', '005', '004']) await runFile(c, `db/rollback/${f}_down.sql`);
     assert.equal((await c.query(`SELECT count(*)::int n FROM pg_tables WHERE schemaname='public' AND tablename IN ${newTables}`)).rows[0].n, 0);
     assert.deepEqual((await c.query(`SELECT name FROM schema_migrations ORDER BY name`)).rows.map((r) => r.name), ['001_init.sql', '002_taxirent.sql', '003_stability.sql']);
+    assert.equal((await c.query(`SELECT count(*)::int n FROM user_avatars`)).rows[0].n, 1, 'откат 011 не удаляет фото');
+    assert.equal((await c.query(`SELECT phone FROM user_contacts WHERE user_id=1`)).rows[0].phone, '+77001234567', 'откат 012 не удаляет контакты');
+    assert.equal((await c.query(`SELECT count(*)::int n FROM web_registrations`)).rows[0].n, 1, 'откат 012 не удаляет признак регистрации');
     assert.deepEqual(await sums(c), before, 'после отката данные идентичны исходным');
     assert.equal((await c.query(`INSERT INTO users (name) VALUES ('legacy-after-rollback') RETURNING id`)).rowCount, 1, 'старый код работает без новых таблиц');
 
     // повторное накатывание после отката
     assert.equal(migrate('auth_legacy_test').status, 0);
     assert.equal((await c.query(`SELECT count(*)::int n FROM auth_identities`)).rows[0].n, 1509);
+    assert.equal((await c.query(`SELECT count(*)::int n FROM user_avatars`)).rows[0].n + (await c.query(`SELECT count(*)::int n FROM user_contacts`)).rows[0].n, 2, 'повторное накатывание 011/012 не затёрло данные');
     assert.equal((await c.query(`SELECT string_agg(role, ',' ORDER BY role) r FROM user_roles WHERE user_id=7`)).rows[0].r, 'admin,landlord,user');
   } finally { await c.end(); }
 });

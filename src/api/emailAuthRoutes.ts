@@ -156,7 +156,7 @@ export function registerEmailRoutes(app: FastifyInstance, d: EmailRouteDeps) {
     if (!config.botToken || !config.botUsername) return reply.code(503).send({ error: 'telegram_auth_unavailable' });
     if (await has(p.userId, 'telegram')) return reply.code(409).send({ error: 'already_linked' });
     if ((await throttleHit(ipKey('webtglink', req.ip), 10 * 60_000)) > 10) return reply.code(429).send({ error: 'rate_limited' });
-    for (const prev of pollCookiesOf(req)) { await cancelLogin(prev.id, prev.secret).catch(() => {}); clearPollCookie(reply, prev.id); }
+    for (const prev of pollCookiesOf(req)) { await cancelLogin(prev.id, prev.secret, 'link').catch(() => {}); await cancelLogin(prev.id, prev.secret).catch(() => {}); clearPollCookie(reply, prev.id); }
     const c = await createChallenge('link', { linkUserId: p.userId, ip: req.ip, userAgent: String(req.headers['user-agent'] ?? '') });
     setPollCookie(reply, c.id, c.pollSecret, Math.floor(CHALLENGE_TTL_MS / 1000) + 60);
     return reply.code(201).send({ challenge_id: c.id, deep_link: `https://t.me/${config.botUsername}?start=${c.startToken}`, match_number: c.matchNumber, expires_in: Math.floor(CHALLENGE_TTL_MS / 1000), poll_interval: 2 });
@@ -174,6 +174,14 @@ export function registerEmailRoutes(app: FastifyInstance, d: EmailRouteDeps) {
       case 'blocked': clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'failed' });
       default: return reply.code(404).send({ status: 'gone' });
     }
+  });
+
+  app.post('/api/web/auth/telegram/link/:id/cancel', lim(60, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await d.cookieUser(req); if (!p) return reply.code(401).send(UNAUTH);
+    const pc = attemptCookie(req); if (!pc) return { ok: true };
+    await cancelLogin(pc.id, pc.secret, 'link').catch(() => {}); clearPollCookie(reply, pc.id);
+    return { ok: true };
   });
 
   // ───── обязательный контакт ─────

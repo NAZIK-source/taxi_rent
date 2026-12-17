@@ -153,6 +153,12 @@ function toastDrop(t) {
   while (T.items.length < T_MAX && T.queue.length) toastShow(T.queue.shift());
   placeToasts();
 }
+/** Выход или смена аккаунта: все уведомления прежней сессии и их таймеры убираются сразу, очередь тоже. */
+export function clearToasts() {
+  for (const t of [...T.items, ...T.queue]) { clearTimeout(t.timer); if (t.node) t.node.remove(); }
+  T.items = []; T.queue = []; if (T.raf) { cancelAnimationFrame(T.raf); T.raf = 0; }
+  if (T.box) T.box.remove();
+}
 /** kind: 'info' (по умолчанию) | 'error'. Одинаковые сообщения не плодятся: растёт счётчик и обновляется таймер. */
 export function toast(text, kind = 'info') {
   text = String(text ?? '').trim(); if (!text) return;

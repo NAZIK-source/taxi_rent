@@ -163,7 +163,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const row = (await q<{ fleet_name: string | null; av: string | null }>('SELECT fleet_name, (SELECT version FROM user_avatars WHERE user_id=$1) AS av FROM users WHERE id=$1', [p.userId]))[0];
     const f = row?.fleet_name;
     const shown = (f ?? '').trim() || (p.name ?? '').trim();                // в шапке — то же имя, что и в кабинете (бренд компании или имя)
-    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown), avatar_v: row?.av ?? null, registration: (await registrationPending(p.userId)) ? 'pending' : null, sid: createHash('sha256').update('cab-sid:' + p.sessionId).digest('hex').slice(0, 16) } };   // sid — не идентификатор пользователя: меняется при каждом новом входе, нужен вкладке, чтобы заметить смену аккаунта
+    return { authenticated: true, user: { name: shown.slice(0, 80) || null, initials: initialsOf(shown), avatar_v: row?.av ?? null, registration: (await registrationPending(p.userId)) ? 'pending' : null, has_telegram: (await q(`SELECT 1 FROM auth_identities WHERE user_id=$1 AND provider='telegram' AND verified_at IS NOT NULL`, [p.userId])).length > 0, sid: createHash('sha256').update('cab-sid:' + p.sessionId).digest('hex').slice(0, 16) } };   // sid — не идентификатор пользователя: меняется при каждом новом входе, нужен вкладке, чтобы заметить смену аккаунта
   });
 
   // Обновление: параллельные вкладки отправляют один и тот же cookie → один request_id → один результат (без ложного отзыва).

@@ -163,7 +163,7 @@ export function createBot(token: string) {
     const picked = ctx.match[2] === 'no' ? 'deny' : Number(ctx.match[2]);
     const { result: r, purpose } = await confirmChallengeByBot(ctx.match[1], ctx.from.id, picked);
     // Вход: аккаунт создаётся (или находится) ТОЛЬКО после верного числа; привязка к существующему аккаунту новый аккаунт не создаёт.
-    if (r === 'confirmed' && purpose === 'login') await upsertTelegramUser({ id: ctx.from.id, username: ctx.from.username, name: [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') });
+    if (r === 'confirmed' && purpose === 'login') await upsertTelegramUser({ id: ctx.from.id, username: ctx.from.username, name: [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(' ') }, { webRegistration: true });
     const done = (t: string) => ctx.editMessageText(t).catch(() => {});
     if (r === 'confirmed') { await ctx.answerCallbackQuery({ text: 'Подтверждено' }); return done('✅ Подтверждено. Вернитесь на сайт или в приложение.'); }
     if (r === 'denied') {

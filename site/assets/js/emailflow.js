@@ -1,6 +1,6 @@
 // Вход, регистрация и привязка почты по одноразовому коду. Общий для окна входа и кабинета. Код и адрес нигде не сохраняются в браузере
 // (ни localStorage, ни sessionStorage); секрет попытки лежит в HttpOnly-cookie. Все тексты из API вставляются через textContent (h()).
-import { h } from './ui.js?v=3d3a821bbe';
+import { h } from './ui.js?v=04e446a3fb';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json', 'Content-Type': 'application/json' };
 async function post(path, body) {
@@ -103,7 +103,7 @@ export function mountEmailFlow(box, o) {
       tick();
     });
     const change = h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => { cancel(); viewEmail(); } }, 'Изменить адрес');
-    show(h('p', { class: 'modal-p' }, 'Код отправлен на ', h('b', { class: 'em-addr' }, d.masked_email || typed), '. Проверьте также папку «Спам».'), inp, e, life, resend, change, back());
+    show(h('p', { class: 'modal-p' }, 'Код отправлен на адрес:'), h('p', { class: 'em-addr' }, d.masked_email || typed), h('p', { class: 'modal-note' }, 'Проверьте также папку «Спам».'), inp, e, life, resend, change, back());
     tick(); timers.push(setInterval(() => { left = Math.max(0, left - 1); wait = Math.max(0, wait - 1); tick(); }, 1000));
   }
 
@@ -127,7 +127,7 @@ export function mountEmailFlow(box, o) {
       if (r.net) { create.disabled = have.disabled = false; return say(e, EMAIL_MSG.net); }
       id = null; viewExisting();
     });
-    show(h('p', { class: 'modal-p' }, 'Адрес ', h('b', { class: 'em-addr' }, masked), ' подтверждён, но аккаунта с ним пока нет. Что сделать?'), create, have, e);
+    show(h('p', { class: 'modal-p' }, 'Этот адрес подтверждён, но аккаунта с ним пока нет:'), h('p', { class: 'em-addr' }, masked), h('p', { class: 'modal-p' }, 'Что сделать?'), create, have, e);
   }
   function viewExisting() {
     o.setTitle && o.setTitle('Войдите прежним способом');

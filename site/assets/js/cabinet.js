@@ -1,9 +1,9 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
-import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=7115da086d';
-import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=41147eacfd';
-import { levelPanel } from './level.js?v=b686bb1e4d';
-import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=3d3a821bbe';
+import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=2c357bc2ce';
+import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=b9e25bc6ab';
+import { levelPanel } from './level.js?v=e4aa0f7b0a';
+import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=04e446a3fb';
 
 initChrome();
 const root = document.getElementById('account');
@@ -387,11 +387,11 @@ function archiveDialog(l) {
   });
 }
 
-let lastStatus = auth.status, lastSid = auth.user && auth.user.sid, lastReg = auth.user && auth.user.registration;
+let lastStatus = auth.status, lastSid = auth.user && auth.user.sid, lastReg = auth.user && auth.user.registration + ':' + auth.user.has_telegram;
 start();                                                                       // первое состояние уже могло быть выставлено до загрузки этого модуля
 onAuth(() => {
   const sid = auth.user && auth.user.sid;
-  const reg = auth.user && auth.user.registration;
+  const reg = auth.user && auth.user.registration + ':' + auth.user.has_telegram;
   if (auth.status === lastStatus && (!sid || !lastSid || sid === lastSid) && reg === lastReg) { lastSid = sid || lastSid; return; }     // вошли другим аккаунтом в другой вкладке — всё сбрасывается
   lastStatus = auth.status; lastSid = sid; lastReg = reg; start();
 });   // обновление шапки после сохранения профиля страницу не перезапускает
