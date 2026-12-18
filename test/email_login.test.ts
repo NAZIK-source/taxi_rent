@@ -95,11 +95,11 @@ test('2: email выключен по умолчанию: опции, маршр�
   config.emailLogin = false;
   try {
     const br = new Browser();
-    assert.deepEqual((await br.call('GET', '/api/web/auth/options')).json(), { telegram: true, email: false });
+    assert.deepEqual((await br.call('GET', '/api/web/auth/options')).json(), { telegram: true, email: false, password: false });
     assert.equal((await br.start(newMail())).statusCode, 503); assert.equal(outbox.length, 0);
     await br.login(newTg()); assert.equal((await br.session()).authenticated, true);
   } finally { config.emailLogin = true; }
-  assert.deepEqual((await new Browser().call('GET', '/api/web/auth/options')).json(), { telegram: true, email: true });
+  assert.deepEqual((await new Browser().call('GET', '/api/web/auth/options')).json(), { telegram: true, email: true, password: true });
 });
 
 test('3: регистрация по email: код, «Создать аккаунт», обязательный контакт; кабинет закрыт до контакта; номер не в users.phone', async () => {
@@ -301,7 +301,7 @@ test('12: параллельные подтверждения: одна сесс
 test('13: администратор/модератор не входят по почте; заблокированный не входит; параллельные вкладки независимы', async () => {
   const adm = (await makeAdmin(790101)).user.id; const ae = newMail();
   await q(`INSERT INTO auth_identities (user_id, provider, provider_uid, verified_at, verified_via) VALUES ($1,'email',$2,now(),'email_code')`, [adm, ae]);
-  const b = new Browser(); const r = (await b.emailIn(ae)).r; assert.equal(r.statusCode, 403); assert.equal(r.json().status, 'failed'); assert.equal((await b.session()).authenticated, false);
+  const b = new Browser(); const r = (await b.emailIn(ae)).r; assert.equal(r.statusCode, 403); assert.equal(r.json().status, 'privileged'); assert.equal((await b.session()).authenticated, false);
   const u = new Browser(); const ue = newMail(); const x = await u.emailIn(ue); await u.call('POST', `/api/web/auth/email/${x.id}/create`);
   await blockUser((await uidByEmail(ue))!, adm, 'тест'); assert.equal((await u.session()).authenticated, false, 'блокировка действует сразу');
   const again = new Browser(); const ar = (await again.emailIn(ue)).r; assert.equal(ar.statusCode, 403);
@@ -420,4 +420,19 @@ test('20: контакт, полученный ботом, снимает обя
   assert.equal((await w.call('GET', '/api/web/me/profile')).statusCode, 200);
   // обычный вход через бота (без сайта) регистрации не помечает
   const tg3 = newTg(); const viaBot = await upsertTelegramUser({ id: tg3, username: 'b', name: 'Из бота' }); assert.equal(await regRows(viaBot.id), 0);
+});
+
+test('R1: повторный вход по почте — обычный пользователь и администратор/модератор (воспроизведение сообщения «Не удалось подтвердить адрес»)', async () => {
+  for (const role of [null, 'admin', 'moderator'] as const) {
+    const tg = newTg(); const dev = new Browser(); await dev.login(tg, 'Назар Тест');
+    const uid = (await q(`SELECT user_id FROM auth_identities WHERE provider='telegram' AND provider_uid=$1`, [String(tg)]))[0].user_id as number;
+    if (role) await q(`INSERT INTO user_roles (user_id, role) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [uid, role]);
+    const email = newMail();
+    const st = await dev.call('POST', '/api/web/auth/email/link/start', { payload: { email } });
+    assert.equal((await dev.verify(st.json().attempt_id, codeTo(email))).json().status, 'linked', String(role));
+    assert.equal((await dev.call('POST', '/api/web/auth/logout')).statusCode < 300, true);
+    const b2 = new Browser(); const li = await b2.emailIn(email);
+    if (role) { assert.equal(li.r.statusCode, 403); assert.deepEqual(li.r.json(), { status: 'privileged' }, 'причина названа (адрес уже подтверждён владельцем ящика)'); }
+    else { assert.equal(li.r.statusCode, 200); assert.deepEqual(li.r.json(), { status: 'ok', registration: null }); }
+  }
 });

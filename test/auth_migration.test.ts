@@ -43,7 +43,7 @@ const sums = async (c: pg.Client) => {
   return o;
 };
 const runFile = async (c: pg.Client, f: string) => { await c.query('BEGIN'); try { await c.query(readFileSync(f, 'utf8')); await c.query('COMMIT'); } catch (e) { await c.query('ROLLBACK'); throw e; } };
-const newTables = "('user_roles','auth_identities','auth_sessions','refresh_tokens','auth_challenges','telegram_auth_replay','auth_throttle')";
+const newTables = "('user_roles','auth_identities','auth_sessions','refresh_tokens','auth_challenges','telegram_auth_replay','auth_throttle','auth_passwords')";
 
 after(async () => {
   const a = new pg.Client({ connectionString: `${base}/postgres` }); await a.connect();
@@ -77,7 +77,7 @@ test('перенос старых ролей/Telegram: соответствие,
     await c.query(`INSERT INTO user_contacts (user_id, phone, source) VALUES (1,'+77001234567','web_registration')`);
     await c.query(`INSERT INTO web_registrations (user_id) VALUES (2)`);
     // откат
-    for (const f of ['013', '012', '011', '009', '008', '007', '006', '005', '004']) await runFile(c, `db/rollback/${f}_down.sql`);
+    for (const f of ['014', '013', '012', '011', '009', '008', '007', '006', '005', '004']) await runFile(c, `db/rollback/${f}_down.sql`);
     assert.equal((await c.query(`SELECT count(*)::int n FROM pg_tables WHERE schemaname='public' AND tablename IN ${newTables}`)).rows[0].n, 0);
     assert.deepEqual((await c.query(`SELECT name FROM schema_migrations ORDER BY name`)).rows.map((r) => r.name), ['001_init.sql', '002_taxirent.sql', '003_stability.sql']);
     assert.equal((await c.query(`SELECT count(*)::int n FROM user_avatars`)).rows[0].n, 1, 'откат 011 не удаляет фото');

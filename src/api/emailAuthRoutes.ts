@@ -12,6 +12,9 @@ import { InvalidIdentityError } from '../services/authErrors.js';
 import { completeRegistration, ContactError, NotPendingError, registrationPending } from '../services/registration.js';
 import { cancelLogin, completeLink, createChallenge, CHALLENGE_TTL_MS, hasRecentAuth } from '../services/telegramLogin.js';
 import { ipKey, throttleHit } from '../services/throttle.js';
+import {
+  checkCurrentPassword, confirmReset, hasPassword, loginWithPassword, PasswordPolicyError, setPassword, startReset, validatePassword, verifiedEmailOf,
+} from '../services/password.js';
 
 type Principal = { userId: number; sessionId: string };
 export type EmailRouteDeps = {
@@ -36,7 +39,7 @@ export function registerEmailRoutes(app: FastifyInstance, d: EmailRouteDeps) {
     if (p && await registrationPending(p.userId)) return reply.code(403).send({ error: 'registration_incomplete' });
   });
 
-  app.get('/api/web/auth/options', lim(120, '1 minute'), async () => ({ telegram: !!config.botToken && !!config.botUsername, email: emailLoginEnabled() }));
+  app.get('/api/web/auth/options', lim(120, '1 minute'), async () => ({ telegram: !!config.botToken && !!config.botUsername, email: emailLoginEnabled(), password: emailLoginEnabled() }));
 
   // ───── вход / регистрация ─────
   app.post('/api/web/auth/email/start', lim(30, '1 minute'), async (req, reply) => {
@@ -87,7 +90,8 @@ export function registerEmailRoutes(app: FastifyInstance, d: EmailRouteDeps) {
         case 'linked': clearPollCookie(reply, pc.id); return { status: 'linked' };
         case 'wrong': return reply.code(422).send({ status: 'wrong', attempts_left: r.left });
         case 'expired': clearPollCookie(reply, pc.id); return reply.code(410).send({ status: 'expired' });
-        case 'failed': case 'blocked': case 'privileged': clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'failed' });     // причина не раскрывается
+        case 'privileged': clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'privileged' });      // адрес уже подтверждён владельцем ящика: объясняем, как войти
+        case 'failed': case 'blocked': clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'failed' });     // причина не раскрывается
         case 'taken': clearPollCookie(reply, pc.id); return reply.code(409).send({ status: 'taken' });
         case 'already_linked': clearPollCookie(reply, pc.id); return reply.code(409).send({ status: 'already_linked' });
         case 'reauth': return reply.code(403).send({ status: 'reauth_required' });
@@ -102,7 +106,8 @@ export function registerEmailRoutes(app: FastifyInstance, d: EmailRouteDeps) {
     const r = await createAccountAfterVerify(pc.id, pc.secret, d.ctxOf(req));
     if (r.status === 'ok') { setSessionCookies(reply, r.tokens); clearPollCookie(reply, pc.id); return { status: 'ok', registration: r.registration ? 'pending' : null }; }
     if (r.status === 'expired') { clearPollCookie(reply, pc.id); return reply.code(410).send({ status: 'expired' }); }
-    if (r.status === 'blocked' || r.status === 'privileged' || r.status === 'failed') { clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'failed' }); }
+    if (r.status === 'privileged') { clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'privileged' }); }
+    if (r.status === 'blocked' || r.status === 'failed') { clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'failed' }); }
     return reply.code(404).send({ status: 'gone' });
   });
 
@@ -119,6 +124,76 @@ export function registerEmailRoutes(app: FastifyInstance, d: EmailRouteDeps) {
     const pc = attemptCookie(req); if (!pc) return { ok: true };
     clearPollCookie(reply, pc.id); await cancelAttempt(pc.id, pc.secret);
     return { ok: true };
+  });
+
+
+  // ───── вход по паролю и восстановление пароля ─────
+  app.post('/api/web/auth/password/login', lim(30, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    if (!emailLoginEnabled()) return unavailable(reply);
+    const b = (req.body ?? {}) as any;
+    try {
+      const r = await loginWithPassword(b.email, b.password, d.ctxOf(req));
+      if (r.status === 'ok') { setSessionCookies(reply, r.tokens); return { status: 'ok', registration: (await registrationPending(r.userId)) ? 'pending' : null }; }
+      if (r.status === 'privileged') return reply.code(403).send({ status: 'privileged' });
+      if (r.status === 'blocked') return reply.code(403).send({ status: 'failed' });
+      return reply.code(401).send({ status: 'invalid' });                  // неверный пароль, нет аккаунта и «нет пароля» неразличимы
+    } catch (e) { if (e instanceof ThrottledError) return throttled(reply, e); throw e; }
+  });
+
+  app.post('/api/web/auth/password/reset/start', lim(20, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    if (!emailLoginEnabled()) return unavailable(reply);
+    let email: string;
+    try { email = normalizeEmail((req.body as any)?.email); } catch (e) { if (e instanceof InvalidIdentityError) return reply.code(422).send({ error: 'invalid', field: 'email', message: e.message }); throw e; }
+    for (const prev of pollCookiesOf(req)) { await cancelAttempt(prev.id, prev.secret).catch(() => {}); clearPollCookie(reply, prev.id); }
+    try {
+      const s = await startReset(email, req.ip);
+      setPollCookie(reply, s.id, s.browserSecret, Math.floor((CODE_TTL_MS * 3) / 1000));
+      return reply.code(201).send({ attempt_id: s.id, masked_email: s.maskedEmail, expires_in: Math.floor(CODE_TTL_MS / 1000), resend_after: s.resendAfterSec });
+    } catch (e) {
+      if (e instanceof ThrottledError) return throttled(reply, e);
+      if (e instanceof DeliveryError) return reply.code(502).send({ error: 'delivery_failed' });
+      throw e;
+    }
+  });
+
+  app.post('/api/web/auth/password/reset/:id/confirm', lim(30, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    if (!emailLoginEnabled()) return unavailable(reply);
+    const pc = attemptCookie(req); if (!pc) return reply.code(404).send({ status: 'gone' });
+    const b = (req.body ?? {}) as any;
+    try {
+      const r = await confirmReset(pc.id, pc.secret, b.code, b.password, d.ctxOf(req));
+      switch (r.status) {
+        case 'ok': clearPollCookie(reply, pc.id); setSessionCookies(reply, r.tokens); return { status: 'ok', registration: (await registrationPending(r.userId)) ? 'pending' : null };
+        case 'wrong': return reply.code(422).send({ status: 'wrong', attempts_left: r.left });
+        case 'weak': return reply.code(422).send({ status: 'weak', message: r.message });
+        case 'expired': clearPollCookie(reply, pc.id); return reply.code(410).send({ status: 'expired' });
+        case 'privileged': clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'privileged' });
+        case 'failed': case 'blocked': clearPollCookie(reply, pc.id); return reply.code(403).send({ status: 'failed' });
+        default: return reply.code(404).send({ status: 'gone' });
+      }
+    } catch (e) { if (e instanceof ThrottledError) return throttled(reply, e); throw e; }
+  });
+
+  // Установка/смена пароля. Путь вне /api/web/me: пароль можно предложить сразу после регистрации, до ввода контакта.
+  // Первый пароль — только при свежем входе в этой сессии; смена — по текущему паролю. Почта аккаунта должна быть подтверждена.
+  app.post('/api/web/auth/password/set', lim(20, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await d.cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const email = await verifiedEmailOf(p.userId);
+    if (!email) return reply.code(409).send({ error: 'email_required' });
+    const b = (req.body ?? {}) as any;
+    if (await hasPassword(p.userId)) {
+      const key = 'pw-chg:' + p.userId;
+      if (await throttleHit(key + ':chk', 0 + 3_600_000) > 10) return reply.code(429).send({ error: 'rate_limited' });
+      if (!(await checkCurrentPassword(p.userId, b.current_password))) return reply.code(403).send({ error: 'wrong_current' });
+    } else if (!(await hasRecentAuth(p.sessionId))) return reply.code(403).send({ error: 'reauth_required' });
+    let pw: string;
+    try { pw = validatePassword(b.password, email); } catch (e) { if (e instanceof PasswordPolicyError) return reply.code(422).send({ error: 'weak', message: e.message }); throw e; }
+    return { status: await setPassword(p.userId, pw) };
   });
 
   // ───── привязка способов из кабинета: свежий вход в этой сессии + подтверждение нового способа ─────

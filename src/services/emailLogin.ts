@@ -21,10 +21,10 @@ export const RESEND_MS = 60_000;
 export const MAX_CHECKS = 5;
 export const MAX_SENDS = 5;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-const eqHex = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const codeHash = (id: string, email: string, code: string) => createHmac('sha256', config.emailCodeSecret).update(`${id}:${email}:${code}`).digest('hex');
-const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, '0');
+export const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+export const eqHex = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+export const codeHash = (id: string, email: string, code: string) => createHmac('sha256', config.emailCodeSecret).update(`${id}:${email}:${code}`).digest('hex');
+export const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, '0');
 
 export class DeliveryError extends Error { constructor() { super('Не удалось отправить письмо'); this.name = 'DeliveryError'; } }
 export class ThrottledError extends Error { constructor(public retryAfterSec = 60) { super('rate_limited'); this.name = 'ThrottledError'; } }
@@ -44,11 +44,11 @@ export function maskEmail(e: string): string {
   return `${l.slice(0, 1)}${'*'.repeat(Math.min(5, Math.max(2, l.length - 1)))}${i > 0 ? '@' + e.slice(i + 1) : ''}`;
 }
 
-const mailFor = (purpose: 'login' | 'link', to: string, code: string) => ({
+export const mailFor = (purpose: 'login' | 'link' | 'reset', to: string, code: string) => ({
   to,
-  subject: purpose === 'link' ? 'TaxiRent: код для добавления почты' : 'TaxiRent: код для входа',
+  subject: purpose === 'link' ? 'TaxiRent: код для добавления почты' : purpose === 'reset' ? 'TaxiRent: код для восстановления пароля' : 'TaxiRent: код для входа',
   text: [`Ваш код: ${code}`, '', 'Код действует 5 минут. Никому его не сообщайте.',
-    purpose === 'link' ? 'Он нужен, чтобы добавить эту почту как способ входа в ваш аккаунт TaxiRent.' : 'Он нужен для входа или регистрации на сайте TaxiRent.',
+    purpose === 'reset' ? 'Он нужен, чтобы задать новый пароль для входа в TaxiRent. Если это были не вы, пароль не изменится.' : purpose === 'link' ? 'Он нужен, чтобы добавить эту почту как способ входа в ваш аккаунт TaxiRent.' : 'Он нужен для входа или регистрации на сайте TaxiRent.',
     'Если вы ничего не запрашивали, просто проигнорируйте письмо.'].join('\n'),
 });
 
@@ -56,12 +56,12 @@ const mailFor = (purpose: 'login' | 'link', to: string, code: string) => ({
 const HOUR = 3_600_000, TEN_MIN = 600_000;
 const LIMITS = { sendIp: [10, TEN_MIN], sendEmail: [5, HOUR], sendGlobal: [600, HOUR], checkIp: [40, TEN_MIN], checkEmail: [20, HOUR] } as const;
 async function hit(key: string, [max, win]: readonly [number, number]) { if ((await throttleHit(key, win)) > max) throw new ThrottledError(Math.ceil(win / 60_000) * 60); }
-const sendLimits = async (ip: string | undefined, email: string) => {
+export const sendLimits = async (ip: string | undefined, email: string) => {
   await hit(ipKey('em-send-ip', ip ?? 'unknown'), LIMITS.sendIp);
   await hit('em-send-to:' + sha(email).slice(0, 24), LIMITS.sendEmail);
   await hit('em-send-all', LIMITS.sendGlobal);
 };
-const checkLimits = async (ip: string | undefined, email: string) => {
+export const checkLimits = async (ip: string | undefined, email: string) => {
   await hit(ipKey('em-chk-ip', ip ?? 'unknown'), LIMITS.checkIp);
   await hit('em-chk-to:' + sha(email).slice(0, 24), LIMITS.checkEmail);
 };
@@ -88,8 +88,8 @@ export async function startAttempt(input: { email: string; purpose: 'login' | 'l
   return { id: row.id, browserSecret, maskedEmail: maskEmail(input.email), expiresAt, resendAfterSec: RESEND_MS / 1000 };
 }
 
-type Lock = { query: (t: string, p?: unknown[]) => Promise<{ rows: any[] }> };
-async function load(tx: Lock, id: string, secret: string) {
+export type Lock = { query: (t: string, p?: unknown[]) => Promise<{ rows: any[] }> };
+export async function load(tx: Lock, id: string, secret: string) {
   if (!UUID_RE.test(id) || typeof secret !== 'string' || secret.length < 20 || secret.length > 100) return null;
   const c = (await tx.query('SELECT * FROM auth_email_attempts WHERE id=$1 FOR UPDATE', [id])).rows[0];
   return c && eqHex(c.browser_hash, sha(secret)) ? c : null;       // чужая и несуществующая попытки неразличимы
@@ -112,7 +112,9 @@ export async function resendAttempt(id: string, secret: string, ip?: string): Pr
   if ('wait' in claim) return { status: 'wait', retryAfterSec: claim.wait as number };
   if ('limit' in claim) return { status: 'limit' };
   const code = newCode(); const expiresAt = new Date(now.getTime() + CODE_TTL_MS);
-  try { await sendMail(mailFor(claim.c.purpose, claim.c.email, code)); }
+  // Восстановление пароля для неизвестного адреса: ответ тот же, письмо не отправляется.
+  const skip = claim.c.purpose === 'reset' && !(await q(`SELECT 1 FROM auth_identities WHERE provider='email' AND provider_uid=$1 AND verified_at IS NOT NULL`, [claim.c.email])).length;
+  try { if (!skip) await sendMail(mailFor(claim.c.purpose, claim.c.email, code)); }
   catch { await q('UPDATE auth_email_attempts SET last_sent_at=$2 WHERE id=$1', [id, claim.prevSent]); throw new DeliveryError(); }   // старый код остаётся действующим, повтор можно сразу
   // Старый код недействителен с этого момента: хэш заменён, счётчик проверок начат заново (общие лимиты по адресу и IP остаются).
   await q('UPDATE auth_email_attempts SET code_hash=$2, sends=sends+1, checks=0, expires_at=$3 WHERE id=$1 AND status=\'pending\'', [id, codeHash(id, claim.c.email, code), expiresAt]);
@@ -132,7 +134,7 @@ const PRIVILEGED = `EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id=$1 AND r.
 
 async function loginExisting(tx: Lock, c: any, userId: number, ctx: Ctx, now: Date): Promise<VerifyResult> {
   // Администраторы и модераторы входят только прежними (более строгими) способами: письмо не открывает привилегированный аккаунт.
-  if ((await tx.query(`SELECT ${PRIVILEGED} AS p`, [userId])).rows[0].p) { await tx.query(`UPDATE auth_email_attempts SET status='failed' WHERE id=$1`, [c.id]); return { status: 'privileged' }; }
+  if ((await tx.query(`SELECT ${PRIVILEGED} AS p`, [userId])).rows[0].p) { await tx.query(`UPDATE auth_email_attempts SET status='failed' WHERE id=$1`, [c.id]); await writeAudit(tx as any, userId, 'auth.email_denied', 'user', userId, { reason: 'privileged' }); return { status: 'privileged' }; }
   let tokens: SessionTokens;
   try { tokens = await createSession(userId, { method: 'email_code', deviceLabel: ctx.deviceLabel ?? undefined, ip: ctx.ip, userAgent: ctx.userAgent }, tx as any); }
   catch (e) { if (e instanceof SessionDeniedError) { await tx.query(`UPDATE auth_email_attempts SET status='failed' WHERE id=$1`, [c.id]); return { status: 'blocked' }; } throw e; }

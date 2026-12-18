@@ -2,7 +2,7 @@
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
 import { clearToasts, h, toast } from './ui.js?v=cb6d59136a';
 import { avatarEl } from './avatar.js?v=98b214116f';
-import { mountEmailFlow } from './emailflow.js?v=d3cbb5134a';
+import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=ff3e17ae84';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
@@ -305,7 +305,7 @@ export function closeLinkDialog() { if (!linkDlg) return; const d = linkDlg; lin
 export function openLinkDialog(kind, onDone, opts = {}) {
   if (linkDlg) return;
   const place = !!opts.place;
-  const t = h('h2', { id: 'link-title' }, place ? 'Сначала подключите Telegram' : kind === 'email' ? 'Добавить почту' : 'Подключить Telegram'); const body = h('div', { class: 'modal-body' });
+  const t = h('h2', { id: 'link-title' }, place ? 'Сначала подключите Telegram' : kind === 'email' ? 'Добавить почту' : kind === 'password' ? (opts.hasPassword ? 'Изменить пароль' : 'Задать пароль') : 'Подключить Telegram'); const body = h('div', { class: 'modal-body' });
   const el = h('div', { class: 'modal-ov', onclick: (e) => { if (e.target === el) closeLinkDialog(); } }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'link-title' },
     h('button', { class: 'modal-x', type: 'button', 'aria-label': 'Закрыть', onclick: () => closeLinkDialog() }, '✕'), t, body));
   el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeLinkDialog(); } if (e.key === 'Tab') { const f = [...el.querySelectorAll('button:not([disabled]), a[href], input:not([disabled])')].filter((x) => !x.hidden && x.offsetParent !== null); if (!f.length) return; const a = f[0], z = f[f.length - 1]; if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); } else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); } } });
@@ -325,6 +325,10 @@ export function openLinkDialog(kind, onDone, opts = {}) {
       h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Отмена'),
       h('p', { class: 'modal-note' }, 'Аккаунты не объединяются автоматически: подключается только Telegram, который вы подтвердите в боте.'));
     body.querySelector('[data-autofocus]').focus(); return;
+  }
+  if (kind === 'password') {
+    const f = mountPasswordSet(body, { hasPassword: !!opts.hasPassword, onDone: fin, onClose: () => closeLinkDialog() });
+    linkDlg.stop = () => f.destroy(); return;
   }
   if (kind === 'email') {
     const f = mountEmailFlow(body, { mode: 'link', startPath: '/api/web/auth/email/link/start', setTitle: (x) => { t.textContent = x; }, onLinked: fin, onLogin: fin });

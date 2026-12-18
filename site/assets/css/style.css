@@ -488,7 +488,9 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 
 /* ───── вход по почте, обязательный контакт, способы входа ───── */
 .em-form { display: grid; gap: 12px; }
-.modal input[type=email], .modal input[type=tel], .modal .em-code { width: 100%; min-height: 48px; padding: 0 14px; border-radius: var(--r-sm); border: 2px solid var(--line); background: #fff; font-size: 16px; }
+.em-show { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 32px; cursor: pointer; }
+.em-show input { width: 20px; height: 20px; }
+.modal input[type=email], .modal input[type=tel], .modal input[type=password], .modal input.em-pwtxt, .modal .em-code { width: 100%; min-height: 48px; padding: 0 14px; border-radius: var(--r-sm); border: 2px solid var(--line); background: #fff; font-size: 16px; }
 .modal input[type=email]:focus, .modal input[type=tel]:focus, .modal .em-code:focus { border-color: var(--ink); outline: none; }
 .modal .em-code { font-size: 28px; font-weight: 800; letter-spacing: .3em; text-align: center; padding-left: .3em; }
 .em-addr { display: block; margin: 0; font-weight: 800; font-size: 17px; text-align: center; overflow-wrap: anywhere; word-break: break-all; }

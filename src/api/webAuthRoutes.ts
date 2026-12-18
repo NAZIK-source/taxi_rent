@@ -27,6 +27,7 @@ import { registerEmailRoutes } from './emailAuthRoutes.js';
 import { emailLoginEnabled } from '../services/mailer.js';
 import { contactPhoneOf, registrationPending } from '../services/registration.js';
 import { maskEmail } from '../services/emailLogin.js';
+import { hasPassword } from '../services/password.js';
 
 const PRICE_STATUSES = ['pending', 'active', 'paused', 'rented'] as const;
 const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
@@ -222,7 +223,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const ids = await listIdentities(userId);
     const ver = ids.filter((i) => i.verified_at); const mail = ver.find((i) => i.provider === 'email');
     return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ver.map((i) => i.provider),
-      contact_phone: await contactPhoneOf(userId), email_masked: mail ? maskEmail(mail.provider_uid) : null,
+      contact_phone: await contactPhoneOf(userId), email_masked: mail ? maskEmail(mail.provider_uid) : null, has_password: await hasPassword(userId),
       can_link: { email: emailLoginEnabled() && !mail, telegram: linkable() && !ver.some((i) => i.provider === 'telegram') }, level: await levelForOwner(userId), avatar_v: await avatarVersion(userId) };
   };
   app.get('/api/web/me/profile', lim(120, '1 minute'), async (req, reply) => {

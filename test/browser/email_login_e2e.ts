@@ -117,6 +117,14 @@ async function main() {
 
     console.log('-- регистрация по почте');
     const email = newMail(); const sent0 = outbox.length; await page.click('[data-login-email]'); await page.waitForSelector('#em-in');
+    ok('на шаге почты есть «Войти по паролю»', !!(await page.$('[data-login-password]')));
+    await page.click('[data-login-password]'); await page.waitForSelector('#pw-in');
+    ok('форма пароля: почта, пароль, «Забыли пароль?», вход по коду', !!(await page.$('#pw-email')) && !!(await page.$('[data-forgot]')) && /Войти по коду/.test(await text(page, '.modal')));
+    await page.fill('#pw-email', 'nobody@example.com'); await page.fill('#pw-in', 'wrong-password-123'); await page.click('.em-form .btn-y'); await page.waitForSelector('.modal-err:not([hidden])');
+    ok('неверные данные: нейтральная ошибка', /Неверная почта или пароль/.test(await text(page, '.modal-err')));
+    await page.click('[data-forgot]'); await page.waitForSelector('#rs-in');
+    ok('восстановление: поле почты с подставленным адресом', (await page.inputValue('#rs-in')) === 'nobody@example.com');
+    await page.click('.modal .btn-line:has-text("Назад ко входу по паролю")'); await page.click('.modal .btn-line:has-text("Войти по коду")'); await page.waitForSelector('#em-in');
     await page.fill('#em-in', 'не-почта'); await page.click('.em-form .btn-y');
     ok('неверный адрес: понятная ошибка, запрос не ушёл', /Проверьте адрес/.test(await text(page, '.modal')) && outbox.length === sent0);
     await page.fill('#em-in', email); await page.click('.em-form .btn-y'); await page.waitForSelector('#em-code');
@@ -130,7 +138,9 @@ async function main() {
     ok('неверный код: осталось 4 попытки', /Осталось попыток: 4/.test(await text(page, '.modal')));
     await page.fill('#em-code', code); await page.waitForSelector('.modal .btn-y:has-text("Создать аккаунт")');
     ok('новый адрес: «Создать аккаунт» и «У меня уже есть аккаунт»', (await text(page, '.modal')).includes('У меня уже есть аккаунт'));
-    await page.click('.modal .btn-y:has-text("Создать аккаунт")'); await page.waitForSelector('#reg-phone');
+    await page.click('.modal .btn-y:has-text("Создать аккаунт")'); await page.waitForSelector('[data-skip-password]');
+    ok('после регистрации предложено создать пароль (можно пропустить)', (await text(page, '.modal')).includes('Создайте пароль') && !!(await page.$('#of-pw')));
+    await page.click('[data-skip-password]'); await page.waitForSelector('#reg-phone');
     ok('обязательный контакт: подпись, пример, пояснение; закрыть нельзя', (await text(page, '.modal')).includes('Контактный телефон *') && (await page.getAttribute('#reg-phone', 'placeholder')) === '+7 700 123 45 67' && /не используется для входа и не публикуется/.test(await text(page, '.modal')) && (await page.$('.modal-x')) === null);
     ok('нет горизонтального скролла в окне контакта', await noOverflow(page)); await S('3-contact');
     await page.keyboard.press('Escape'); ok('Esc окно не закрывает', !!(await page.$('#reg-phone')));
@@ -234,6 +244,14 @@ async function main() {
     await page.fill('#em-in', oe); await page.click('.em-form .btn-y'); await page.waitForSelector('#em-code'); await page.fill('#em-code', codeOf(oe));
     await page.waitForFunction(() => !document.querySelector('.modal-ov') && /почта/.test(document.querySelector('.acc-login')?.textContent || ''), null, { timeout: 15000 });
     ok('почта привязана к тому же аккаунту, окно закрылось', /Электронная почта\s+p\*+@example\.com/.test(await text(page, '.cab-login')) && !(await page.$('[data-link-email]')));
+    if (/Пароль\s+не задан/.test(await text(page, '.cab-login'))) {   // тот же аккаунт во втором прогоне (мобильном) уже с паролем
+      ok('в «Способах входа» есть строка «Пароль: не задан» и кнопка «Задать пароль»', /Пароль\s+не задан/.test(await text(page, '.cab-login')) && !!(await page.$('[data-set-password]')));
+      await page.click('[data-set-password]'); await page.waitForSelector('#pc-new'); await page.fill('#pc-new', 'short'); await page.click('.em-form .btn-y'); await page.waitForSelector('.modal-err:not([hidden])');
+      ok('слабый пароль отклонён понятным текстом', /минимум 10/.test(await text(page, '.modal-err')));
+      await page.fill('#pc-new', 'Correct-Horse-9'); await page.click('.em-form .btn-y');
+      await page.waitForFunction(() => !document.querySelector('.modal-ov') && /Пароль\s+задан/.test(document.querySelector('.cab-login')?.textContent || ''), null, { timeout: 15000 });
+      ok('пароль задан, кнопка «Изменить пароль»', !!(await page.$('[data-set-password]')) && /Изменить пароль/.test(await text(page, '[data-set-password]')));
+    } else ok('пароль уже задан в прошлом прогоне, кнопка «Изменить пароль»', !!(await page.$('[data-set-password]')));
     ok('дубля пользователя нет', (await q(`SELECT count(*)::int n FROM auth_identities WHERE provider='email' AND user_id=$1`, [owner.id]))[0].n === 1); await S('7-profile-both');
     await ctx.close(); ({ ctx, page, errs } = await newPage(vp as any, mobile));
     await openLoginUi(page); await emailCode(page, oe); await page.fill('#em-code', codeOf(oe)); await page.waitForSelector('.cab-chip', { timeout: 15000 }); await settle(page);

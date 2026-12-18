@@ -1,6 +1,6 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
-import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=e704b0949c';
+import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=84a5314893';
 import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=98b214116f';
 import { levelPanel } from './level.js?v=d2eee05063';
 import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=cb6d59136a';
@@ -73,6 +73,11 @@ async function reloadProfile() {
   if (ep !== S.epoch || r.status !== 200) return;
   S.profile = r.data; drawProfile(); toast('Способ входа добавлен');
 }
+async function reloadPassword() {
+  const ep = S.epoch; const r = await authedGet('/api/web/me/profile');
+  if (ep !== S.epoch || r.status !== 200) return;
+  S.profile = r.data; drawProfile(); toast('Пароль сохранён');
+}
 /** «Способы входа»: Telegram и почта отдельно от контактного телефона. Добавление требует подтверждения нового способа (и свежего входа). */
 function loginMethods() {
   const p = S.profile; const tg = p.providers.includes('telegram'), em = p.providers.includes('email');
@@ -82,8 +87,9 @@ function loginMethods() {
   return h('details', { class: 'cab-login', open: open ? '' : null, ontoggle: (e) => { S.loginOpen = e.target.open; } }, h('summary', {}, 'Способы входа: ', loginNames(p)),
     row('Telegram', tg ? 'подключён' : 'не подключён', !tg && can.telegram ? h('button', { class: 'btn btn-line btn-sm', type: 'button', 'data-link-tg': '', onclick: () => openLinkDialog('telegram', reloadProfile) }, 'Подключить Telegram') : null),
     row('Электронная почта', em ? (p.email_masked || 'подключена') : can.email ? 'не подключена' : 'сейчас недоступна', !em && can.email ? h('button', { class: 'btn btn-line btn-sm', type: 'button', 'data-link-email': '', onclick: () => openLinkDialog('email', reloadProfile) }, 'Подключить') : null),
+    row('Пароль', !em ? 'сначала подключите почту' : p.has_password ? 'задан' : 'не задан', em ? h('button', { class: 'btn btn-line btn-sm', type: 'button', 'data-set-password': '', onclick: () => openLinkDialog('password', reloadPassword, { hasPassword: !!p.has_password }) }, p.has_password ? 'Изменить пароль' : 'Задать пароль') : null),
     row('Контактный телефон', p.contact_phone || p.phone || 'не указан', null),
-    h('p', { class: 'cab-help' }, 'Контактный телефон нужен для связи и не используется для входа. Любой способ входа ведёт в один и тот же аккаунт с вашими объявлениями.'));
+    h('p', { class: 'cab-help' }, 'Контактный телефон нужен для связи и не используется для входа. Любой способ входа (Telegram, код на почту, почта и пароль) ведёт в один и тот же аккаунт с вашими объявлениями.'));
 }
 
 function profileCard() {
