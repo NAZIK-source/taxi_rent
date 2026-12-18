@@ -18,7 +18,7 @@ import { randomBytes as rb } from 'node:crypto';
  * Формат строки: scrypt$N$r$p$соль$хэш (base64). Параметры внутри строки позволяют повышать стоимость без потери старых хэшей.
  */
 const N = 32768, R = 8, P = 3, KEYLEN = 64;
-export const PASSWORD_MIN = 15, PASSWORD_MAX = 128;
+export const PASSWORD_MIN = 6, PASSWORD_MAX = 128;
 const MAX_CONCURRENT = 2, MAX_QUEUE = 16, MAX_MEM = 64 * 1024 * 1024;    // 2 × ~33 МиБ; очередь длиннее — отказ 429, а не рост памяти
 let running = 0; const waiters: Array<() => void> = [];
 async function slot<T>(fn: () => Promise<T>): Promise<T> {
@@ -51,8 +51,12 @@ let dummy: Promise<string> | null = null;
 const dummyHash = () => (dummy ??= hashPassword('dummy-password-for-timing'));
 
 export class PasswordPolicyError extends Error { constructor(m: string) { super(m); this.name = 'PasswordPolicyError'; } }
-const COMMON = new Set(['123456789012345', '1234567890123456', 'qwertyuiopasdfg', 'passwordpassword', 'password1234567', 'йцукенгшщзхъфы', '111111111111111', 'iloveyouiloveyou']);
-/** Требования: длина 15–128, без правил сложности; отклоняются только совпадение с почтой и «топ»-список, не совпадает с адресом почты. */
+const COMMON = new Set([
+  '123456', '1234567', '12345678', '123456789', '1234567890', '12345678910', '0123456789', '654321', '666666', '111111', '11111111', '000000', '121212', '123123', '123321', '112233', '7777777', '987654321',
+  'password', 'password1', 'password12', 'password123', 'passw0rd', 'qwerty', 'qwerty1', 'qwerty12', 'qwerty123', 'qwertyuiop', 'qwerty1234', 'qwerty12345', 'qazwsx', 'asdfgh', 'asdfghjkl', 'zxcvbn', 'zxcvbnm',
+  '1q2w3e', '1q2w3e4r', '1q2w3e4r5t', 'q1w2e3r4', 'abc123', 'abcdef', 'abcd1234', 'iloveyou', 'admin123', 'letmein', 'welcome', 'monkey', 'dragon', 'master', 'football', 'baseball', 'taxirent', 'taxirent1', 'taxirent123',
+  'йцукен', 'йцукенгшщз', 'qwertyuiopasdfg', 'пароль', 'пароль1', 'пароль123', 'привет', 'привет123', 'admin1', 'test123', 'testtest', 'aaaaaa', 'aaaaaaaa']);
+/** Требования: длина 6–128, без правил сложности; отклоняются только совпадение с почтой и «топ»-список, не совпадает с адресом почты. */
 export function validatePassword(raw: unknown, email?: string | null): string {
   if (typeof raw !== 'string') throw new PasswordPolicyError('Введите пароль');
   const pw = raw.normalize('NFKC');

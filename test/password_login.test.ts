@@ -103,12 +103,12 @@ test('P1: хэш scrypt: формат, соль, проверка; полити�
   assert.ok(!h1.includes(PW));
   assert.equal(await verifyPasswordHash(h1, PW), true); assert.equal(await verifyPasswordHash(h1, PW + 'x'), false); assert.equal(await verifyPasswordHash('мусор', PW), false);
   assert.equal(await verifyPasswordHash(h1.replace('$32768$', '$2$'), PW), false, 'параметры из хэша проверяются на разумные пределы');
-  for (const bad of ['short1', 'aaaaaaaaaaaa', 'Abcdefgh1!2345', '1234567890', 'x'.repeat(129), '', 5 as any]) assert.throws(() => validatePassword(bad), PasswordPolicyError, String(bad));
+  for (const bad of ['short', 'Ab1!x', '123456', 'Password', 'qwerty123', 'пароль123', 'x'.repeat(129), '', 5 as any]) assert.throws(() => validatePassword(bad), PasswordPolicyError, String(bad));
   assert.throws(() => validatePassword('user@example.com', 'user@example.com'), PasswordPolicyError);
   assert.equal(validatePassword(PW), PW);
-  assert.equal(validatePassword('aaaaaaaaaaaaaaa'), 'aaaaaaaaaaaaaaa', 'правил сложности нет: 15 символов достаточно');
+  assert.equal(validatePassword('abc12z'), 'abc12z', 'минимум 6 символов, правил сложности нет');
+  assert.equal(validatePassword('x'.repeat(128)), 'x'.repeat(128), 'максимум 128');
   assert.equal(validatePassword('просто длинная фраза'), 'просто длинная фраза');
-  assert.throws(() => validatePassword('123456789012345'), PasswordPolicyError, 'топ-список отклоняется');
 });
 
 test('P1b: параметры scrypt: p=3; старый хэш p=1 проверяется; слишком дорогие параметры отклоняются; параллелизм ограничен', async () => {

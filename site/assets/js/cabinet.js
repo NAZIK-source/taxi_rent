@@ -1,6 +1,6 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
-import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=b0e21e4f03';
+import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=34c8d8cdb0';
 import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=98b214116f';
 import { levelPanel } from './level.js?v=d2eee05063';
 import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=cb6d59136a';
