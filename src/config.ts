@@ -98,6 +98,8 @@ export const config = {
   emailLogin: env.EMAIL_LOGIN_ENABLED === 'true',
   emailCodeSecret: env.EMAIL_CODE_SECRET || (isProd ? '' : randomBytes(32).toString('hex')),
   smtp: { host: env.SMTP_HOST || '', port: Number(env.SMTP_PORT || 587), secure: env.SMTP_SECURE === 'true', user: env.SMTP_USER || '', pass: env.SMTP_PASS || '', from: env.SMTP_FROM || '' },
+  // Локальное хранилище фото (абсолютный путь к постоянному тому). Пусто = выключено: фото отдаются только из Telegram, как раньше.
+  get photoStorageDir(): string { return (process.env.PHOTO_STORAGE_DIR || '').trim(); },
   viewSalt: env.VIEW_SALT || randomBytes(16).toString('hex'),
 };
 
@@ -121,6 +123,7 @@ if (isProd) {
     if (config.emailCodeSecret.length < MIN_SECRET) errors.push('EMAIL_LOGIN_ENABLED=true требует EMAIL_CODE_SECRET (минимум 32 символа)');
     if (!config.smtp.user !== !config.smtp.pass) errors.push('SMTP_USER и SMTP_PASS задаются вместе');
   }
+  if (config.photoStorageDir && !/^\/[^\0]*$/.test(config.photoStorageDir)) errors.push('PHOTO_STORAGE_DIR должен быть абсолютным путём');
   try { parseJwtKeys(jwtSpec); } catch (e: any) { errors.push(e.message.includes('пуст') ? 'AUTH_JWT_KEYS обязателен' : e.message); }
   if (refreshKey.length < MIN_SECRET) errors.push('AUTH_REFRESH_KEY обязателен (минимум 32 символа)');
   if (errors.length) throw new Error('Некорректная production-конфигурация:\n - ' + errors.join('\n - '));

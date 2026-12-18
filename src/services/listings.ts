@@ -407,8 +407,8 @@ export async function getOwnListing(listingId: number, ownerId: number) {
 
 /** Фото своего объявления — в любом статусе (в отличие от getPhoto, которое отдаёт только опубликованные). */
 export async function getOwnPhoto(photoId: number, ownerId: number) {
-  return (await q<{ tg_file_id: string | null; storage_key: string | null }>(
-    `SELECT p.tg_file_id, p.storage_key FROM photos p JOIN listings l ON l.id=p.listing_id WHERE p.id=$1 AND l.owner_id=$2`, [photoId, ownerId]))[0] ?? null;
+  return (await q<{ tg_file_id: string | null; storage_key: string | null; thumb_key: string | null }>(
+    `SELECT p.tg_file_id, p.storage_key, p.thumb_key FROM photos p JOIN listings l ON l.id=p.listing_id WHERE p.id=$1 AND l.owner_id=$2`, [photoId, ownerId]))[0] ?? null;
 }
 
 export async function getMeta() {
@@ -421,8 +421,8 @@ export async function getMeta() {
 
 /** Фото отдаётся публично только если объявление опубликовано. Для админки — any=true. */
 export async function getPhoto(photoId: number, any = false) {
-  return (await q<{ tg_file_id: string | null; storage_key: string | null }>(
-    `SELECT p.tg_file_id, p.storage_key FROM photos p JOIN listings l ON l.id=p.listing_id
+  return (await q<{ tg_file_id: string | null; storage_key: string | null; thumb_key: string | null }>(
+    `SELECT p.tg_file_id, p.storage_key, p.thumb_key FROM photos p JOIN listings l ON l.id=p.listing_id
      WHERE p.id=$1 AND ($2::boolean OR l.status = ANY($3))`, [photoId, any, PUBLIC_STATUSES]))[0] ?? null;
 }
 

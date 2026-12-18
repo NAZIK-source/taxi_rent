@@ -17,6 +17,7 @@ import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
+import { photoStorage } from '../services/photoStorage.js';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 /** Публичные фото кэшируются 5 минут (браузер и nginx): снятое/заблокированное объявление пропадает быстро. Закрытые — никогда. */
@@ -33,8 +34,31 @@ function corsAllowed(origin: string): boolean {
 /** Причина отказа — одно слово без токена, URL, file_id и текста ошибок библиотек (в них может быть адрес с токеном). */
 const photoFail = (reason: string, extra = '') => console.error(`photo: отказ (${reason}${extra ? ' ' + extra : ''})`);
 
-export async function sendTelegramPhoto(bot: Bot | undefined, photo: { tg_file_id: string | null } | null, reply: FastifyReply, isPublic: boolean) {
-  if (!photo?.tg_file_id || !bot) return reply.code(404).send({ error: 'Не найдено' });
+const MAX_STORED_READ = 2 * 1024 * 1024;   // файл на диске (WebP ≤ 1 МБ) крупнее — считаем повреждённым
+
+/** Сначала локальный диск (если у фото есть storage_key и хранилище включено), при любой неудаче — прежний путь через Telegram.
+ *  Имя функции прежнее (его используют кабинет и админка); ответ, заголовки кэширования и проверки доступа не менялись. */
+export async function sendTelegramPhoto(
+  bot: Bot | undefined,
+  photo: { tg_file_id: string | null; storage_key?: string | null; thumb_key?: string | null } | null,
+  reply: FastifyReply, isPublic: boolean, variant: 'full' | 'thumb' = 'full',
+) {
+  if (!photo) return reply.code(404).send({ error: 'Не найдено' });
+  const key = (variant === 'thumb' ? photo.thumb_key ?? photo.storage_key : photo.storage_key) ?? null;
+  const storage = key ? photoStorage() : null;
+  if (key && storage) {
+    try {
+      const data = await storage.read(key, MAX_STORED_READ);
+      if (!data) photoFail('диск: файла нет');
+      else if (sniffImage(data) !== 'image/webp') photoFail('диск: повреждён');
+      else {
+        reply.header('Content-Type', 'image/webp');
+        reply.header('Cache-Control', isPublic ? PUBLIC_PHOTO_CACHE : PRIVATE_PHOTO_CACHE);
+        return reply.send(data);
+      }
+    } catch { photoFail('диск: ошибка чтения'); }
+  }
+  if (!photo.tg_file_id || !bot) return key ? reply.code(502).send({ error: 'Фото недоступно' }) : reply.code(404).send({ error: 'Не найдено' });
   const fail = (reason: string, extra = '') => { photoFail(reason, extra); return reply.code(502).send({ error: 'Фото недоступно' }); };
   try {
     let file;
@@ -136,6 +160,9 @@ export function buildServer(bot?: Bot) {
     // Фото из Telegram отдаём через наш сервер (токен бота не покидает сервер). Только для опубликованных объявлений.
     pub.get('/api/photos/:id', lim(120, '1 minute'), async (req, reply) =>
       sendTelegramPhoto(bot, await getPhoto(idOf(req)), reply, true));
+    // Миниатюра (если ещё не перенесена на диск — отдаётся обычное фото). Путь без query: кэш nginx ключуется по $uri.
+    pub.get('/api/photos/:id/thumb', lim(120, '1 minute'), async (req, reply) =>
+      sendTelegramPhoto(bot, await getPhoto(idOf(req)), reply, true, 'thumb'));
   });
 
   // ---------- сессии и профиль (без CORS: браузерная схема с cookie — на этапе сайта) ----------

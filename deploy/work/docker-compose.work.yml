@@ -31,6 +31,10 @@ services:
     environment:
       DATABASE_URL: postgres://taxirent_work:${DB_PASSWORD}@db:5432/taxirent_work
       NODE_OPTIONS: --max-old-space-size=192
+      PHOTO_STORAGE_DIR: /data/media          # локальное хранилище фото; без файлов в нём всё работает как раньше (фото из Telegram)
+    # Постоянный том для фото. Каталог на хосте создать ЗАРАНЕЕ и отдать пользователю node (uid 1000):
+    #   sudo mkdir -p /opt/taxirent-work/media && sudo chown 1000:1000 /opt/taxirent-work/media && sudo chmod 750 /opt/taxirent-work/media
+    volumes: ["/opt/taxirent-work/media:/data/media"]
     mem_limit: 320m
     ports: ["127.0.0.1:3200:3000"]            # только loopback; наружу — через nginx (сайт, /api, /telegram/webhook)
     networks: [work]

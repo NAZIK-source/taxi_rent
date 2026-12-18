@@ -38,6 +38,11 @@
 
 **Очередь публикаций в канал.** `GET /api/admin/channel-jobs?status=failed`, повтор: `POST /api/admin/channel-jobs/:listingId/retry`.
 
+## Хранилище фото (этап A, миграция 015)
+Фото объявлений могут лежать на локальном диске (`PHOTO_STORAGE_DIR`, в work-compose — том `/opt/taxirent-work/media`). Формат: WebP без метаданных, «полный» вариант ≤1600 px и миниатюра ≤480 px; ключ `ph/<объявление>/<фото>-<sha8>-full|thumb.webp` строит только сервер. Чтение: диск → при отсутствии/повреждении файла запасной путь через Telegram (`tg_file_id` не удаляется). Без `PHOTO_STORAGE_DIR` поведение прежнее.
+Перенос существующих фото: `node dist/scripts/photo-migrate.js` — по умолчанию dry-run (только подсчёт); `--apply [--limit N] [--listing ID]` переносит, повторный запуск безопасен. Обработка — по одному фото за раз.
+Каталог на хосте нужно создать заранее и отдать uid 1000 (команды — в комментарии `deploy/work/docker-compose.work.yml`). Резервное копирование каталога — этап B.
+
 ## Миграции авторизации (этап 1.1)
 `004_auth_roles_identities`, `005_auth_sessions`, `006_auth_challenges` — только добавляют таблицы/триггеры; `users`, `telegram_accounts`, `api_tokens` не меняются.
 Откат (на копии БД, затем при необходимости на боевой после бэкапа): `for n in 006 005 004; do psql -v ON_ERROR_STOP=1 -1 -f db/rollback/${n}_down.sql "$DATABASE_URL"; done`.
