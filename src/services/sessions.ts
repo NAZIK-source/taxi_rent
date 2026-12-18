@@ -189,6 +189,15 @@ export async function revokeAllSessions(userId: number, reason: 'logout_all' | '
   });
 }
 
+/** Закрывает все сессии пользователя, кроме текущей (после смены пароля). Возвращает число отозванных. */
+export async function revokeOtherSessions(userId: number, keepSessionId: string): Promise<number> {
+  return withTx(async (tx) => {
+    const r = await tx.query(`UPDATE auth_sessions SET revoked_at=$3, revoke_reason='logout_all' WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL RETURNING id`, [userId, keepSessionId, authNow()]);
+    if (r.rows.length) await writeAudit(tx, userId, 'session.revoke_all', 'user', userId, { count: r.rows.length, reason: 'password_change' });
+    return r.rows.length;
+  });
+}
+
 /** Выход по refresh-токену (когда Access Token уже истёк). Токен любого поколения принадлежит своей сессии; неизвестный — false без подробностей. */
 export async function revokeByRefreshToken(refreshToken: string): Promise<boolean> {
   if (typeof refreshToken !== 'string' || !REFRESH_RE.test(refreshToken)) return false;

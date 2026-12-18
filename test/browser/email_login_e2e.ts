@@ -247,7 +247,7 @@ async function main() {
     if (/Пароль\s+не задан/.test(await text(page, '.cab-login'))) {   // тот же аккаунт во втором прогоне (мобильном) уже с паролем
       ok('в «Способах входа» есть строка «Пароль: не задан» и кнопка «Задать пароль»', /Пароль\s+не задан/.test(await text(page, '.cab-login')) && !!(await page.$('[data-set-password]')));
       await page.click('[data-set-password]'); await page.waitForSelector('#pc-new'); await page.fill('#pc-new', 'short'); await page.click('.em-form .btn-y'); await page.waitForSelector('.modal-err:not([hidden])');
-      ok('слабый пароль отклонён понятным текстом', /минимум 10/.test(await text(page, '.modal-err')));
+      ok('слабый пароль отклонён понятным текстом', /минимум 15/.test(await text(page, '.modal-err')));
       await page.fill('#pc-new', 'Correct-Horse-9'); await page.click('.em-form .btn-y');
       await page.waitForFunction(() => !document.querySelector('.modal-ov') && /Пароль\s+задан/.test(document.querySelector('.cab-login')?.textContent || ''), null, { timeout: 15000 });
       ok('пароль задан, кнопка «Изменить пароль»', !!(await page.$('[data-set-password]')) && /Изменить пароль/.test(await text(page, '[data-set-password]')));

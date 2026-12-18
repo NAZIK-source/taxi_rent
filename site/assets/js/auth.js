@@ -2,7 +2,7 @@
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
 import { clearToasts, h, toast } from './ui.js?v=cb6d59136a';
 import { avatarEl } from './avatar.js?v=98b214116f';
-import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=ff3e17ae84';
+import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=6fcb366167';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };

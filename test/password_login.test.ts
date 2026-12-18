@@ -99,13 +99,27 @@ const pwLogin = (b: Browser, email: string, password: string) => b.call('POST', 
 
 test('P1: хэш scrypt: формат, соль, проверка; политика пароля', async () => {
   const h1 = await hashPassword(PW), h2 = await hashPassword(PW);
-  assert.match(h1, /^scrypt\$32768\$8\$1\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/); assert.notEqual(h1, h2, 'соль разная');
+  assert.match(h1, /^scrypt\$32768\$8\$3\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$/); assert.notEqual(h1, h2, 'соль разная');
   assert.ok(!h1.includes(PW));
   assert.equal(await verifyPasswordHash(h1, PW), true); assert.equal(await verifyPasswordHash(h1, PW + 'x'), false); assert.equal(await verifyPasswordHash('мусор', PW), false);
   assert.equal(await verifyPasswordHash(h1.replace('$32768$', '$2$'), PW), false, 'параметры из хэша проверяются на разумные пределы');
-  for (const bad of ['short1', 'aaaaaaaaaaaa', '1234567890', 'x'.repeat(129), '', 5 as any]) assert.throws(() => validatePassword(bad), PasswordPolicyError, String(bad));
+  for (const bad of ['short1', 'aaaaaaaaaaaa', 'Abcdefgh1!2345', '1234567890', 'x'.repeat(129), '', 5 as any]) assert.throws(() => validatePassword(bad), PasswordPolicyError, String(bad));
   assert.throws(() => validatePassword('user@example.com', 'user@example.com'), PasswordPolicyError);
   assert.equal(validatePassword(PW), PW);
+  assert.equal(validatePassword('aaaaaaaaaaaaaaa'), 'aaaaaaaaaaaaaaa', 'правил сложности нет: 15 символов достаточно');
+  assert.equal(validatePassword('просто длинная фраза'), 'просто длинная фраза');
+  assert.throws(() => validatePassword('123456789012345'), PasswordPolicyError, 'топ-список отклоняется');
+});
+
+test('P1b: параметры scrypt: p=3; старый хэш p=1 проверяется; слишком дорогие параметры отклоняются; параллелизм ограничен', async () => {
+  const h = await hashPassword(PW); assert.ok(h.startsWith('scrypt$32768$8$3$'));
+  const old = 'scrypt$32768$8$1$' + h.split('$').slice(4).join('$');
+  assert.equal(await verifyPasswordHash(old, PW), false, 'другой p даёт другой ключ — хэш не подделать подменой параметров');
+  assert.equal(await verifyPasswordHash(h.replace('$32768$8$3$', '$1048576$8$3$'), PW), false, 'память > 64 МиБ отклоняется до вычисления');
+  const t0 = Date.now(); const rs = await Promise.allSettled(Array.from({ length: 30 }, () => verifyPasswordHash(h, PW)));
+  const ok = rs.filter((r) => r.status === 'fulfilled').length, rej = rs.filter((r) => r.status === 'rejected').length;
+  assert.equal(ok + rej, 30); assert.ok(rej >= 1 && ok >= 2 && ok <= 18, `очередь ограничена: ok=${ok} rej=${rej}`); assert.ok(Date.now() - t0 > 0);
+  assert.equal(await verifyPasswordHash(h, PW), true, 'после перегрузки слоты освобождаются');
 });
 
 test('P2: Telegram-пользователь задаёт пароль в кабинете (нужна подключённая почта и свежий вход); вход по паролю в тот же аккаунт', async () => {
@@ -156,7 +170,10 @@ test('P4: смена пароля — только по текущему; лим
   assert.equal((await setPw(dev, 'New-Password-77')).statusCode, 403, 'без текущего пароля менять нельзя');
   assert.equal((await setPw(dev, 'New-Password-77', 'wrong')).json().error, 'wrong_current');
   assert.equal((await setPw(dev, 'short', PW)).statusCode, 422);
+  const second = new Browser(); assert.equal((await pwLogin(second, email, PW)).statusCode, 200); assert.equal((await second.call('GET', '/api/web/me/profile')).statusCode, 200);
   assert.equal((await setPw(dev, 'New-Password-77', PW)).json().status, 'changed');
+  assert.equal((await second.call('GET', '/api/web/me/profile')).statusCode, 401, 'смена пароля закрыла остальные сессии');
+  assert.equal((await dev.call('GET', '/api/web/me/profile')).statusCode, 200, 'текущая сессия осталась');
   assert.equal((await pwLogin(new Browser(), email, PW)).statusCode, 401); assert.equal((await pwLogin(new Browser(), email, 'New-Password-77')).statusCode, 200);
   // пароль другого аккаунта независим: у второго пользователя пароля ещё нет — он задаёт свой, пароль первого не затронут
   const other = await tgUserWithEmail(); assert.equal((await setPw(other.dev, PW)).json().status, 'created');
@@ -227,9 +244,12 @@ test('P9: администратор/модератор: вход по паро�
     await q(`INSERT INTO user_roles (user_id, role) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [uid, role]);
     const r = await pwLogin(new Browser(), email, PW); assert.equal(r.statusCode, 403); assert.deepEqual(r.json(), { status: 'privileged' });
     const e = await new Browser().emailIn(email); assert.equal(e.r.statusCode, 403); assert.deepEqual(e.r.json(), { status: 'privileged' });
-    const br = new Browser(); const s = await br.call('POST', '/api/web/auth/password/reset/start', { payload: { email } });
-    const rc = await br.call('POST', `/api/web/auth/password/reset/${s.json().attempt_id}/confirm`, { payload: { code: codeTo(email), password: 'Admin-New-Pass-5' } });
-    assert.equal(rc.statusCode, 403); assert.deepEqual(rc.json(), { status: 'privileged' });
+    const sent = outbox.length; const br = new Browser(); const s = await br.call('POST', '/api/web/auth/password/reset/start', { payload: { email } });
+    assert.equal(s.statusCode, 201); assert.equal(outbox.length, sent, 'админу/модератору код восстановления не отправляется');
+    const rc = await br.call('POST', `/api/web/auth/password/reset/${s.json().attempt_id}/confirm`, { payload: { code: '000000', password: 'Admin-New-Pass-5' } });
+    assert.notEqual(rc.statusCode, 200);
+    const sp = await dev.call('POST', '/api/web/auth/password/set', { payload: { current_password: PW, password: 'Admin-New-Pass-5' } });
+    assert.equal(sp.statusCode, 403); assert.deepEqual(sp.json(), { status: 'privileged' }, 'задать/сменить пароль админу нельзя');
     assert.equal((await pwLogin(new Browser(), email, 'Admin-New-Pass-5')).statusCode, 401, 'пароль не менялся');
     assert.ok((await q(`SELECT 1 FROM audit_log WHERE action IN ('auth.email_denied','auth.password_denied') AND entity_id=$1`, [uid])).length >= 1);
     const t = new Browser(); await t.login(tg); assert.equal((await t.session()).authenticated, true);

@@ -199,7 +199,7 @@ export function mountEmailFlow(box, o) {
     const my = ++gen; let left = d.expires_in, wait = d.resend_after;
     const e = err();
     const code = h('input', { id: 'rs-code', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]*', maxlength: '12', class: 'em-code', 'aria-label': 'Код из письма', placeholder: '000000', 'data-autofocus': '' });
-    const pw = pwInput('rs-pw', 'Новый пароль (от 10 символов)', 'new-password');
+    const pw = pwInput('rs-pw', 'Новый пароль (от 15 символов)', 'new-password');
     const go = h('button', { class: 'btn btn-y btn-block', type: 'submit' }, 'Сохранить пароль и войти');
     const life = h('p', { class: 'modal-note' }), resend = h('button', { class: 'btn btn-line btn-block', type: 'button' });
     const tick = () => { life.textContent = left > 0 ? `Код действует ещё ${clock(left)}` : 'Срок действия кода истёк'; resend.disabled = wait > 0; resend.textContent = wait > 0 ? `Повторить через ${wait} с` : 'Отправить ещё раз'; };
@@ -237,7 +237,7 @@ export function mountEmailFlow(box, o) {
   // После регистрации по коду предлагаем (не навязываем) создать пароль.
   function viewOffer(done) {
     o.setTitle && o.setTitle('Создайте пароль');
-    const e = err(); const pw = pwInput('of-pw', 'Пароль (от 10 символов)', 'new-password', true);
+    const e = err(); const pw = pwInput('of-pw', 'Пароль (от 15 символов)', 'new-password', true);
     const go = h('button', { class: 'btn btn-y btn-block', type: 'submit' }, 'Сохранить пароль');
     const form = h('form', { class: 'em-form', novalidate: true }, pw, showPw(pw), e, go);
     form.addEventListener('submit', async (ev) => {
@@ -263,7 +263,7 @@ export function mountPasswordSet(box, o) {
   const say = (t) => { e.textContent = t; e.hidden = false; };
   const mk = (idv, label, ac, first) => h('input', { id: idv, type: 'password', autocomplete: ac, maxlength: '128', 'aria-label': label, placeholder: label, ...(first ? { 'data-autofocus': '' } : {}) });
   const cur = o.hasPassword ? mk('pc-cur', 'Текущий пароль', 'current-password', true) : null;
-  const pw = mk('pc-new', 'Новый пароль (от 10 символов)', 'new-password', !o.hasPassword);
+  const pw = mk('pc-new', 'Новый пароль (от 15 символов)', 'new-password', !o.hasPassword);
   const go = h('button', { class: 'btn btn-y btn-block', type: 'submit' }, o.hasPassword ? 'Изменить пароль' : 'Сохранить пароль');
   const show = h('label', { class: 'em-show' }, h('input', { type: 'checkbox', onchange: (ev) => [cur, pw].filter(Boolean).forEach((i) => { i.type = ev.target.checked ? 'text' : 'password'; }) }), ' Показать пароль');
   const form = h('form', { class: 'em-form', novalidate: true }, cur, pw, show, e, go);

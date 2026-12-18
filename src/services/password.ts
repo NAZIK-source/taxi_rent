@@ -13,15 +13,24 @@ import {
 import { randomBytes as rb } from 'node:crypto';
 
 /**
- * Вход по паролю (email + пароль). Пароль хранится только как scrypt-хэш: N=2^15, r=8, p=1, соль 16 байт, ключ 64 байта
- * (рекомендации OWASP для scrypt допускают N=2^15,r=8,p=3; здесь p=1 из-за нагрузки на небольшой VPS — стоимость подбора остаётся высокой).
+ * Вход по паролю (email + пароль). Пароль хранится только как scrypt-хэш: N=2^15, r=8, p=3 (рекомендация OWASP), соль 16 байт, ключ 64 байта.
+ * Память одного вычисления ≈ 128·N·r = 32 МиБ (+ B = 128·r·p); одновременно считается не больше MAX_CONCURRENT — иначе контейнер 320 МБ не выдержит.
  * Формат строки: scrypt$N$r$p$соль$хэш (base64). Параметры внутри строки позволяют повышать стоимость без потери старых хэшей.
  */
-const N = 32768, R = 8, P = 1, KEYLEN = 64, MAXMEM = 128 * N * R * 2;
-export const PASSWORD_MIN = 10, PASSWORD_MAX = 128;
+const N = 32768, R = 8, P = 3, KEYLEN = 64;
+export const PASSWORD_MIN = 15, PASSWORD_MAX = 128;
+const MAX_CONCURRENT = 2, MAX_QUEUE = 16, MAX_MEM = 64 * 1024 * 1024;    // 2 × ~33 МиБ; очередь длиннее — отказ 429, а не рост памяти
+let running = 0; const waiters: Array<() => void> = [];
+async function slot<T>(fn: () => Promise<T>): Promise<T> {
+  if (running >= MAX_CONCURRENT) {
+    if (waiters.length >= MAX_QUEUE) throw new ThrottledError(5);
+    await new Promise<void>((r) => waiters.push(r));
+  } else running++;
+  try { return await fn(); } finally { const next = waiters.shift(); if (next) next(); else running--; }   // слот передаётся ожидающему без изменения счётчика
+}
 
 const derive = (pw: string, salt: Buffer, n: number, r: number, p: number, len: number) =>
-  new Promise<Buffer>((res, rej) => scryptCb(pw.normalize('NFKC'), salt, len, { N: n, r, p, maxmem: 128 * n * r * 2 + 1024 * 1024 }, (e, k) => (e ? rej(e) : res(k))));
+  slot(() => new Promise<Buffer>((res, rej) => scryptCb(pw.normalize('NFKC'), salt, len, { N: n, r, p, maxmem: 128 * n * r + 128 * r * p + 1024 * 1024 }, (e, k) => (e ? rej(e) : res(k)))));
 
 export async function hashPassword(pw: string): Promise<string> {
   const salt = randomBytes(16);
@@ -32,7 +41,7 @@ export async function verifyPasswordHash(stored: string, pw: string): Promise<bo
   const m = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)$/.exec(stored);
   if (!m) return false;
   const [n, r, p] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (!(n >= 1024 && n <= 1 << 20 && r >= 1 && r <= 32 && p >= 1 && p <= 16)) return false;
+  if (!(n >= 1024 && r >= 1 && p >= 1 && p <= 16 && 128 * n * r <= MAX_MEM)) return false;
   const want = Buffer.from(m[5], 'base64');
   const got = await derive(pw, Buffer.from(m[4], 'base64'), n, r, p, want.length);
   return want.length === got.length && timingSafeEqual(want, got);
@@ -42,14 +51,13 @@ let dummy: Promise<string> | null = null;
 const dummyHash = () => (dummy ??= hashPassword('dummy-password-for-timing'));
 
 export class PasswordPolicyError extends Error { constructor(m: string) { super(m); this.name = 'PasswordPolicyError'; } }
-const COMMON = new Set(['1234567890', '0123456789', '12345678910', 'qwertyuiop', 'password12', 'password123', '1q2w3e4r5t', 'qwerty1234', 'qwerty12345', 'йцукенгшщз', 'iloveyou12', '11111111111']);
-/** Минимальные требования: длина 10–128, не из одного символа, не из «топ»-списка, не совпадает с адресом почты. */
+const COMMON = new Set(['123456789012345', '1234567890123456', 'qwertyuiopasdfg', 'passwordpassword', 'password1234567', 'йцукенгшщзхъфы', '111111111111111', 'iloveyouiloveyou']);
+/** Требования: длина 15–128, без правил сложности; отклоняются только совпадение с почтой и «топ»-список, не совпадает с адресом почты. */
 export function validatePassword(raw: unknown, email?: string | null): string {
   if (typeof raw !== 'string') throw new PasswordPolicyError('Введите пароль');
   const pw = raw.normalize('NFKC');
   if (pw.length < PASSWORD_MIN) throw new PasswordPolicyError(`Пароль слишком короткий: минимум ${PASSWORD_MIN} символов`);
   if (pw.length > PASSWORD_MAX) throw new PasswordPolicyError(`Пароль слишком длинный: максимум ${PASSWORD_MAX} символов`);
-  if (new Set(pw).size < 4) throw new PasswordPolicyError('Пароль слишком простой: используйте больше разных символов');
   if (COMMON.has(pw.toLowerCase())) throw new PasswordPolicyError('Пароль слишком распространённый. Придумайте другой');
   if (email && (pw.toLowerCase() === email.toLowerCase() || pw.toLowerCase() === email.split('@')[0].toLowerCase())) throw new PasswordPolicyError('Пароль не должен совпадать с адресом почты');
   return pw;
@@ -119,7 +127,9 @@ export async function loginWithPassword(rawEmail: unknown, rawPassword: unknown,
  */
 export async function startReset(email: string, ip?: string): Promise<Started> {
   await sendLimits(ip, email);
-  const known = (await q(`SELECT 1 FROM auth_identities WHERE provider='email' AND provider_uid=$1 AND verified_at IS NOT NULL`, [email])).length > 0;
+  // Администраторам и модераторам пароль не нужен и не работает: код им не отправляется, ответ как для неизвестного адреса.
+  const known = (await q(`SELECT 1 FROM auth_identities i WHERE i.provider='email' AND i.provider_uid=$1 AND i.verified_at IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id=i.user_id AND r.role IN ('admin','moderator'))`, [email])).length > 0;
   const browserSecret = rb(32).toString('base64url'); const code = newCode();
   const now = authNow(); const expiresAt = new Date(now.getTime() + CODE_TTL_MS);
   const id = (await q<{ id: string }>(

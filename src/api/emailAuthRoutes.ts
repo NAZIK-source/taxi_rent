@@ -15,6 +15,7 @@ import { ipKey, throttleHit } from '../services/throttle.js';
 import {
   checkCurrentPassword, confirmReset, hasPassword, loginWithPassword, PasswordPolicyError, setPassword, startReset, validatePassword, verifiedEmailOf,
 } from '../services/password.js';
+import { revokeOtherSessions } from '../services/sessions.js';
 
 type Principal = { userId: number; sessionId: string };
 export type EmailRouteDeps = {
@@ -185,7 +186,9 @@ export function registerEmailRoutes(app: FastifyInstance, d: EmailRouteDeps) {
     if (!p) return reply.code(401).send(UNAUTH);
     const email = await verifiedEmailOf(p.userId);
     if (!email) return reply.code(409).send({ error: 'email_required' });
+    if ((await q(`SELECT 1 FROM user_roles WHERE user_id=$1 AND role IN ('admin','moderator')`, [p.userId])).length) return reply.code(403).send({ status: 'privileged' });   // пароль для админов/модераторов не заводится
     const b = (req.body ?? {}) as any;
+    try {
     if (await hasPassword(p.userId)) {
       const key = 'pw-chg:' + p.userId;
       if (await throttleHit(key + ':chk', 0 + 3_600_000) > 10) return reply.code(429).send({ error: 'rate_limited' });
@@ -193,7 +196,10 @@ export function registerEmailRoutes(app: FastifyInstance, d: EmailRouteDeps) {
     } else if (!(await hasRecentAuth(p.sessionId))) return reply.code(403).send({ error: 'reauth_required' });
     let pw: string;
     try { pw = validatePassword(b.password, email); } catch (e) { if (e instanceof PasswordPolicyError) return reply.code(422).send({ error: 'weak', message: e.message }); throw e; }
-    return { status: await setPassword(p.userId, pw) };
+    const status = await setPassword(p.userId, pw);
+    if (status === 'changed') await revokeOtherSessions(p.userId, p.sessionId);   // смена пароля закрывает остальные устройства, текущее остаётся
+    return { status };
+    } catch (e) { if (e instanceof ThrottledError) return throttled(reply, e); throw e; }
   });
 
   // ───── привязка способов из кабинета: свежий вход в этой сессии + подтверждение нового способа ─────
