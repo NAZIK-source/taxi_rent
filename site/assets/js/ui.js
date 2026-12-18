@@ -93,7 +93,7 @@ export function emptyState({ title, text, actions = [] }) {
   return h('div', { class: 'state', role: 'status' }, h('h3', {}, title), h('p', {}, text), h('div', { class: 'acts' }, actions));
 }
 export const botButton = (label = 'Разместить авто в Telegram', cls = 'btn btn-y') =>
-  h('a', { class: cls, href: BOT_URL, target: '_blank', rel: 'noopener' }, label);
+  h('a', { class: cls, href: '/account/?place=1', 'data-bot-href': BOT_URL, target: '_blank', rel: 'noopener' }, label);   // внутренний href до проверки; auth.js ставит прямой адрес только когда это безопасно
 export function errorState(err, retry) {
   return emptyState({
     title: 'Не удалось загрузить данные',

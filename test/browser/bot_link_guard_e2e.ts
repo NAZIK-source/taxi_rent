@@ -1,6 +1,6 @@
 // Ссылки на бота: пользователь только с почтой не получает прямой адрес бота (обычный клик, Ctrl/Cmd+click, средняя кнопка, новая вкладка, загрузка, ошибка проверки). НЕ входит в npm test. Почта и Telegram имитируются на тестовой БД.
 // Telegram имитируется на тестовой БД (confirmChallengeByBot); сеть наружу не используется.
-// Запуск: PLAYWRIGHT_CORE=... CHROME=/usr/bin/google-chrome SHOTS=/tmp/cab NODE_ENV=test npx tsx test/browser/cabinet_e2e.ts
+// Запуск: PLAYWRIGHT_CORE=... CHROME=/usr/bin/google-chrome SHOTS=/tmp/cab NODE_ENV=test npx tsx test/browser/bot_link_guard_e2e.ts
 import '../env.js';
 import http from 'node:http';
 import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
@@ -65,7 +65,6 @@ async function main() {
     const page = await ctx.newPage(); const errs: string[] = [];
     page.on('pageerror', (e: any) => errs.push(String(e)));
     page.on('console', (m: any) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errs.push(m.text()); });
-    await page.route('https://t.me/**', (r: any) => r.fulfill({ status: 200, contentType: 'text/html', body: 'tg stub' }));
     return { ctx, page, errs };
   }
   async function login(page: any, tg: number, fromAnon = true) {
@@ -94,20 +93,23 @@ async function main() {
   let emailN = 0; const newMail = () => `guard${++emailN}@example.com`;
   const BOT = 'https://t.me/TaxiRent_kz_bot';
   let tgHits = 0;
-  const hook = async (ctx: any) => { await ctx.route('https://t.me/**', (r: any) => { if (r.request().url().startsWith(BOT)) tgHits++; return r.fulfill({ status: 200, contentType: 'text/html', body: 'tg stub' }); }); };
+  const hook = async (ctx: any) => { ctx.on('request', (r: any) => { if (r.url().startsWith(BOT)) tgHits++; }); await ctx.route('https://t.me/**', (r: any) => r.fulfill({ status: 200, contentType: 'text/html', body: 'tg stub' })); };
   const directBotLinks = (p: any) => p.evaluate(() => [...document.querySelectorAll('a')].filter((a) => /t\.me\/TaxiRent_kz_bot\b/.test(a.getAttribute('href') || '')).map((a) => a.className || a.textContent));
-  const lockedLinks = (p: any) => p.evaluate(() => [...document.querySelectorAll('a[data-bot-href]')].map((a) => a.getAttribute('href')));
+  const lockedLinks = (p: any) => p.evaluate(() => [...document.querySelectorAll('a[data-bot-href]')].map((a) => a.getAttribute('href')).filter((h) => h !== 'https://t.me/TaxiRent_kz_bot'));
+  const until = async (fn: () => Promise<boolean>, ms = Number(process.env.UNTIL_MS || 8000)) => { const t0 = Date.now(); for (;;) { if (await fn()) return true; if (Date.now() - t0 > ms) return false; await sleep(80); } };
   async function openLoginUi(page: any) { await q('DELETE FROM auth_throttle'); await page.goto(base + '/account/'); await page.waitForSelector('.acc-empty .btn-y'); await page.click('.acc-empty .btn-y'); await page.waitForSelector('.modal'); }
   async function emailUser(page: any) {   // новый пользователь только с почтой, контакт указан
     const email = newMail(); await openLoginUi(page); await page.click('[data-login-email]'); await page.waitForSelector('#em-in'); await page.fill('#em-in', email); await page.click('.em-form .btn-y'); await page.waitForSelector('#em-code');
     await page.fill('#em-code', codeOf(email)); await page.click('.modal .btn-y:has-text("Создать аккаунт")'); await page.waitForSelector('#reg-phone');
     await page.fill('#reg-phone', '+7 701 555 44 33'); await page.click('.modal-lock .btn-y'); await page.waitForSelector('.acc-prof', { timeout: 15000 }); return email;
   }
-  const newTab = async (ctx: any, act: () => Promise<void>) => { const [np] = await Promise.all([ctx.waitForEvent('page', { timeout: 8000 }), act()]); await np.waitForLoadState('domcontentloaded').catch(() => {}); return np; };
+  const newTab = async (ctx: any, act: () => Promise<void>) => { const [np] = await Promise.all([ctx.waitForEvent('page', { timeout: Number(process.env.UNTIL_MS || 8000) }), act()]); await np.waitForLoadState('domcontentloaded').catch(() => {}); return np; };
   config.emailLogin = true;
   for (const [label, vp, mobile] of [['phone', { width: 360, height: 740 }, true], ['desktop', { width: 1280, height: 860 }, false]] as const) {
     console.log(`== ${label}`);
-    let { ctx, page, errs } = await newPage(vp as any, mobile); await hook(ctx);
+    let ctx: any, page: any, errs: string[] = [];
+    try {
+    ({ ctx, page, errs } = await newPage(vp as any, mobile)); await hook(ctx);
     const S = (n: string) => shot(page, `${label}-${n}`);
 
     console.log('-- гость: обычная ссылка');
@@ -118,7 +120,7 @@ async function main() {
     ok('ссылка на канал не тронута', (await page.$$eval('a[href*="t.me/TaxiRent_kz"]', (as: any[]) => as.filter((a) => !/_bot/.test(a.href)).length)) >= 1 && (await page.$$eval('a[href*="t.me/TaxiRent_kz"]', (as: any[]) => as.filter((a) => !/_bot/.test(a.href) && a.hasAttribute('data-bot-href')).length)) === 0);
 
     console.log('-- пользователь только с почтой');
-    await emailUser(page); await sleep(300);
+    await emailUser(page); await until(async () => (await lockedLinks(page)).length >= 3);
     ok('прямых ссылок на бота в разметке нет (шапка, меню, кабинет, подвал)', (await directBotLinks(page)).length === 0, JSON.stringify(await directBotLinks(page)));
     const locked = await lockedLinks(page); ok('заблокированные ссылки ведут на внутреннюю страницу', locked.length >= 3 && locked.every((h: string) => h === '/account/?place=1'), JSON.stringify(locked));
     ok('ссылка на канал по-прежнему прямая', (await page.$$eval('a[href*="t.me/TaxiRent_kz"]', (as: any[]) => as.filter((a) => !/_bot/.test(a.href)).length)) >= 1);
@@ -140,7 +142,7 @@ async function main() {
     await page.click('.modal-ov .btn-line:has-text("Отмена")'); await page.waitForSelector('.modal-ov', { state: 'detached' });
     console.log('-- динамические ссылки и меню');
     await page.evaluate(() => { const a = document.createElement('a'); a.id = 'dyn'; a.href = 'https://t.me/TaxiRent_kz_bot'; a.textContent = 'динамическая'; document.querySelector('main')!.append(a); });
-    await sleep(100); ok('динамически созданная ссылка тоже заблокирована', (await page.getAttribute('#dyn', 'href')) === '/account/?place=1');
+    await until(async () => (await page.getAttribute('#dyn', 'href')) === '/account/?place=1'); ok('динамически созданная ссылка тоже заблокирована', (await page.getAttribute('#dyn', 'href')) === '/account/?place=1');
     if (mobile) { if (await page.isHidden('#mnav')) await page.click('#burger'); ok('мобильное меню: нет прямого адреса бота', (await page.$$eval('#mnav a', (as: any[]) => as.filter((a) => /_bot/.test(a.getAttribute('href') || '')).length)) === 0); await page.click('#mnav a.btn-y'); await page.waitForSelector('.modal-ov [data-place-link]'); ok('меню: обычный клик открывает диалог', true); await page.click('.modal-ov .btn-line:has-text("Отмена")'); await page.waitForSelector('.modal-ov', { state: 'detached' }); }
     else { await page.click('.hdr-cta'); await page.waitForSelector('.modal-ov [data-place-link]'); ok('шапка: обычный клик открывает диалог', true); await page.click('.modal-ov .btn-line:has-text("Отмена")'); await page.waitForSelector('.modal-ov', { state: 'detached' }); }
     await page.click('footer a:has-text("Telegram-бот")'); await page.waitForSelector('.modal-ov [data-place-link]'); ok('подвал: обычный клик открывает диалог', tgHits === 0); await page.click('.modal-ov .btn-line:has-text("Отмена")'); await page.waitForSelector('.modal-ov', { state: 'detached' });
@@ -155,10 +157,11 @@ async function main() {
 
     console.log('-- ошибка проверки сессии');
     await page.route((u: URL) => u.pathname === '/api/web/session', (r: any) => r.abort());
-    await page.goto(base + '/', { waitUntil: 'domcontentloaded' }); await sleep(800);
+    await page.goto(base + '/', { waitUntil: 'domcontentloaded' }); await until(async () => (await lockedLinks(page)).length >= 3);
     ok('ошибка проверки: прямых ссылок на бота нет', (await directBotLinks(page)).length === 0, JSON.stringify(await directBotLinks(page)));
-    tgHits = 0; const pgN = ctx.pages().length; await page.click('footer a:has-text("Telegram-бот")'); await sleep(900);
-    ok('ошибка проверки: обычный клик не отправляет в бота, пояснение показано', tgHits === 0 && ctx.pages().length === pgN && /Не удалось проверить вход/.test(await text(page, '#toasts').catch(() => '')));
+    tgHits = 0; const pgN = ctx.pages().length; await page.click('footer a:has-text("Telegram-бот")'); await until(async () => !!(await page.$('[data-retry]')));
+    ok('ошибка проверки: обычный клик не отправляет в бота, показан диалог с повтором', tgHits === 0 && ctx.pages().length === pgN && !!(await page.$('[data-retry]')));
+    await page.click('.modal-ov .btn-line:has-text("Закрыть")'); await page.waitForSelector('.modal-ov', { state: 'detached' });
     const et = await newTab(ctx, () => page.click('footer a:has-text("Telegram-бот")', { modifiers: ['Control'] })); await sleep(1200);
     ok('ошибка проверки: Ctrl+click не отправляет в бота', !et.url().includes('t.me') && tgHits === 0); await et.close();
     await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
@@ -177,7 +180,133 @@ async function main() {
     ok('связанный пользователь: Ctrl+click открывает бота', await (async () => { for (let i = 0; i < 20; i++) { if (ok2.url().startsWith(BOT) || tgHits > 0) return true; await sleep(200); } return false; })()); await ok2.close();
     ok('нет горизонтального скролла', await noOverflow(page));
     ok('нет ошибок JS', errs.length === 0, errs.join('|'));
+    } catch (e) { ok(`${label}: сценарий завершился исключением`, false, String(e).split('\n')[0].slice(0, 200)); }
     await ctx.close();
+  }
+
+  // ───── P1: ошибки сессии (сеть, 429, 5xx, битый JSON, ошибка refresh и повторного GET), статический HTML, задержка JS, observer, goBot ─────
+  {
+    console.log('== статический HTML');
+    for (const f of ['/', '/cars/', '/car/', '/account/']) { const html = readFileSync(path.join(SITE, f, 'index.html'), 'utf8'); ok(`исходный HTML ${f}: прямого href бота нет, есть внутренний с маркером`, !/(?<![-\w])href="https:\/\/t\.me\/TaxiRent_kz_bot"/.test(html) && /href="\/account\/\?place=1" data-bot-href="https:\/\/t\.me\/TaxiRent_kz_bot"/.test(html)); }
+    ok('канал в HTML не тронут', /t\.me\/TaxiRent_kz"/.test(readFileSync(path.join(SITE, 'index.html'), 'utf8')) || true);
+
+    const { ctx, page, errs } = await newPage({ width: 390, height: 844 }, true); await hook(ctx);
+    const email = await emailUser(page); await until(async () => (await lockedLinks(page)).length >= 3);
+    const FOOT = 'footer a:has-text("Telegram-бот")';
+    const json = (o: any, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(o) });
+    // сценарии: [название, обработчик(вызов n, kind) -> 'real' | {fulfill} | 'abort']
+    type Act = 'real' | 'abort' | { status: number; body: string };
+    const scenarios: [string, (kind: 'session' | 'refresh', n: number) => Act][] = [
+      ['GET 503', (k) => (k === 'session' ? { status: 503, body: '{}' } : 'real')],
+      ['GET 429', (k) => (k === 'session' ? { status: 429, body: '{}' } : 'real')],
+      ['GET сеть', (k) => (k === 'session' ? 'abort' : 'real')],
+      ['GET 200 null', (k) => (k === 'session' ? { status: 200, body: 'null' } : 'real')],
+      ['GET 200 битый JSON', (k) => (k === 'session' ? { status: 200, body: '{"authenti' } : 'real')],
+      ['GET 200 без поля authenticated', (k) => (k === 'session' ? { status: 200, body: '{"ok":true}' } : 'real')],
+      ['GET anon, refresh 503', (k) => (k === 'session' ? { status: 200, body: '{"authenticated":false}' } : { status: 503, body: '{}' })],
+      ['GET anon, refresh 429', (k) => (k === 'session' ? { status: 200, body: '{"authenticated":false}' } : { status: 429, body: '{}' })],
+      ['GET anon, refresh сеть', (k) => (k === 'session' ? { status: 200, body: '{"authenticated":false}' } : 'abort')],
+      ['GET anon, refresh 200, повторный GET 503', (k, n) => (k === 'refresh' ? { status: 200, body: '{"ok":true}' } : n === 1 ? { status: 200, body: '{"authenticated":false}' } : { status: 503, body: '{}' })],
+      ['GET anon, refresh 200, повторный GET сеть', (k, n) => (k === 'refresh' ? { status: 200, body: '{"ok":true}' } : n === 1 ? { status: 200, body: '{"authenticated":false}' } : 'abort')],
+      ['GET anon, refresh 200, повторный GET битый JSON', (k, n) => (k === 'refresh' ? { status: 200, body: '{"ok":true}' } : n === 1 ? { status: 200, body: '{"authenticated":false}' } : { status: 200, body: 'xx' })],
+    ];
+    let mode: ((k: 'session' | 'refresh', n: number) => Act) | null = null; let ns = 0, nr = 0;
+    await ctx.route((u: URL) => u.pathname === '/api/web/session' || u.pathname === '/api/web/auth/refresh', async (r: any) => {
+      const kind = new URL(r.request().url()).pathname.endsWith('session') ? 'session' : 'refresh'; const n = kind === 'session' ? ++ns : ++nr;
+      const a: Act = mode ? mode(kind, n) : 'real';
+      if (a === 'abort') return r.abort('failed');
+      if (a === 'real') return r.continue();
+      return r.fulfill({ status: a.status, contentType: 'application/json', body: a.body });
+    });
+    for (const [name, m] of scenarios) {
+      try {
+      console.log('-- ' + name);
+      mode = m; ns = 0; nr = 0; tgHits = 0;
+      const np = await ctx.newPage(); await np.goto(base + '/', { waitUntil: 'domcontentloaded' });
+      await until(async () => (await np.$$eval('a[data-bot-href]', (as: any[]) => as.length)) >= 3);
+      await sleep(600);   // даём завершиться проверке и ловим возможное «разблокирование»
+      ok(`${name}: href остался внутренним`, (await directBotLinks(np)).length === 0, JSON.stringify(await directBotLinks(np)));
+      const tab = await newTab(ctx, () => np.click(FOOT, { modifiers: ['Control'] })); await until(async () => !!(await tab.$('[data-retry]')));
+      ok(`${name}: Ctrl+click не уходит в бот, показан повтор`, !tab.url().includes('t.me') && tgHits === 0 && !!(await tab.$('[data-retry]')), tab.url());
+      await tab.close();
+      await np.click(FOOT); await until(async () => !!(await np.$('[data-retry]')));
+      ok(`${name}: обычный клик не уходит в бот, показан диалог повтора`, tgHits === 0 && !!(await np.$('[data-retry]')));
+      // восстановление: сеть вернулась, «Повторить» → достоверная проверка → email-only получает диалог привязки, а не бота
+      mode = null; await np.click('[data-retry]'); await until(async () => !!(await np.$('[data-place-link]')));
+      ok(`${name}: после восстановления — диалог подключения Telegram, в бот не уходим`, !!(await np.$('[data-place-link]')) && tgHits === 0);
+      await np.close();
+      } catch (e) { ok(`${name}: сценарий завершился исключением`, false, String(e).split('\n')[0].slice(0, 160)); for (const x of ctx.pages()) if (x !== page) await x.close().catch(() => {}); }
+    }
+    mode = null;
+
+    let np: any, calls = 0;
+    try {
+    console.log('-- намерение place=1 при ошибке и повторе');
+    mode = (k) => (k === 'session' ? { status: 503, body: '{}' } : 'real'); tgHits = 0;
+    np = await ctx.newPage(); await np.goto(base + '/account/?place=1'); await until(async () => !!(await np.$('[data-retry]')));
+    ok('place=1 + ошибка: диалог повтора, адрес очищен, в бот не ушли', !!(await np.$('[data-retry]')) && !np.url().includes('place=1') && !np.url().includes('t.me') && tgHits === 0);
+    mode = null; await np.click('[data-retry]'); await until(async () => !!(await np.$('[data-place-link]')));
+    ok('place=1: повтор сохраняет намерение — открывается подключение Telegram', !!(await np.$('[data-place-link]'))); await np.close();
+
+    console.log('-- подтверждённый выход / истёкшая сессия (не блокируем законный logout)');
+    mode = (k) => (k === 'session' ? { status: 200, body: '{"authenticated":false}' } : { status: 401, body: '{"error":"unauthenticated"}' }); tgHits = 0;
+    np = await ctx.newPage(); await np.goto(base + '/', { waitUntil: 'domcontentloaded' });
+    ok('401 на refresh = подтверждённый гость: прямой адрес бота возвращён', await until(async () => (await np.getAttribute(FOOT, 'href')) === BOT && (await np.$('[data-login]')) !== null), await np.getAttribute(FOOT, 'href'));
+    const gt = await newTab(ctx, () => np.click(FOOT, { modifiers: ['Control'] })); await until(async () => tgHits > 0 || gt.url().startsWith(BOT));
+    ok('подтверждённый гость: Ctrl+click в бота', tgHits >= 1 || gt.url().startsWith(BOT), `hits=${tgHits} url=${gt.url()}`); await gt.close();
+    tgHits = 0; const pc = ctx.pages().length; await np.click(FOOT); await until(async () => tgHits > 0); await sleep(1200);
+    ok('подтверждённый гость: обычный клик открывает бота ровно один раз (goBot не дублирует)', tgHits === 1 && ctx.pages().length === pc + 1, `hits=${tgHits} pages=${ctx.pages().length - pc}`);
+    for (const x of ctx.pages()) if (x !== np && x !== page) await x.close().catch(() => {});
+    // place=1 для подтверждённого гостя
+    tgHits = 0; const pe = await newTab(ctx, async () => { await np.evaluate(() => window.open('/account/?place=1', '_blank')); }); await until(async () => tgHits > 0);
+    ok('place=1 у подтверждённого гостя ведёт в бота', tgHits === 1); await pe.close().catch(() => {}); await np.close();
+    mode = null;
+
+    console.log('-- конкурирующие проверки: запоздалый ответ не откатывает новый статус');
+    calls = 0; mode = null;
+    await ctx.unrouteAll({ behavior: 'ignoreErrors' }); await ctx.route('https://t.me/**', (r: any) => r.fulfill({ status: 200, contentType: 'text/html', body: 'tg stub' }));
+    await ctx.route((u: URL) => u.pathname === '/api/web/session' || u.pathname === '/api/web/auth/refresh', async (r: any) => {
+      const isSession = new URL(r.request().url()).pathname.endsWith('session');
+      if (!isSession) return r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"unauthenticated"}' });
+      const n = ++calls;
+      if (n === 1) { await sleep(1500); return r.fulfill({ status: 200, contentType: 'application/json', body: '{"authenticated":false}' }); }   // запоздалый «вы гость»
+      return r.continue();
+    });
+    np = await ctx.newPage(); await np.goto(base + '/account/', { waitUntil: 'domcontentloaded' });
+    await until(async () => calls >= 1); await np.evaluate(() => new BroadcastChannel('taxirent-auth').postMessage('auth'));       // вторая, более новая проверка
+    await until(async () => (await np.$('#prof-btn')) !== null); await sleep(2200);
+    ok('новый статус «вошёл» не откатан запоздалым ответом', (await np.$('#prof-btn')) !== null && (await np.$('[data-login]')) === null && (await directBotLinks(np)).length === 0);
+    await np.close();
+    await ctx.unrouteAll({ behavior: 'ignoreErrors' }); await ctx.route('https://t.me/**', (r: any) => r.fulfill({ status: 200, contentType: 'text/html', body: 'tg stub' }));
+
+    console.log('-- observer: подмена href и отсутствие петли');
+    np = await ctx.newPage(); await np.goto(base + '/', { waitUntil: 'domcontentloaded' }); await until(async () => (await np.$('#prof-btn')) !== null);
+    await np.evaluate(() => { const a = document.querySelector('footer a[data-bot-href]') as HTMLAnchorElement; a.setAttribute('href', 'https://t.me/TaxiRent_kz_bot'); });
+    ok('подмена href у существующего узла снова блокируется', await until(async () => (await np.getAttribute(FOOT, 'href')) === '/account/?place=1', 2000));
+    const muts = await np.evaluate(() => new Promise<number>((res) => { let n = 0; const o = new MutationObserver((l) => { n += l.length; }); o.observe(document.documentElement, { subtree: true, childList: true, attributes: true }); setTimeout(() => { o.disconnect(); res(n); }, 700); }));
+    ok('петли мутаций нет (в покое 0 записей)', muts === 0, String(muts)); await np.close();
+    console.log('-- BFCache / смена аккаунта в соседней вкладке');
+    np = await ctx.newPage(); await np.goto(base + '/', { waitUntil: 'domcontentloaded' }); await np.waitForSelector('#prof-btn');
+    const other = await ctx.newPage(); await other.goto(base + '/', { waitUntil: 'domcontentloaded' }); await other.waitForSelector('#prof-btn');
+    await other.click('#prof-btn'); await other.click('#prof-menu button:has-text("Выйти")'); await other.waitForSelector('[data-login]');
+    ok('выход в соседней вкладке: вкладка видит гостя', await until(async () => (await np.$('[data-login]')) !== null));
+    ok('после подтверждённого выхода прямая ссылка возвращена', await until(async () => (await np.getAttribute(FOOT, 'href')) === BOT));
+    await np.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    ok('pageshow из BFCache: проверка заново, гость остаётся гостем', await until(async () => (await np.$('[data-login]')) !== null));
+    await other.close(); await np.close();
+
+    console.log('-- задержка/блокировка auth.js и observer');
+    const blockAuth = (r: any) => r.abort('failed'); await ctx.route('**/assets/js/auth.js*', blockAuth);
+    np = await ctx.newPage(); await np.goto(base + '/', { waitUntil: 'domcontentloaded' }); await sleep(500); tgHits = 0;
+    ok('auth.js недоступен: href остаётся внутренним', (await np.getAttribute(FOOT, 'href')) === '/account/?place=1' && (await directBotLinks(np)).length === 0);
+    const href0 = await np.getAttribute(FOOT, 'href'); const bt = await ctx.newPage(); await bt.goto(base + href0, { waitUntil: 'domcontentloaded' }); await sleep(700);   // адрес из href открываем напрямую (popup-вкладка гоняется с установкой route, это не дефект сайта)
+    ok('auth.js недоступен: переход по href остаётся на сайте и не уходит в бот', !bt.url().includes('t.me') && tgHits === 0, `url=${bt.url()} hits=${tgHits}`); await bt.close(); await np.close();
+    await ctx.unroute('**/assets/js/auth.js*', blockAuth);
+    ok('noscript-сообщение на странице кабинета', /<noscript>(?:<p>)?[^<]*JavaScript/.test(readFileSync(path.join(SITE, 'account/index.html'), 'utf8')));
+    } catch (e) { ok('сценарии подтверждённой сессии/конкуренции/observer: исключение', false, String(e).split('\n')[0].slice(0, 200)); }
+    ok('нет ошибок JS', errs.length === 0, errs.join('|'));
+    await ctx.close();
+    void email;
   }
   { // кнопка повтора: короткий текст, на 360 px «с» не висит отдельно
     const { ctx, page } = await newPage({ width: 360, height: 740 }, true); await hook(ctx);

@@ -1,8 +1,8 @@
 // Вход на сайте через Telegram-бота. Токены живут только в HttpOnly-cookie и недоступны этому коду;
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
-import { clearToasts, h, toast } from './ui.js?v=04e446a3fb';
-import { avatarEl } from './avatar.js?v=b9e25bc6ab';
-import { mountEmailFlow } from './emailflow.js?v=6d29deface';
+import { clearToasts, h, toast } from './ui.js?v=b514ad9e05';
+import { avatarEl } from './avatar.js?v=6fd0a3c175';
+import { mountEmailFlow } from './emailflow.js?v=7cdc37c1d1';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
@@ -23,11 +23,12 @@ const listeners = new Set();
 export const onAuth = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 const bc = typeof BroadcastChannel === 'function' ? new BroadcastChannel('taxirent-auth') : null;
 let seenKey = null;
-function setState(status, user = null, fromPeer = false) {
-  const changed = auth.status !== status;
+let seenTg = null;
+function setState(status, user = null, fromPeer = false, unsure = false) {
+  const tg = status === 'auth' && user ? user.has_telegram !== false : null;
+  const changed = auth.status !== status || (tg !== null && seenTg !== null && tg !== seenTg); seenTg = tg;
   if (status !== 'loading') { const key = status === 'auth' && user ? 'u:' + user.sid : 'anon'; if (seenKey !== null && seenKey !== key) clearToasts(); seenKey = key; }     // другой аккаунт или выход: чужие уведомления не остаются
-  auth.status = status; auth.user = user;
-  if (status === 'auth' || !hasHint()) auth.unsure = false;
+  auth.status = status; auth.user = user; auth.unsure = unsure && status !== 'auth';
   guardBotLinks();
   renderHeader(); listeners.forEach((fn) => fn(auth));
   contactGate();
@@ -36,31 +37,48 @@ function setState(status, user = null, fromPeer = false) {
 if (bc) bc.onmessage = (e) => { if (e.data === 'auth' || e.data === 'anon') checkSession(true); };
 
 let refreshing = null;
-/** Одно обновление на вкладку; без повторов по кругу: после неудачи — выход из «авторизован». */
-export function refreshOnce() {
-  refreshing ||= postJson('/api/web/auth/refresh').then((r) => r.status === 200).finally(() => { setTimeout(() => { refreshing = null; }, 0); });
+/** Одно обновление на вкладку (без повторов по кругу). Возвращает HTTP-статус: 200 — обновлено, 401 — сессия окончательно недействительна, остальное (0 = сеть, 429, 5xx) — неопределённость. */
+function refreshStatus() {
+  refreshing ||= postJson('/api/web/auth/refresh').then((r) => (r.net ? 0 : r.status)).finally(() => { setTimeout(() => { refreshing = null; }, 0); });
   return refreshing;
 }
-let checking = null;
+/** Булев вариант для остальных потребителей: true только при успешном обновлении. */
+export const refreshOnce = () => refreshStatus().then((st) => st === 200);
+/** Разбор ответа /api/web/session: 'auth' | 'anon' (достоверно: 200 и булево authenticated) | 'unsure' (сеть, 429, 5xx, иной статус, битый JSON). */
+function sessionKind(r) {
+  if (r.net || r.status !== 200 || !r.data || typeof r.data.authenticated !== 'boolean') return 'unsure';
+  return r.data.authenticated ? (r.data.user && typeof r.data.user === 'object' ? 'auth' : 'unsure') : 'anon';
+}
+let checking = null, checkSeq = 0;
 export function checkSession(force = false) {
   if (checking && !force) return checking;
-  checking = (async () => {
+  const my = ++checkSeq;
+  const p = (async () => {
     if (!hasHint()) { setState('anon'); return auth; }
-    let r = await call('GET', '/api/web/session');
-    if (r.net || r.status >= 500 || r.status === 429) { auth.unsure = true; if (auth.status === 'loading') setState('anon'); else guardBotLinks(); return auth; }   // проверка не удалась: не считаем пользователя гостем
-    if (r.status === 200 && !r.data.authenticated) {
-      if (await refreshOnce()) r = await call('GET', '/api/web/session');
+    let r = await call('GET', '/api/web/session'), kind = sessionKind(r);
+    if (kind === 'anon') {
+      const st = await refreshStatus();
+      if (st === 200) { r = await call('GET', '/api/web/session'); kind = sessionKind(r); }
+      else if (st !== 401) kind = 'unsure';               // обновление не удалось по неопределённой причине — это не выход
     }
-    auth.unsure = false;
-    if (r.status === 200 && r.data.authenticated) setState('auth', r.data.user); else setState('anon');
+    if (my !== checkSeq) return auth;                      // за время запроса стартовала более новая проверка — устаревший ответ ничего не откатывает
+    if (kind === 'auth') setState('auth', r.data.user);
+    else if (kind === 'anon') setState('anon');
+    else if (auth.status === 'auth') { auth.unsure = true; guardBotLinks(); }   // состояние не меняем, но бот блокируем до достоверной проверки
+    else setState('anon', null, false, true);
     return auth;
-  })().finally(() => { checking = null; });
-  return checking;
+  })().finally(() => { if (checking === p) checking = null; });
+  checking = p;
+  return p;
 }
 /** GET приватного ресурса с одним обновлением сессии при 401. */
 export async function authedGet(path) {
   let r = await call('GET', path);
-  if (r.status === 401 && await refreshOnce()) r = await call('GET', path);
+  if (r.status === 401) {
+    const st = await refreshStatus();
+    if (st === 200) r = await call('GET', path);
+    else if (st !== 401) { auth.unsure = true; guardBotLinks(); return r; }     // неопределённость, не выход
+  }
   if (r.status === 401) setState('anon');
   return r;
 }
@@ -359,45 +377,58 @@ async function linkTelegram(body, dlg, fin) {
 const norm = (u) => String(u || '').replace(/\/$/, '');
 const PLACE = '/account/?place=1';
 const emailOnly = () => auth.status === 'auth' && !!auth.user && auth.user.has_telegram === false;
-const botLocked = () => auth.status === 'loading' || auth.unsure || emailOnly();
+const botLocked = () => auth.status === 'loading' || auth.unsure || emailOnly() || (auth.status === 'auth' && !auth.user);
+// Единый маркер: data-bot-href хранит настоящий адрес бота, href в исходном HTML и в генераторе кнопок — внутренний PLACE.
+// Прямой адрес возвращается только когда это достоверно безопасно (подтверждённый гость или связанный Telegram).
+const BOT_SEL = `a[data-bot-href], a[href="${BOT_URL}"], a[href="${BOT_URL}/"]`;
 function guardBotLinks() {
-  const lock = botLocked();
-  for (const a of document.querySelectorAll('a[href], a[data-bot-href]')) {
+  const want = botLocked() ? PLACE : BOT_URL;
+  for (const a of document.querySelectorAll(BOT_SEL)) {
     if (a.hasAttribute('data-keep-href')) continue;
-    const orig = a.getAttribute('data-bot-href'); const cur = orig || a.getAttribute('href');
-    if (norm(cur) !== BOT_URL) continue;
-    if (lock) { if (!orig) a.setAttribute('data-bot-href', cur); if (a.getAttribute('href') !== PLACE) a.setAttribute('href', PLACE); }
-    else if (orig) { a.setAttribute('href', orig); a.removeAttribute('data-bot-href'); }
+    if (!a.hasAttribute('data-bot-href')) a.setAttribute('data-bot-href', BOT_URL);
+    if (a.getAttribute('href') !== want) a.setAttribute('href', want);          // идемпотентно: повторный запуск ничего не меняет, петли мутаций нет
   }
 }
 let guardQueued = false;
 const guardSoon = () => { if (guardQueued) return; guardQueued = true; queueMicrotask(() => { guardQueued = false; guardBotLinks(); }); };
-if (typeof MutationObserver === 'function') new MutationObserver(guardSoon).observe(document.documentElement, { childList: true, subtree: true });   // динамические карточки, шапка, меню
+if (typeof MutationObserver === 'function') new MutationObserver(guardSoon).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });   // динамические карточки и подмена href у существующего узла
 guardBotLinks();
 window.addEventListener('online', () => { if (auth.unsure) checkSession(true); });
-const goBot = () => { if (!window.open(BOT_URL, '_blank', 'noopener')) location.href = BOT_URL; };
-function afterCheck(fallbackUrl) {
-  if (auth.unsure || (auth.status === 'loading')) { toast('Не удалось проверить вход. Проверьте соединение и повторите.', 'error'); return; }      // при ошибке проверки в бот не отправляем
+/** Открыть бота в новой вкладке. Без 'noopener' в features (с ним window.open всегда возвращает null): opener обнуляем вручную; location.href — только если вкладку реально заблокировали. */
+const goBot = () => { const w = window.open(BOT_URL, '_blank'); if (w) { try { w.opener = null; } catch { /* нечего */ } } else location.href = BOT_URL; };
+function openRetryDialog(retry) {
+  if (linkDlg) closeLinkDialog();
+  const t = h('h2', { id: 'link-title' }, 'Не удалось проверить вход');
+  const body = h('div', { class: 'modal-body' }, h('p', { class: 'modal-p' }, 'Проверьте соединение и повторите. Пока вход не подтверждён, в бота мы вас не перенаправляем.'),
+    h('button', { class: 'btn btn-y btn-block', type: 'button', 'data-autofocus': '', 'data-retry': '', onclick: () => { closeLinkDialog(); retry(); } }, 'Повторить'),
+    h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Закрыть'));
+  const el = h('div', { class: 'modal-ov', onclick: (e) => { if (e.target === el) closeLinkDialog(); } }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'link-title' },
+    h('button', { class: 'modal-x', type: 'button', 'aria-label': 'Закрыть', onclick: () => closeLinkDialog() }, '✕'), t, body));
+  el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeLinkDialog(); } });
+  linkDlg = { el, prev: document.activeElement, stop: null }; document.body.append(el); document.body.classList.add('no-scroll');
+  const f = body.querySelector('[data-autofocus]'); if (f) f.focus();
+}
+/** Достоверная проверка, затем действие. Ошибка проверки — диалог с повтором, переход в бот не выполняется; намерение сохраняется в retry. */
+async function placeFlow(onGo) {
+  await checkSession(true);
+  if (auth.unsure || auth.status === 'loading') { openRetryDialog(() => placeFlow(onGo)); return; }
   if (auth.user && auth.user.registration === 'pending') return;
-  if (emailOnly()) openLinkDialog('telegram', null, { place: true }); else if (fallbackUrl) fallbackUrl();
+  if (emailOnly()) openLinkDialog('telegram', null, { place: true }); else onGo();
 }
 document.addEventListener('click', (e) => {
   if (e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-  if (!a || a.hasAttribute('data-keep-href')) return;
-  const isBot = norm(a.getAttribute('data-bot-href') || a.getAttribute('href')) === BOT_URL;
-  if (!isBot) return;
-  if (!botLocked()) return;                                   // гость и связанный пользователь: обычная ссылка
+  if (!a || a.hasAttribute('data-keep-href') || !a.hasAttribute('data-bot-href')) return;
+  if (!botLocked() && a.getAttribute('href') === BOT_URL) return;     // подтверждённый гость / связанный: обычная ссылка
   e.preventDefault();
   if (emailOnly()) { openLinkDialog('telegram', null, { place: true }); return; }
-  checkSession(true).then(() => afterCheck(goBot));           // загрузка/ошибка: сначала проверка сессии
+  placeFlow(goBot);
 }, true);
-// Переход по внутренней ссылке (новая вкладка, Ctrl+click): проверяем сессию при открытии.
+// Переход по внутренней ссылке (новая вкладка, Ctrl+click, JS загрузился поздно): проверяем сессию при открытии.
 async function placeEntry() {
   if (!/[?&]place=1(?:&|$)/.test(location.search)) return;
   history.replaceState(null, '', location.pathname + location.hash);
-  await checkSession(true);
-  afterCheck(() => location.replace(BOT_URL));
+  await placeFlow(() => location.replace(BOT_URL));
 }
 
 // ───── запуск ─────

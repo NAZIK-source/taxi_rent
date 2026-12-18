@@ -36,9 +36,14 @@ test('Access Token: HS256, claims sub/sid/iat/exp/kid, срок ровно 15 м
 
 test('истечение Access Token: действует до 15 минут (+допуск 5 с), после — expired', async () => {
   const { token } = await signAccessToken(42, SID);
-  setAuthClockOffset(14 * 60_000); assert.equal((await verifyAccessToken(token)).ok, true);
-  setAuthClockOffset(15 * 60_000 + 4_000); assert.equal((await verifyAccessToken(token)).ok, true);
-  setAuthClockOffset(15 * 60_000 + 6_000); assert.deepEqual(await verifyAccessToken(token), { ok: false, reason: 'expired' });
+  // exp в токене — целые секунды, а токен подписан в произвольный момент секунды: привязываем часы к фактическому exp,
+  // иначе границы +4 с / +6 с «плавают» на дробную часть секунды и на задержку прогона (нестабильность была именно здесь).
+  const exp = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).exp as number;
+  assert.equal(exp - Math.floor(Date.now() / 1000) <= 15 * 60 && exp - Math.floor(Date.now() / 1000) >= 15 * 60 - 3, true, 'TTL токена = 15 минут');
+  const at = (secAfterExp: number) => setAuthClockOffset(exp * 1000 + secAfterExp * 1000 - Date.now());
+  at(-60); assert.equal((await verifyAccessToken(token)).ok, true);
+  at(4); assert.equal((await verifyAccessToken(token)).ok, true);
+  at(6); assert.deepEqual(await verifyAccessToken(token), { ok: false, reason: 'expired' });
 });
 
 test('подмена: изменённый payload (sub/sid), чужая подпись, обрезка — отклоняются', async () => {
