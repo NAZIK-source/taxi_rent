@@ -1,7 +1,8 @@
 import './env.js';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -11,7 +12,9 @@ import { createCarListing, upsertTelegramUser } from '../src/services/listings.j
 import { approveListing } from '../src/services/moderation.js';
 import { LocalPhotoStorage, KEY_RE, photoKey, photoStorage, StorageError, type PhotoStorage } from '../src/services/photoStorage.js';
 import { MAX_QUEUE, MAX_FULL_BYTES, PhotoError, photoQueueState, processPhoto, withPhotoSlot, PHOTO_MAX_PIXELS } from '../src/services/photoProcess.js';
-import { FetchError, mirrorPending, telegramFetcher, type Fetcher } from '../src/services/photoMirror.js';
+import { FetchError, MIRROR_LOCK_KEY, isDefiniteDbFailure, mirrorPending, mirrorPhoto, telegramFetcher, type Fetcher } from '../src/services/photoMirror.js';
+import { parseMigrateArgs, UsageError } from '../src/services/photoMigrateArgs.js';
+import { migrate } from '../src/migrate.js';
 import { car, makeAdmin, resetDb } from './helpers.js';
 
 const root = mkdtempSync(join(tmpdir(), 'photo-storage-'));
@@ -341,7 +344,7 @@ test('чтение: фото с диска — без обращения к Tele
   assert.equal(adm.statusCode, 200); assert.equal(adm.headers['cache-control'], 'private, no-store');
 });
 
-test('чтение: файла нет / файл повреждён / ошибка диска → Telegram (fallback), запись не меняется', async () => {
+test('чтение: файла нет / не WebP / слишком большой → Telegram (fallback), запись не меняется', async () => {
   const row = await stored(activeId, 'TGX');
   const st = new LocalPhotoStorage(root);
   await st.delete(row.storage_key);
@@ -354,10 +357,44 @@ test('чтение: файла нет / файл повреждён / ошибк
   await st.put(row.storage_key, Buffer.alloc(3 * 1024 * 1024, 1));
   r = await app.inject({ url: `/api/photos/${row.id}` });
   assert.equal(r.statusCode, 200); assert.equal(botCalls, 3, 'слишком большой файл — fallback');
+  assert.equal((await q('SELECT storage_key FROM photos WHERE id=$1', [row.id]))[0].storage_key, row.storage_key);
+});
+
+test('целостность (замечание 2): подмена байта, обрезка, чужой валидный WebP, нет хэша — фото НЕ отдаётся с диска, fallback на Telegram', async () => {
+  const row = await stored(activeId, 'TGX');
+  const st = new LocalPhotoStorage(root);
+  const good = (await st.read(row.storage_key, 1e7))!;
+  const flipped = Buffer.from(good); flipped[flipped.length - 5] ^= 0xff;                         // тот же размер, та же сигнатура WebP, другой байт
+  const other = (await processPhoto(await jpeg(640, 480))).full.data;                              // совершенно целый, но чужой WebP
+  const cases: Record<string, Buffer> = { 'подмена байта': flipped, 'обрезан': good.subarray(0, good.length - 10), 'чужой WebP': other };
+  for (const [name, bad] of Object.entries(cases)) {
+    await st.put(row.storage_key, bad); botCalls = 0;
+    const r = await app.inject({ url: `/api/photos/${row.id}` });
+    assert.equal(r.statusCode, 200, name); assert.equal(botCalls, 1, `${name}: взято из Telegram`); assert.match(String(r.headers['content-type']), /^image\/jpeg/, name);
+  }
+  await st.put(row.storage_key, good); botCalls = 0;
+  let r = await app.inject({ url: `/api/photos/${row.id}` });
+  assert.equal(botCalls, 0, 'целый файл снова отдаётся с диска'); assert.deepEqual(r.rawPayload, good);
+  await q('UPDATE photos SET sha256=NULL WHERE id=$1', [row.id]);                                  // запись без хэша (например, после отката 015) — проверить нечем
+  r = await app.inject({ url: `/api/photos/${row.id}` });
+  assert.equal(botCalls, 1, 'без хэша диск не используется');
+});
+
+test('целостность (замечание 2): повреждённая миниатюра → полное фото с диска; повреждены оба файла → Telegram', async () => {
+  const row = await stored(activeId, 'TGX');
+  const st = new LocalPhotoStorage(root);
+  const full = (await st.read(row.storage_key, 1e7))!, thumb = (await st.read(row.thumb_key, 1e7))!;
+  const bad = Buffer.from(thumb); bad[bad.length - 3] ^= 0x55;
+  await st.put(row.thumb_key, bad); botCalls = 0;
+  let r = await app.inject({ url: `/api/photos/${row.id}/thumb` });
+  assert.equal(r.statusCode, 200); assert.equal(botCalls, 0); assert.deepEqual(r.rawPayload, full, 'вместо битой миниатюры — целое полное фото с диска');
   await st.delete(row.thumb_key);
   r = await app.inject({ url: `/api/photos/${row.id}/thumb` });
-  assert.equal(r.statusCode, 200); assert.equal(botCalls, 4, 'нет миниатюры и она не прочитана → запасной путь');
-  assert.equal((await q('SELECT storage_key FROM photos WHERE id=$1', [row.id]))[0].storage_key, row.storage_key);
+  assert.deepEqual(r.rawPayload, full); assert.equal(botCalls, 0);
+  await st.put(row.storage_key, Buffer.from(full.subarray(0, 100)));
+  r = await app.inject({ url: `/api/photos/${row.id}/thumb` });
+  assert.equal(r.statusCode, 200); assert.equal(botCalls, 1, 'оба файла негодны → Telegram'); assert.match(String(r.headers['content-type']), /^image\/jpeg/);
+  assert.deepEqual(thumb.length < full.length, true);
 });
 
 test('чтение: нет файла и нет Telegram → 502 (не 200 и не пустое тело); без storage_key и tg_file_id → 404', async () => {
@@ -406,4 +443,271 @@ test('миграция 015: ограничения на формат ключе�
   await assert.rejects(q(`UPDATE photos SET content_type='image/svg+xml' WHERE id=$1`, [id]), /photos_content_type_ck/);
   await assert.rejects(q(`UPDATE photos SET sha256='xyz' WHERE id=$1`, [id]), /photos_sha256_fmt/);
   await q(`UPDATE photos SET storage_key='ph/1/2-aaaaaaaa-full.webp' WHERE id=$1`, [id]);
+});
+
+// ───────────── замечание 1: параллельные запуски и неопределённый результат записи в БД ─────────────
+test('параллельность (замечание 1): пока идёт один перенос, второй сразу получает «locked» и ничего не делает', async () => {
+  clean(); await q('DELETE FROM photos');
+  const id = await addPhoto(activeId, 'L1', 0);
+  let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+  const calls: string[] = [];
+  const slow: Fetcher = async (f) => { calls.push(f); await gate; return jpeg(); };
+  const first = mirrorPending({ apply: true, fetchFile: slow });
+  while (!calls.length) await new Promise((r) => setTimeout(r, 5));                              // первый уже держит блокировку и качает
+  const second = await mirrorPending({ apply: true, fetchFile: fetcherOf({ L1: await jpeg() }, calls) });
+  assert.equal(second.stopped, 'locked'); assert.equal(second.processed, 0); assert.deepEqual(calls, ['L1'], 'второй запуск ничего не скачивал');
+  const dry = await mirrorPending({ apply: false });                                             // подсчёт блокировке не мешает
+  assert.equal(dry.stopped, null);
+  release();
+  const r1 = await first;
+  assert.equal(r1.stored, 1); assert.equal(r1.stopped, null);
+  assert.ok((await q('SELECT storage_key FROM photos WHERE id=$1', [id]))[0].storage_key);
+  const third = await mirrorPending({ apply: true, fetchFile: fetcherOf({}) });                  // блокировка снята
+  assert.equal(third.stopped, null);
+});
+
+test('параллельность (замечание 1): блокировка, занятая посторонней сессией, не даёт запуститься; после освобождения — работает', async () => {
+  clean(); await q('DELETE FROM photos'); await addPhoto(activeId, 'L2', 0);
+  const c = await pool.connect();
+  try {
+    await c.query('SELECT pg_advisory_lock($1)', [MIRROR_LOCK_KEY]);
+    const calls: string[] = [];
+    const s = await mirrorPending({ apply: true, fetchFile: fetcherOf({ L2: await jpeg() }, calls) });
+    assert.equal(s.stopped, 'locked'); assert.deepEqual(calls, []); assert.deepEqual(files(), []);
+  } finally { await c.query('SELECT pg_advisory_unlock($1)', [MIRROR_LOCK_KEY]); c.release(); }
+  assert.equal((await mirrorPending({ apply: true, fetchFile: fetcherOf({ L2: await jpeg() }) })).stored, 1);
+});
+
+test('неопределённый результат БД (замечание 1): файлы НЕ удаляются — запись могла примениться; повтор не плодит дублей', async () => {
+  const img = await jpeg(700, 500);
+  const rowOf = async (id: number) => (await q('SELECT id, listing_id, tg_file_id, storage_key, thumb_key FROM photos WHERE id=$1', [id]))[0];
+  assert.equal(isDefiniteDbFailure(Object.assign(new Error('x'), { code: '57014' })), false, 'таймаут запроса — неопределённо');
+  assert.equal(isDefiniteDbFailure(new Error('Connection terminated unexpectedly')), false);
+  assert.equal(isDefiniteDbFailure(Object.assign(new Error('x'), { code: '08006' })), false);
+  assert.equal(isDefiniteDbFailure(Object.assign(new Error('x'), { code: '23514' })), true);
+  assert.equal(isDefiniteDbFailure(Object.assign(new Error('x'), { code: 'P0001' })), true);
+
+  // а) запрос ВЫПОЛНЕН и зафиксирован, но ответ потерян (обрыв соединения)
+  clean(); await q('DELETE FROM photos');
+  let id = await addPhoto(activeId, 'U1', 0);
+  const st = new LocalPhotoStorage(root);
+  const lostReply = async (text: string, params?: unknown[]) => { await q(text, params); throw new Error('Connection terminated unexpectedly'); };
+  let r = await mirrorPhoto(await rowOf(id) as any, fetcherOf({ U1: img }), st, lostReply);
+  assert.equal(r.result, 'failed'); assert.match(String(r.reason), /неизвестен/);
+  const committed = await rowOf(id);
+  assert.ok(committed.storage_key, 'запись действительно применилась');
+  assert.equal(files().length, 2, 'файлы, на которые ссылается запись, на месте');
+  botCalls = 0;
+  const ok = await app.inject({ url: `/api/photos/${id}` });
+  assert.equal(ok.statusCode, 200); assert.equal(ok.headers['content-type'], 'image/webp'); assert.equal(botCalls, 0, 'и отдаются с диска');
+
+  // б) запрос НЕ дошёл до БД (обрыв до выполнения): запись пустая, файлы остаются как безвредные «сироты» и переиспользуются
+  clean(); await q('DELETE FROM photos');
+  id = await addPhoto(activeId, 'U2', 0);
+  r = await mirrorPhoto(await rowOf(id) as any, fetcherOf({ U2: img }), st, async () => { throw new Error('ECONNRESET'); });
+  assert.equal(r.result, 'failed'); assert.equal(files().length, 2, 'файлы не удалены');
+  assert.equal((await rowOf(id)).storage_key, null);
+  const again = await mirrorPending({ apply: true, fetchFile: fetcherOf({ U2: img }) });
+  assert.equal(again.stored, 1); assert.equal(files().length, 2, 'повтор использовал те же имена — дублей нет');
+
+  // в) таймаут/отмена запроса (57014) — тоже неопределённо
+  clean(); await q('DELETE FROM photos');
+  id = await addPhoto(activeId, 'U3', 0);
+  r = await mirrorPhoto(await rowOf(id) as any, fetcherOf({ U3: img }), st, async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); });
+  assert.equal(r.result, 'failed'); assert.equal(files().length, 2);
+});
+
+test('определённый отказ БД (замечание 1): файлы, на которые уже ссылается запись (параллельный запуск), не удаляются; чужие сироты — удаляются', async () => {
+  const img = await jpeg(700, 500);
+  const rowOf = async (id: number) => (await q('SELECT id, listing_id, tg_file_id, storage_key, thumb_key FROM photos WHERE id=$1', [id]))[0];
+  clean(); await q('DELETE FROM photos');
+  const id = await addPhoto(activeId, 'D1', 0);
+  const st = new LocalPhotoStorage(root);
+  // «другой запуск» успел зафиксировать запись с теми же файлами, а наш UPDATE получил ошибку ограничения
+  const otherWins = async (text: string, params?: unknown[]) => { await q(text, params); throw Object.assign(new Error('check violation'), { code: '23514' }); };
+  const r = await mirrorPhoto(await rowOf(id) as any, fetcherOf({ D1: img }), st, otherWins);
+  assert.equal(r.result, 'failed');
+  assert.ok((await rowOf(id)).storage_key); assert.equal(files().length, 2, 'на файлы ссылается запись — они целы');
+  assert.equal((await mirrorPending({ apply: true, verify: true, fetchFile: fetcherOf({}) })).verify!.damaged, 0, 'и целостность не нарушена');
+  // а вот если запись на них НЕ ссылается — убираем
+  clean(); await q('DELETE FROM photos');
+  const id2 = await addPhoto(activeId, 'D2', 0);
+  const noRef = async () => { throw Object.assign(new Error('check violation'), { code: '23514' }); };
+  assert.equal((await mirrorPhoto(await rowOf(id2) as any, fetcherOf({ D2: img }), st, noRef)).reason, 'бд');
+  assert.deepEqual(files(), []);
+});
+
+test('«строка изменена другим запуском» (UPDATE вернул 0 строк): ничего не затираем, наши файлы убираем только если на них не ссылаются', async () => {
+  const img = await jpeg(700, 500);
+  clean(); await q('DELETE FROM photos');
+  const id = await addPhoto(activeId, 'S1', 0);
+  const st = new LocalPhotoStorage(root);
+  const row = (await q('SELECT id, listing_id, tg_file_id, storage_key, thumb_key FROM photos WHERE id=$1', [id]))[0];
+  assert.equal((await mirrorPhoto(row as any, fetcherOf({ S1: img }), st)).result, 'stored');
+  const files1 = files().sort();
+  // повтор с устаревшим снимком строки (storage_key=null), хотя запись уже перенесена: WHERE не совпадёт
+  const r = await mirrorPhoto(row as any, fetcherOf({ S1: img }), st);
+  assert.equal(r.result, 'skipped'); assert.deepEqual(files().sort(), files1, 'файлы, на которые ссылается запись, не удалены');
+});
+
+// ───────────── замечание 2: проверка целостности и повторный перенос ─────────────
+test('--verify (замечание 2): dry-run только сообщает о повреждённых; --apply переносит их заново, целые не трогает; повтор — чисто', async () => {
+  clean(); await q('DELETE FROM photos');
+  const ids = [await addPhoto(activeId, 'V1', 0), await addPhoto(activeId, 'V2', 1), await addPhoto(activeId, 'V3', 2), await addPhoto(activeId, 'V4', 3)];
+  const imgs: Record<string, Buffer> = { V1: await jpeg(600, 400), V2: await jpeg(610, 400), V3: await jpeg(620, 400), V4: await jpeg(630, 400) };
+  await mirrorPending({ apply: true, fetchFile: fetcherOf(imgs) });
+  const rows = await q('SELECT * FROM photos WHERE id = ANY($1) ORDER BY id', [ids]);
+  const st = new LocalPhotoStorage(root);
+  const flipped = Buffer.from((await st.read(rows[0].storage_key, 1e7))!); flipped[flipped.length - 4] ^= 0xff;
+  await st.put(rows[0].storage_key, flipped);                       // V1: подмена байта в полном файле
+  await st.delete(rows[1].thumb_key);                               // V2: пропала миниатюра
+  await st.put(rows[2].thumb_key, Buffer.from('мусор'));            // V3: миниатюра — мусор
+  await q('UPDATE photos SET tg_file_id=NULL WHERE id=$1', [ids[2]]); // V3 источника в Telegram нет — восстановить нечем
+  const calls: string[] = [];
+  const before = await q('SELECT * FROM photos ORDER BY id');
+  const dry = await mirrorPending({ apply: false, verify: true });
+  assert.deepEqual(dry.verify, { checked: 4, damaged: 3, repaired: 0, unrepairable: 1, exhausted: 0 });
+  assert.deepEqual(await q('SELECT * FROM photos ORDER BY id'), before, 'dry-run не меняет БД'); assert.equal(dry.processed, 0);
+  const res = await mirrorPending({ apply: true, verify: true, fetchFile: fetcherOf(imgs, calls) });
+  assert.deepEqual(calls.sort(), ['V1', 'V2'], 'скачаны только восстанавливаемые повреждённые');
+  assert.deepEqual(res.verify, { checked: 4, damaged: 3, repaired: 2, unrepairable: 1, exhausted: 0 });
+  assert.equal(res.stored, 2); assert.equal(res.failed, 0);
+  const after = await q('SELECT * FROM photos WHERE id = ANY($1) ORDER BY id', [ids]);
+  assert.deepEqual([after[3].storage_key, after[3].stored_at], [rows[3].storage_key, rows[3].stored_at], 'целое не тронуто');
+  assert.equal(after[0].storage_key, rows[0].storage_key, 'то же содержимое → то же имя, файл перезаписан атомарно');
+  for (const i of [0, 1]) { botCalls = 0; const r = await app.inject({ url: `/api/photos/${ids[i]}` }); assert.equal(r.headers['content-type'], 'image/webp'); assert.equal(botCalls, 0); }
+  assert.equal(files().filter((f) => f.endsWith('.tmp')).length, 0);
+  const clean2 = await mirrorPending({ apply: true, verify: true, fetchFile: fetcherOf(imgs, calls) });
+  assert.deepEqual(clean2.verify, { checked: 4, damaged: 1, repaired: 0, unrepairable: 1, exhausted: 0 }, 'остался только невосстановимый V3');
+  assert.equal(calls.length, 2, 'повторный запуск ничего не качает');
+});
+
+test('--verify (замечание 2): пропавший каталог медиа восстанавливается целиком; сбой Telegram не ломает запись, попытки учитываются', async () => {
+  clean(); await q('DELETE FROM photos');
+  const ids = [await addPhoto(activeId, 'W1', 0), await addPhoto(activeId, 'W2', 1)];
+  const imgs: Record<string, Buffer | Error> = { W1: await jpeg(600, 400), W2: await jpeg(610, 400) };
+  await mirrorPending({ apply: true, fetchFile: fetcherOf(imgs) });
+  const keys = await q('SELECT storage_key, thumb_key FROM photos ORDER BY id');
+  clean();                                                                                       // потеряли весь том
+  botCalls = 0;
+  assert.equal((await app.inject({ url: `/api/photos/${ids[0]}` })).statusCode, 200); assert.equal(botCalls, 1, 'сайт работает через Telegram');
+  imgs.W2 = new FetchError('getFile http=400');
+  const res = await mirrorPending({ apply: true, verify: true, fetchFile: fetcherOf(imgs) });
+  assert.deepEqual(res.verify, { checked: 2, damaged: 2, repaired: 1, unrepairable: 0, exhausted: 0 });
+  assert.equal(res.failed, 1); assert.deepEqual(res.reasons, { 'getFile http=400': 1 });
+  const w2 = (await q('SELECT storage_key, mirror_attempts, mirror_fail_reason FROM photos WHERE id=$1', [ids[1]]))[0];
+  assert.equal(w2.storage_key, keys[1].storage_key, 'запись не испорчена'); assert.equal(w2.mirror_attempts, 1);
+  assert.equal(files().length, 2, 'восстановлено одно фото (2 файла)');
+  const done = await mirrorPending({ apply: true, verify: true, maxAttempts: 1, fetchFile: fetcherOf(imgs) });
+  assert.equal(done.verify!.exhausted, 1, 'после исчерпания попыток пропускается');
+});
+
+// ───────────── замечание 3: --limit 0 и неизвестные параметры ─────────────
+test('--limit 0 (замечание 3): ничего не обрабатывается и не скачивается (раньше 0 означал «без ограничения»)', async () => {
+  clean(); await q('DELETE FROM photos'); await addPhoto(activeId, 'Z1', 0); await addPhoto(activeId, 'Z2', 1);
+  const calls: string[] = [];
+  const s = await mirrorPending({ apply: true, limit: 0, fetchFile: fetcherOf({ Z1: await jpeg(), Z2: await jpeg() }, calls) });
+  assert.equal(s.processed, 0); assert.equal(s.stopped, 'limit'); assert.deepEqual(calls, []); assert.deepEqual(files(), []);
+  assert.equal(s.wouldProcess, 0);
+  assert.equal((await mirrorPending({ apply: true, limit: 1, fetchFile: fetcherOf({ Z1: await jpeg(), Z2: await jpeg() }) })).processed, 1);
+});
+
+test('аргументы скрипта (замечание 3): строгий разбор', () => {
+  const bad = (a: string[], re: RegExp) => assert.throws(() => parseMigrateArgs(a), (e: any) => e instanceof UsageError && re.test(e.message), a.join(' '));
+  bad(['--limit', '0'], /1\.\./); bad(['--limit'], /целое/); bad(['--limit', '-5'], /целое|--/); bad(['--limit', '5x'], /целое/); bad(['--limit', '1e3'], /целое/);
+  bad(['--limit', '2000000'], /допустимо/); bad(['--limit=5'], /неизвестный/); bad(['--limt', '5'], /неизвестный/); bad(['--aply'], /неизвестный/);
+  bad(['apply'], /лишний/); bad(['--apply', '--apply'], /дважды/); bad(['--limit', '1', '--limit', '2'], /дважды/); bad(['--listing', '0'], /допустимо/);
+  bad(['--max-attempts', '0'], /допустимо/); bad(['--delay-ms', '60001'], /допустимо/); bad(['--limit', '--apply'], /целое/); bad(['--limit', ' 5'], /целое/);
+  assert.deepEqual(parseMigrateArgs([]), { apply: false, verify: false, help: false, delayMs: 300, maxAttempts: 3 });
+  assert.deepEqual(parseMigrateArgs(['--apply', '--limit', '5', '--listing', '12', '--delay-ms', '0', '--max-attempts', '2', '--verify']),
+    { apply: true, verify: true, help: false, limit: 5, listingId: 12, delayMs: 0, maxAttempts: 2 });
+});
+
+test('скрипт целиком (замечания 3 и «отключение»): коды выхода, отказ на опечатках, отключённое хранилище', async () => {
+  const run = (args: string[], env: Record<string, string> = {}) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/photo-migrate.ts', ...args],
+    { env: { ...process.env, PHOTO_STORAGE_DIR: root, BOT_TOKEN: '', ...env }, encoding: 'utf8', timeout: 60_000 });
+  clean(); await q('DELETE FROM photos'); const id = await addPhoto(activeId, 'C1', 0);
+  for (const a of [['--limit', '0'], ['--bogus'], ['--apply', '--limit=3'], ['--limit', 'x']]) {
+    const r = run(a);
+    assert.equal(r.status, 2, `${a.join(' ')}: ${r.stderr}`); assert.match(r.stderr, /Ошибка:/); assert.ok(!/режим:/.test(r.stdout), 'до разбора аргументов ничего не запускается');
+  }
+  assert.equal((await q('SELECT storage_key FROM photos WHERE id=$1', [id]))[0].storage_key, null);
+  const dry = run([]);
+  assert.equal(dry.status, 0, dry.stderr); assert.match(dry.stdout, /dry-run/); assert.match(dry.stdout, /"telegramOnly": 1/); assert.match(dry.stdout, /Dry-run: ничего не изменено/);
+  const noToken = run(['--apply']);
+  assert.equal(noToken.status, 1); assert.match(noToken.stderr + noToken.stdout, /BOT_TOKEN/); assert.deepEqual(files(), []);
+  for (const dir of ['', 'относительный/путь']) {                                                   // хранилище отключено/некорректно
+    const off = run([], { PHOTO_STORAGE_DIR: dir }); assert.equal(off.status, 0); assert.match(off.stdout, /НЕ настроено/);
+    const offApply = run(['--apply'], { PHOTO_STORAGE_DIR: dir, BOT_TOKEN: 'x' }); assert.equal(offApply.status, 1); assert.match(offApply.stderr + offApply.stdout, /PHOTO_STORAGE_DIR/);
+    const offVerify = run(['--verify'], { PHOTO_STORAGE_DIR: dir }); assert.equal(offVerify.status, 1);
+  }
+  assert.equal(run(['--help']).status, 0);
+});
+
+// ───────────── отключение хранилища (docker compose) ─────────────
+test('docker compose work: PHOTO_STORAGE_DIR отключается пустым значением в .env.work, без правки compose-файла', (t) => {
+  const have = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+  if (have.status !== 0) return t.skip('docker compose недоступен');
+  const dir = mkdtempSync(join(tmpdir(), 'compose-'));
+  try {
+    writeFileSync(join(dir, 'docker-compose.work.yml'), readFileSync('deploy/work/docker-compose.work.yml'));
+    writeFileSync(join(dir, '.env.work'), '');
+    const val = (envText: string) => {
+      writeFileSync(join(dir, 'e'), `DB_PASSWORD=x\n${envText}`);
+      const { PHOTO_STORAGE_DIR: _unused, ...cleanEnv } = process.env;                       // переменная оболочки перекрыла бы файл
+      const r = spawnSync('docker', ['compose', '--env-file', join(dir, 'e'), '-f', join(dir, 'docker-compose.work.yml'), 'config', '--format', 'json'], { encoding: 'utf8', env: cleanEnv });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout).services.app.environment.PHOTO_STORAGE_DIR as string;
+    };
+    assert.equal(val(''), '/data/media', 'по умолчанию включено');
+    assert.equal(val('PHOTO_STORAGE_DIR=\n'), '', 'пустое значение отключает');
+    assert.equal(val('PHOTO_STORAGE_DIR=/data/other\n'), '/data/other');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ───────────── замечание 4: откат 015 после фактического переноса ─────────────
+test('откат (замечание 4): код-only — старые запросы работают на схеме 015 с перенесёнными фото; tg_file_id и позиции не менялись', async () => {
+  clean(); await q('DELETE FROM photos');
+  const a = await addPhoto(activeId, 'R1', 0), b = await addPhoto(activeId, 'R2', 1);
+  await mirrorPending({ apply: true, fetchFile: fetcherOf({ R1: await jpeg(), R2: await jpeg(500, 500) }) });
+  assert.equal((await q('SELECT count(*)::int n FROM photos WHERE storage_key IS NOT NULL'))[0].n, 2);
+  // запросы старого кода (9a4906f) дословно
+  const oldSel = await q(`SELECT p.tg_file_id, p.storage_key FROM photos p JOIN listings l ON l.id=p.listing_id WHERE p.id=$1`, [a]);
+  assert.equal(oldSel[0].tg_file_id, 'R1');
+  await q('INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,$2,$3)', [activeId, 'R3', 2]);
+  const ids = await q(`SELECT json_agg(p.id ORDER BY p.position) AS photo_ids FROM photos p WHERE p.listing_id=$1`, [activeId]);
+  assert.equal(ids[0].photo_ids.length, 3);
+  assert.equal((await q(`SELECT tg_file_id FROM photos WHERE listing_id=$1 ORDER BY position LIMIT 1`, [activeId]))[0].tg_file_id, 'R1');
+  assert.ok(b);
+});
+
+test('откат (замечание 4): 015_down после переноса — данные Telegram целы, файлы не удаляются, повторное накатывание и перенос идемпотентны', async () => {
+  clean(); await q('DELETE FROM photos');
+  const a = await addPhoto(activeId, 'B1', 0), b = await addPhoto(activeId, 'B2', 1);
+  const imgs = { B1: await jpeg(), B2: await jpeg(500, 500) };
+  await mirrorPending({ apply: true, fetchFile: fetcherOf(imgs) });
+  const onDisk = files().sort(); assert.equal(onDisk.length, 4);
+  const cols = async () => (await q(`SELECT column_name FROM information_schema.columns WHERE table_name='photos' AND column_name IN ('thumb_key','sha256','thumb_sha256','mirror_attempts')`)).length;
+  const downSql = readFileSync('db/rollback/015_down.sql', 'utf8');
+  try {
+    // защита: фото только на диске (без tg_file_id) откат блокирует и ничего не меняет
+    await q(`INSERT INTO photos (listing_id, storage_key, position) VALUES ($1,'ph/1/1-aaaaaaaa-full.webp',7)`, [activeId]);
+    await assert.rejects(pool.query(downSql), /только на диске/);
+    assert.equal(await cols(), 4, 'схема не тронута'); assert.equal((await q('SELECT count(*)::int n FROM photos WHERE storage_key IS NOT NULL'))[0].n, 3);
+    await q(`DELETE FROM photos WHERE position=7`);
+    // сам откат
+    await pool.query(downSql);
+    assert.equal(await cols(), 0, 'новые колонки удалены');
+    const rows = await q('SELECT id, tg_file_id, storage_key, position FROM photos ORDER BY id');
+    assert.deepEqual(rows.map((r: any) => [r.id, r.tg_file_id, r.storage_key, r.position]), [[a, 'B1', null, 0], [b, 'B2', null, 1]], 'tg_file_id и порядок целы, ссылок на диск не осталось');
+    assert.deepEqual(files().sort(), onDisk, 'файлы на диске не удалены');
+    // старый код (без 015) читает фото по прежним запросам: источник — Telegram
+    assert.equal((await q(`SELECT p.tg_file_id, p.storage_key FROM photos p JOIN listings l ON l.id=p.listing_id WHERE p.id=$1`, [a]))[0].tg_file_id, 'B1');
+  } finally { await migrate(); }                                                              // схема возвращается при любом исходе
+  assert.equal(await cols(), 4, 'повторное накатывание 015');
+  const res = await mirrorPending({ apply: true, fetchFile: fetcherOf(imgs) });
+  assert.equal(res.stored, 2); assert.deepEqual(files().sort(), onDisk, 'те же имена файлов — дублей нет');
+  assert.equal((await mirrorPending({ apply: true, verify: true, fetchFile: fetcherOf({}) })).verify!.damaged, 0);
+  botCalls = 0;
+  assert.equal((await app.inject({ url: `/api/photos/${a}` })).headers['content-type'], 'image/webp'); assert.equal(botCalls, 0);
 });

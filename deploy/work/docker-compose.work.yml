@@ -31,7 +31,9 @@ services:
     environment:
       DATABASE_URL: postgres://taxirent_work:${DB_PASSWORD}@db:5432/taxirent_work
       NODE_OPTIONS: --max-old-space-size=192
-      PHOTO_STORAGE_DIR: /data/media          # локальное хранилище фото; без файлов в нём всё работает как раньше (фото из Telegram)
+      # Локальное хранилище фото. ОТКЛЮЧИТЬ без правки этого файла: добавить в .env.work строку «PHOTO_STORAGE_DIR=» (пустое значение) и
+      # перезапустить app (docker compose ... up -d app). Тогда фото снова отдаются только из Telegram. Не задано вовсе — работает /data/media.
+      PHOTO_STORAGE_DIR: ${PHOTO_STORAGE_DIR-/data/media}
     # Постоянный том для фото. Каталог на хосте создать ЗАРАНЕЕ и отдать пользователю node (uid 1000):
     #   sudo mkdir -p /opt/taxirent-work/media && sudo chown 1000:1000 /opt/taxirent-work/media && sudo chmod 750 /opt/taxirent-work/media
     volumes: ["/opt/taxirent-work/media:/data/media"]

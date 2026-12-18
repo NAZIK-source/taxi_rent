@@ -17,7 +17,8 @@ import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
-import { photoStorage } from '../services/photoStorage.js';
+import { matchesStored, type StoredMeta } from '../services/photoIntegrity.js';
+import { photoStorage, type PhotoStorage } from '../services/photoStorage.js';
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 /** Публичные фото кэшируются 5 минут (браузер и nginx): снятое/заблокированное объявление пропадает быстро. Закрытые — никогда. */
@@ -36,27 +37,35 @@ const photoFail = (reason: string, extra = '') => console.error(`photo: отка
 
 const MAX_STORED_READ = 2 * 1024 * 1024;   // файл на диске (WebP ≤ 1 МБ) крупнее — считаем повреждённым
 
+type StoredPhoto = StoredMeta & { tg_file_id: string | null };
+/** Файл с диска, только если он цел: размер и sha256 совпали с записанными при переносе, это WebP. Иначе null (причина — в журнал). */
+async function readVerified(storage: PhotoStorage, key: string, sha: string | null | undefined, bytes: number | null | undefined): Promise<Buffer | null> {
+  try {
+    const data = await storage.read(key, MAX_STORED_READ);
+    if (!data) { photoFail('диск: файла нет'); return null; }
+    if (!matchesStored(data, sha, bytes)) { photoFail('диск: файл повреждён'); return null; }
+    return data;
+  } catch { photoFail('диск: ошибка чтения'); return null; }
+}
+
 /** Сначала локальный диск (если у фото есть storage_key и хранилище включено), при любой неудаче — прежний путь через Telegram.
- *  Имя функции прежнее (его используют кабинет и админка); ответ, заголовки кэширования и проверки доступа не менялись. */
+ *  Каждый файл проверяется по записанным размеру и sha256: повреждённый не отдаётся. Для миниатюры при её повреждении пробуем полное фото
+ *  с диска, затем Telegram. Имя функции прежнее (его используют кабинет и админка); заголовки кэширования и проверки доступа не менялись. */
 export async function sendTelegramPhoto(
-  bot: Bot | undefined,
-  photo: { tg_file_id: string | null; storage_key?: string | null; thumb_key?: string | null } | null,
-  reply: FastifyReply, isPublic: boolean, variant: 'full' | 'thumb' = 'full',
+  bot: Bot | undefined, photo: StoredPhoto | null, reply: FastifyReply, isPublic: boolean, variant: 'full' | 'thumb' = 'full',
 ) {
   if (!photo) return reply.code(404).send({ error: 'Не найдено' });
-  const key = (variant === 'thumb' ? photo.thumb_key ?? photo.storage_key : photo.storage_key) ?? null;
+  const key = photo.storage_key ?? null;
   const storage = key ? photoStorage() : null;
   if (key && storage) {
-    try {
-      const data = await storage.read(key, MAX_STORED_READ);
-      if (!data) photoFail('диск: файла нет');
-      else if (sniffImage(data) !== 'image/webp') photoFail('диск: повреждён');
-      else {
-        reply.header('Content-Type', 'image/webp');
-        reply.header('Cache-Control', isPublic ? PUBLIC_PHOTO_CACHE : PRIVATE_PHOTO_CACHE);
-        return reply.send(data);
-      }
-    } catch { photoFail('диск: ошибка чтения'); }
+    let data: Buffer | null = null;
+    if (variant === 'thumb' && photo.thumb_key) data = await readVerified(storage, photo.thumb_key, photo.thumb_sha256, photo.thumb_bytes);
+    if (!data) data = await readVerified(storage, key, photo.sha256, photo.bytes);
+    if (data) {
+      reply.header('Content-Type', 'image/webp');
+      reply.header('Cache-Control', isPublic ? PUBLIC_PHOTO_CACHE : PRIVATE_PHOTO_CACHE);
+      return reply.send(data);
+    }
   }
   if (!photo.tg_file_id || !bot) return key ? reply.code(502).send({ error: 'Фото недоступно' }) : reply.code(404).send({ error: 'Не найдено' });
   const fail = (reason: string, extra = '') => { photoFail(reason, extra); return reply.code(502).send({ error: 'Фото недоступно' }); };
