@@ -40,7 +40,7 @@
         <div class="fp-head"><h2 id="f-title">Фильтры</h2><button class="x" type="button" id="f-close" aria-label="Закрыть фильтры">×</button></div>
         <fieldset><legend>Основные</legend>
           <label class="field"><span>Город</span><select class="sel" name="city" id="f-city"></select></label>
-          <label class="field"><span>Марка</span><select class="sel" name="make" id="f-make"></select></label>
+          <label class="field"><span>Марка</span><input class="inp" name="make" id="f-make" type="text" maxlength="40" list="f-make-list" placeholder="Любая марка" autocomplete="off" autocapitalize="off" enterkeyhint="search"><datalist id="f-make-list"></datalist></label>
           <div class="two"><label class="field"><span>В сутки от, ₸</span><input class="inp" name="priceMin" type="number" inputmode="numeric" min="0" step="500"></label>
           <label class="field"><span>В сутки до, ₸</span><input class="inp" name="priceMax" type="number" inputmode="numeric" min="0" step="500"></label></div>
         </fieldset>
@@ -95,6 +95,6 @@
   </div>
 </footer>
 <script type="module" src="/assets/js/auth.js?v=e704b0949c"></script>
-<script type="module" src="/assets/js/cars.js?v=2e7bad664c"></script>
+<script type="module" src="/assets/js/cars.js?v=685e06a805"></script>
 </body>
 </html>

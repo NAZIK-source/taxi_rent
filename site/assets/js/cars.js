@@ -26,7 +26,7 @@ function writeForm(p) {
   for (const k of FLAGS) form.elements[k].checked = p[k] === 'true';
   sortEl.value = SORTS.includes(p.sort) ? p.sort : 'new';
   // Значение, которого нет в списке (например, устаревшая ссылка), не должно тихо исказить выдачу.
-  for (const k of ['city', 'make', 'taxiApp', 'yearMin']) if (form.elements[k].value !== (p[k] || '')) form.elements[k].value = '';
+  for (const k of ['city', 'taxiApp', 'yearMin']) if (form.elements[k].value !== (p[k] || '')) form.elements[k].value = '';
 }
 const urlParams = () => Object.fromEntries(new URLSearchParams(location.search));
 function pushUrl(p, replace) {
@@ -137,26 +137,50 @@ document.addEventListener('keydown', (e) => {
 matchMedia('(min-width: 980px)').addEventListener('change', () => { if (isDesktop()) { closeF(); adv.open = true; } });
 
 // ── старт: справочники из API, затем фильтры из URL ──
-// Автодополнение модели по справочнику (RU/EN, опечатки). Ошибки справочника не мешают вводу и фильтру.
+let catalogInit = () => {};
+// Автодополнение марки и модели по справочнику (RU/EN, опечатки). Ошибки справочника не мешают вводу и фильтру.
 {
-  const inp = form.elements.model, dl = $('f-model-list');
-  let timer = 0, seq = 0;
-  const suggest = async () => {
-    const my = ++seq;
+  const mkInp = form.elements.make, mkDl = $('f-make-list'), inp = form.elements.model, dl = $('f-model-list');
+  let tMk = 0, tMd = 0, sMk = 0, sMd = 0, prevMake = '';
+  let metaMakes = [];
+  const opt = (v, label) => h('option', { value: v }, label);
+  const showMeta = () => mkDl.replaceChildren(...metaMakes.map((m) => opt(m.make, `${m.n}`)));
+  const suggestMake = async () => {
+    const my = ++sMk;
+    if (!mkInp.value.trim()) return showMeta();
     try {
-      const mk = form.elements.make.value;
+      const r = await catalogSearch({ q: mkInp.value, kind: 'make', limit: 10 });
+      if (my !== sMk) return;
+      mkDl.replaceChildren(...(r.makes || []).map((m) => opt(m.name_en, m.name_ru && m.name_ru !== m.name_en ? m.name_ru : '')));
+    } catch { /* без подсказок */ }
+  };
+  const suggestModel = async () => {
+    const my = ++sMd;
+    try {
+      const mk = mkInp.value.trim();
       let slug;
       if (mk) slug = (await catalogSearch({ q: mk, kind: 'make', limit: 1 })).makes?.[0]?.slug;
       const r = await catalogSearch({ q: inp.value, kind: 'model', make: slug, limit: 10 });
-      if (my !== seq) return;
-      dl.replaceChildren(...(r.models || []).map((m) => h('option', { value: m.name_en }, [m.make_name, m.name_ru].filter(Boolean).join(' · '))));
+      if (my !== sMd) return;
+      dl.replaceChildren(...(r.models || []).map((m) => opt(m.name_en, [m.make_name, m.name_ru].filter(Boolean).join(' · '))));
     } catch { /* без подсказок */ }
   };
-  if (inp && dl) {
-    inp.setAttribute('list', 'f-model-list');
-    inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(suggest, 200); });
-    inp.addEventListener('focus', suggest);
-  }
+  // Подтверждение марки (выбор из списка / уход из поля): русское или неточное название → каноническое; смена марки сбрасывает модель.
+  const commitMake = async () => {
+    const v = mkInp.value.trim();
+    if (v) {
+      try { const m = (await catalogSearch({ q: v, kind: 'make', limit: 1 })).makes?.[0]; if (m && mkInp.value.trim() === v) mkInp.value = m.name_en; } catch { /* оставляем как набрано */ }
+    }
+    if (mkInp.value.trim().toLowerCase() !== prevMake.toLowerCase()) { inp.value = ''; dl.replaceChildren(); }
+    prevMake = mkInp.value.trim();
+  };
+  mkInp.addEventListener('input', () => { clearTimeout(tMk); tMk = setTimeout(suggestMake, 200); });
+  mkInp.addEventListener('focus', suggestMake);
+  mkInp.addEventListener('change', commitMake);
+  inp.setAttribute('list', 'f-model-list');
+  inp.addEventListener('input', () => { clearTimeout(tMd); tMd = setTimeout(suggestModel, 200); });
+  inp.addEventListener('focus', suggestModel);
+  catalogInit = (makes, initial) => { if (makes) metaMakes = makes; if (initial !== undefined) prevMake = initial; showMeta(); };
 }
 
 (async () => {
@@ -165,17 +189,12 @@ matchMedia('(min-width: 980px)').addEventListener('change', () => { if (isDeskto
   try {
     const meta = await getMeta();
     fillSelect($('f-city'), meta.cities.map((c) => ({ value: c.slug, label: c.name })), 'Все города');
-    fillSelect($('f-make'), meta.makes.map((m) => ({ value: m.make, label: `${m.make} (${m.n})` })), 'Все марки');
+    catalogInit(meta.makes);
     fillSelect($('f-app'), meta.taxiApps.map((a) => ({ value: a.id, label: a.name })), 'Любое');
   } catch {
-    fillSelect($('f-city'), [], 'Все города'); fillSelect($('f-make'), [], 'Все марки'); fillSelect($('f-app'), [], 'Любое');
+    fillSelect($('f-city'), [], 'Все города'); fillSelect($('f-app'), [], 'Любое');
   }
   const p = urlParams();
-  // Марка из ссылки может отсутствовать в списке (регистр/нет объявлений) — добавим её, чтобы фильтр не потерялся.
-  if (p.make) {
-    const o = [...form.elements.make.options].find((x) => x.value.toLowerCase() === p.make.toLowerCase());
-    if (o) p.make = o.value; else form.elements.make.append(h('option', { value: p.make }, p.make));
-  }
-  writeForm(p); badge(readForm());
+  writeForm(p); catalogInit(null, p.make || ''); badge(readForm());
   load();
 })();

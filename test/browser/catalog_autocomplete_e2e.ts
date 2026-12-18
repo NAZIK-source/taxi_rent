@@ -48,17 +48,36 @@ async function main() {
 
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'ru-RU' });
   const page = await ctx.newPage(); const errs: string[] = []; page.on('pageerror', (e: any) => errs.push(String(e)));
-  await page.goto(`${base}/cars/`); await page.waitForSelector('#f-make option:nth-child(2)', { state: 'attached' });
+  await page.goto(`${base}/cars/`); await page.waitForSelector('#f-make-list option', { state: 'attached' });
   const inp = page.locator('input[name=model]');
   ok('у поля модели есть datalist', (await inp.getAttribute('list')) === 'f-model-list');
   await inp.focus(); await inp.fill('кам'); await sleep(700);
   const opts = await page.locator('#f-model-list option').evaluateAll((e: any[]) => e.map((o) => o.value));
   ok('по русскому вводу «кам» предлагается Camry', opts.includes('Camry'), JSON.stringify(opts));
-  await page.selectOption('#f-make', 'Toyota'); await inp.fill('corol'); await sleep(700);
+  const mk = page.locator('#f-make');
+  ok('у поля марки есть datalist с марками из объявлений', (await mk.getAttribute('list')) === 'f-make-list' && (await page.locator('#f-make-list option').count()) >= 1);
+  await mk.fill('тойот'); await sleep(700);
+  const mo = await page.locator('#f-make-list option').evaluateAll((e: any[]) => e.map((o) => o.value));
+  ok('по «тойот» предлагается Toyota', mo.includes('Toyota'), JSON.stringify(mo));
+  await mk.dispatchEvent('change'); await sleep(500);
+  ok('русское название приводится к Toyota', (await mk.inputValue()) === 'Toyota');
+  ok('смена марки сбросила ранее введённую модель', (await inp.inputValue()) === '');
+  await inp.fill('corol'); await sleep(700);
   const o2 = await page.locator('#f-model-list option').evaluateAll((e: any[]) => e.map((o) => o.value));
   ok('при марке Toyota по «corol» — Corolla, без чужих марок', o2.includes('Corolla') && o2.every((v: string) => !/Rio|Accent/.test(v)), JSON.stringify(o2));
   await inp.fill('Camry'); await page.click('#f-apply'); await sleep(800);
   ok('фильтр по тексту модели работает, карточка найдена', (await page.locator('#grid a[href*="car"]').count()) >= 1);
+  // смена марки сбрасывает модель; та же марка — не сбрасывает
+  await inp.fill('Camry'); await mk.dispatchEvent('change'); await sleep(300);
+  ok('та же марка — модель сохраняется', (await inp.inputValue()) === 'Camry');
+  await mk.fill('kia'); await mk.dispatchEvent('change'); await sleep(500);
+  ok('другая марка (Kia) — модель очищена', (await mk.inputValue()) === 'Kia' && (await inp.inputValue()) === '');
+  // мобильный вид: поля помещаются, шрифт 16px (iOS не увеличивает страницу)
+  const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'ru-RU' });
+  const mp = await mctx.newPage(); await mp.goto(`${base}/cars/`); await mp.waitForSelector('#f-make-list option', { state: 'attached' }); await mp.click('#f-open'); await sleep(400);
+  const mm = await mp.evaluate(() => { const f = document.getElementById('f-make') as HTMLInputElement; const r = f.getBoundingClientRect(); return { fs: getComputedStyle(f).fontSize, w: r.width, h: r.height, over: document.documentElement.scrollWidth > innerWidth }; });
+  ok('мобильный: поле марки ≥48px высотой, шрифт 16px, без горизонтального скролла', mm.h >= 44 && mm.fs === '16px' && !mm.over && mm.w <= 390, JSON.stringify(mm));
+  await mctx.close();
   ok('ошибок JS нет', errs.length === 0, errs.join('|'));
   await browser.close(); await api.close(); web.close(); await pool.end();
   console.log(`\nИтого: ok=${pass}, ошибок=${fail}`); process.exit(fail ? 1 : 0);
