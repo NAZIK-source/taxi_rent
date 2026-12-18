@@ -2,7 +2,7 @@
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
 import { clearToasts, h, toast } from './ui.js?v=04e446a3fb';
 import { avatarEl } from './avatar.js?v=b9e25bc6ab';
-import { mountEmailFlow } from './emailflow.js?v=1c7fff86e3';
+import { mountEmailFlow } from './emailflow.js?v=6d29deface';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
@@ -18,7 +18,7 @@ async function call(method, path, { signal } = {}) {
 const postJson = (path, o) => call('POST', path, o);
 
 // ───── состояние сессии ─────
-export const auth = { status: hasHint() ? 'loading' : 'anon', user: null };      // loading | anon | auth
+export const auth = { status: hasHint() ? 'loading' : 'anon', user: null, unsure: false };      // loading | anon | auth
 const listeners = new Set();
 export const onAuth = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 const bc = typeof BroadcastChannel === 'function' ? new BroadcastChannel('taxirent-auth') : null;
@@ -27,6 +27,8 @@ function setState(status, user = null, fromPeer = false) {
   const changed = auth.status !== status;
   if (status !== 'loading') { const key = status === 'auth' && user ? 'u:' + user.sid : 'anon'; if (seenKey !== null && seenKey !== key) clearToasts(); seenKey = key; }     // другой аккаунт или выход: чужие уведомления не остаются
   auth.status = status; auth.user = user;
+  if (status === 'auth' || !hasHint()) auth.unsure = false;
+  guardBotLinks();
   renderHeader(); listeners.forEach((fn) => fn(auth));
   contactGate();
   if (changed && !fromPeer && bc && status !== 'loading') bc.postMessage(status);
@@ -45,10 +47,11 @@ export function checkSession(force = false) {
   checking = (async () => {
     if (!hasHint()) { setState('anon'); return auth; }
     let r = await call('GET', '/api/web/session');
-    if (r.net) { if (auth.status === 'loading') setState('anon'); return auth; }
+    if (r.net || r.status >= 500 || r.status === 429) { auth.unsure = true; if (auth.status === 'loading') setState('anon'); else guardBotLinks(); return auth; }   // проверка не удалась: не считаем пользователя гостем
     if (r.status === 200 && !r.data.authenticated) {
       if (await refreshOnce()) r = await call('GET', '/api/web/session');
     }
+    auth.unsure = false;
     if (r.status === 200 && r.data.authenticated) setState('auth', r.data.user); else setState('anon');
     return auth;
   })().finally(() => { checking = null; });
@@ -294,7 +297,7 @@ export function openLinkDialog(kind, onDone, opts = {}) {
     checkSession(true); if (onDone) onDone();
     t.textContent = 'Telegram подключён';
     body.replaceChildren(h('p', { class: 'modal-p' }, 'Теперь объявления, размещённые через бота, появятся в этом же кабинете. Можно продолжить размещение.'),
-      h('a', { class: 'btn btn-y btn-block', href: BOT_URL, target: '_blank', rel: 'noopener', 'data-autofocus': '', 'data-place-continue': '', onclick: () => setTimeout(closeLinkDialog, 0) }, 'Продолжить размещение'),
+      h('a', { class: 'btn btn-y btn-block', href: BOT_URL, target: '_blank', rel: 'noopener', 'data-autofocus': '', 'data-place-continue': '', 'data-keep-href': '', onclick: () => setTimeout(closeLinkDialog, 0) }, 'Продолжить размещение'),
       h('button', { class: 'btn btn-line btn-block', type: 'button', onclick: () => closeLinkDialog() }, 'Закрыть'));
     body.querySelector('[data-autofocus]').focus();
   };
@@ -348,26 +351,60 @@ async function linkTelegram(body, dlg, fin) {
   timer = setTimeout(poll, step);
 }
 
-// ───── кнопки «Разместить авто» и ссылки на бота: пользователь только с почтой сначала подключает Telegram ─────
-// Иначе обычный /start в боте создал бы второго владельца. Гость и пользователь с Telegram идут по ссылке как раньше.
-document.addEventListener('click', (e) => {
-  if (e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
-  const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-  if (!a || a.getAttribute('href').replace(/\/$/, '') !== BOT_URL || a.hasAttribute('data-place-continue')) return;
-  const emailOnly = () => auth.status === 'auth' && auth.user && auth.user.has_telegram === false;
-  if (auth.status === 'loading') {
-    e.preventDefault();
-    checkSession().then(() => { if (emailOnly()) openLinkDialog('telegram', null, { place: true }); else if (!window.open(BOT_URL, '_blank', 'noopener')) location.href = BOT_URL; });
-    return;
+// ───── ссылки на бота: пользователь только с почтой не получает прямой адрес бота ─────
+// Обычный /start в боте при ещё не привязанном Telegram создал бы второго владельца. Поэтому, пока вход пользователя не подтверждён
+// (загрузка, ошибка проверки) и пока он вошёл только по почте, у ВСЕХ ссылок на бота href заменён на внутреннюю страницу сайта
+// (Ctrl/Cmd+click, средняя кнопка, «открыть в новой вкладке», копирование адреса и перетаскивание не ведут в бот).
+// Гость и пользователь с привязанным Telegram получают обычную ссылку.
+const norm = (u) => String(u || '').replace(/\/$/, '');
+const PLACE = '/account/?place=1';
+const emailOnly = () => auth.status === 'auth' && !!auth.user && auth.user.has_telegram === false;
+const botLocked = () => auth.status === 'loading' || auth.unsure || emailOnly();
+function guardBotLinks() {
+  const lock = botLocked();
+  for (const a of document.querySelectorAll('a[href], a[data-bot-href]')) {
+    if (a.hasAttribute('data-keep-href')) continue;
+    const orig = a.getAttribute('data-bot-href'); const cur = orig || a.getAttribute('href');
+    if (norm(cur) !== BOT_URL) continue;
+    if (lock) { if (!orig) a.setAttribute('data-bot-href', cur); if (a.getAttribute('href') !== PLACE) a.setAttribute('href', PLACE); }
+    else if (orig) { a.setAttribute('href', orig); a.removeAttribute('data-bot-href'); }
   }
-  if (emailOnly()) { e.preventDefault(); openLinkDialog('telegram', null, { place: true }); }
+}
+let guardQueued = false;
+const guardSoon = () => { if (guardQueued) return; guardQueued = true; queueMicrotask(() => { guardQueued = false; guardBotLinks(); }); };
+if (typeof MutationObserver === 'function') new MutationObserver(guardSoon).observe(document.documentElement, { childList: true, subtree: true });   // динамические карточки, шапка, меню
+guardBotLinks();
+window.addEventListener('online', () => { if (auth.unsure) checkSession(true); });
+const goBot = () => { if (!window.open(BOT_URL, '_blank', 'noopener')) location.href = BOT_URL; };
+function afterCheck(fallbackUrl) {
+  if (auth.unsure || (auth.status === 'loading')) { toast('Не удалось проверить вход. Проверьте соединение и повторите.', 'error'); return; }      // при ошибке проверки в бот не отправляем
+  if (auth.user && auth.user.registration === 'pending') return;
+  if (emailOnly()) openLinkDialog('telegram', null, { place: true }); else if (fallbackUrl) fallbackUrl();
+}
+document.addEventListener('click', (e) => {
+  if (e.defaultPrevented || e.button > 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+  if (!a || a.hasAttribute('data-keep-href')) return;
+  const isBot = norm(a.getAttribute('data-bot-href') || a.getAttribute('href')) === BOT_URL;
+  if (!isBot) return;
+  if (!botLocked()) return;                                   // гость и связанный пользователь: обычная ссылка
+  e.preventDefault();
+  if (emailOnly()) { openLinkDialog('telegram', null, { place: true }); return; }
+  checkSession(true).then(() => afterCheck(goBot));           // загрузка/ошибка: сначала проверка сессии
 }, true);
+// Переход по внутренней ссылке (новая вкладка, Ctrl+click): проверяем сессию при открытии.
+async function placeEntry() {
+  if (!/[?&]place=1(?:&|$)/.test(location.search)) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  await checkSession(true);
+  afterCheck(() => location.replace(BOT_URL));
+}
 
 // ───── запуск ─────
 function init() {
   renderHeader();
   document.querySelectorAll('[data-login]').forEach((b) => b.addEventListener('click', () => openLogin()));
-  checkSession();
+  checkSession().then(placeEntry);
   window.addEventListener('pageshow', (e) => { if (e.persisted) { setState('loading'); checkSession(true); } });   // «назад» из bfcache: приватные данные не показываются без проверки
 }
 init();

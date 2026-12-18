@@ -71,7 +71,7 @@ export function mountEmailFlow(box, o) {
     const e = err(), inp = h('input', { id: 'em-code', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]*', maxlength: '12', class: 'em-code', 'aria-label': 'Код из письма', placeholder: '000000', 'data-autofocus': '' });
     const life = h('p', { class: 'modal-note' }), resend = h('button', { class: 'btn btn-line btn-block', type: 'button' });
     let busy = false;
-    const tick = () => { life.textContent = left > 0 ? `Код действует ещё ${clock(left)}` : 'Срок действия кода истёк'; resend.disabled = wait > 0; resend.textContent = wait > 0 ? `Отправить ещё раз через ${wait} с` : 'Отправить ещё раз'; };
+    const tick = () => { life.textContent = left > 0 ? `Код действует ещё ${clock(left)}` : 'Срок действия кода истёк'; resend.disabled = wait > 0; resend.textContent = wait > 0 ? `Повторить через ${wait} с` : 'Отправить ещё раз'; };
     const verify = async () => {
       const code = inp.value.replace(/\D/g, '').slice(0, 6); if (busy || code.length !== 6) return; busy = true; e.hidden = true; inp.disabled = true;
       const r = await post(`/api/web/auth/email/${encodeURIComponent(id)}/verify`, { code });
