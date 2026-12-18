@@ -78,9 +78,10 @@ function loginMethods() {
   const p = S.profile; const tg = p.providers.includes('telegram'), em = p.providers.includes('email');
   const can = p.can_link || {};
   const row = (name, state, btn) => h('div', { class: 'cab-login-row' }, h('div', {}, h('b', {}, name), ' ', h('span', {}, state)), btn);
-  return h('details', { class: 'cab-login', open: S.loginOpen ? '' : null, ontoggle: (e) => { S.loginOpen = e.target.open; } }, h('summary', {}, 'Способы входа: ', loginNames(p)),
+  const open = S.loginOpen !== undefined && S.loginOpen !== null ? S.loginOpen : !!((!tg && can.telegram) || (!em && can.email));   // пока есть что подключить — раздел раскрыт; выбор пользователя запоминается
+  return h('details', { class: 'cab-login', open: open ? '' : null, ontoggle: (e) => { S.loginOpen = e.target.open; } }, h('summary', {}, 'Способы входа: ', loginNames(p)),
     row('Telegram', tg ? 'подключён' : 'не подключён', !tg && can.telegram ? h('button', { class: 'btn btn-line btn-sm', type: 'button', 'data-link-tg': '', onclick: () => openLinkDialog('telegram', reloadProfile) }, 'Подключить Telegram') : null),
-    row('Электронная почта', em ? (p.email_masked || 'подключена') : 'не подключена', !em && can.email ? h('button', { class: 'btn btn-line btn-sm', type: 'button', 'data-link-email': '', onclick: () => openLinkDialog('email', reloadProfile) }, 'Добавить почту') : null),
+    row('Электронная почта', em ? (p.email_masked || 'подключена') : can.email ? 'не подключена' : 'сейчас недоступна', !em && can.email ? h('button', { class: 'btn btn-line btn-sm', type: 'button', 'data-link-email': '', onclick: () => openLinkDialog('email', reloadProfile) }, 'Подключить') : null),
     row('Контактный телефон', p.contact_phone || p.phone || 'не указан', null),
     h('p', { class: 'cab-help' }, 'Контактный телефон нужен для связи и не используется для входа. Любой способ входа ведёт в один и тот же аккаунт с вашими объявлениями.'));
 }

@@ -143,7 +143,7 @@ async function main() {
     ok('контакт принят: кабинет открыт, окна нет', !(await page.$('.modal-lock')));
     const uid = (await q<{ user_id: number }>(`SELECT user_id FROM auth_identities WHERE provider='email' AND provider_uid=$1`, [email]))[0].user_id;
     ok('номер сохранён отдельно, в users.phone и привязки не попал', (await q('SELECT phone FROM user_contacts WHERE user_id=$1', [uid]))[0].phone === '+77012345678' && (await q('SELECT phone FROM users WHERE id=$1', [uid]))[0].phone === null);
-    ok('«Способы входа» свёрнуты и не оттесняют объявления', (await page.getAttribute('.cab-login', 'open')) === null); await page.click('.cab-login summary');
+    ok('«Способы входа» раскрыты, пока есть что подключить', (await page.getAttribute('.cab-login', 'open')) !== null);
     const prof = await text(page, '.cab-login');
     ok('«Способы входа»: Telegram не подключён, почта подключена, контакт отдельно', /Telegram не подключён/.test(prof) && /p\*+@example\.com/.test(prof) && /Контактный телефон \+77012345678/.test(prof) && (await text(page, '.acc-login')).includes('почта'));
     ok('есть кнопка «Подключить Telegram»', !!(await page.$('[data-link-tg]')));
@@ -230,7 +230,7 @@ async function main() {
     const before = await cards(page);
     ok('у владельца есть объявление', before.length === 1 && before[0] === String(carId));
     ok('Telegram подключён, кнопки «Подключить Telegram» нет', !(await page.$('[data-link-tg]')) && /Telegram подключён/.test(await text(page, '.cab-login')));
-    await page.click('.cab-login summary'); const oe = newMail(); await page.click('[data-link-email]'); await page.waitForSelector('#em-in'); await S('6-link-email');
+    ok('«Способы входа» раскрыты: почта подключаема, кнопка «Подключить»', (await page.getAttribute('.cab-login', 'open')) !== null && /Подключить/.test(await text(page, '[data-link-email]'))); const oe = newMail(); await page.click('[data-link-email]'); await page.waitForSelector('#em-in'); await S('6-link-email');
     await page.fill('#em-in', oe); await page.click('.em-form .btn-y'); await page.waitForSelector('#em-code'); await page.fill('#em-code', codeOf(oe));
     await page.waitForFunction(() => !document.querySelector('.modal-ov') && /почта/.test(document.querySelector('.acc-login')?.textContent || ''), null, { timeout: 15000 });
     ok('почта привязана к тому же аккаунту, окно закрылось', /Электронная почта\s+p\*+@example\.com/.test(await text(page, '.cab-login')) && !(await page.$('[data-link-email]')));
