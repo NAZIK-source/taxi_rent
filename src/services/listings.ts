@@ -7,6 +7,7 @@ import { recordFirstListingLandlord } from './userRoles.js';
 import { UserBlockedError } from './authErrors.js';
 import { enqueueChannelSync } from './channelQueue.js';
 import { photoLimit, PhotoLimitError } from './photoLimit.js';
+import { createCatalogRequest, resolveCatalog, resolveMakeText, resolveModelText } from './carCatalog.js';
 export { FREE_PHOTO_LIMIT, photoLimit, PhotoLimitError } from './photoLimit.js';
 export { UserBlockedError };
 
@@ -76,6 +77,8 @@ export const NewCarListing = z.object({
   description: z.string().max(2000).optional(),
   contactPhone: z.string().max(30).optional(),
   contactTelegram: z.string().max(40).optional(),
+  makeId: z.number().int().positive().optional(),     // справочник: подсказка клиента, проверяется на сервере
+  modelId: z.number().int().positive().optional(),
 }).refine((d) => d.priceDay || d.priceWeek || d.priceMonth, { message: 'Укажите хотя бы одну цену' });
 export type NewCarListingInput = z.input<typeof NewCarListing>;
 
@@ -93,8 +96,8 @@ export class ClaimLostError extends Error { constructor() { super('claim lost');
 /** Новое объявление всегда попадает на модерацию (status = pending). */
 export async function createCarListingEx(ownerId: number, raw: NewCarListingInput, opts: CreateOptions = {}): Promise<{ id: number; created: boolean }> {
   const d = NewCarListing.parse(raw);
-  const make = normalizeName(d.make);
-  const model = normalizeName(d.model);
+  let make = normalizeName(d.make);
+  let model = normalizeName(d.model);
   const key = opts.idempotencyKey ?? null;
   if ((opts.photoFileIds ?? []).length > photoLimit()) throw new PhotoLimitError(photoLimit());   // серверная проверка лимита: ничего не обрезаем молча
   return withTx(async (tx) => {
@@ -106,6 +109,10 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
     const city = (await tx.query('SELECT id FROM cities WHERE slug=$1', [d.citySlug])).rows[0];
     if (!city) throw new Error('Неизвестный город');
     const cat = (await tx.query(`SELECT id FROM categories WHERE slug='cars'`)).rows[0];
+    // Справочник: распознанные марка/модель сохраняются в каноническом виде и со ссылками; нераспознанное остаётся текстом + заявка модератору.
+    const cat2 = await resolveCatalog(tx, d.make, d.model, { makeId: d.makeId, modelId: d.modelId });
+    if (cat2.make) make = cat2.make;
+    if (cat2.model) model = cat2.model;
     const slug = [slugify(make), slugify(model), d.year].filter(Boolean).join('-');
     const ins = (await tx.query(
       `INSERT INTO listings (owner_id, category_id, city_id, title, description, price_day, price_week, price_month, deposit,
@@ -124,9 +131,10 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
     }
     const id = ins.id as number;
     await tx.query(
-      `INSERT INTO car_attrs (listing_id, make, model, year, gearbox, fuel, car_class) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [id, make, model, d.year, d.gearbox ?? null, d.fuel ?? null, d.carClass ?? null],
+      `INSERT INTO car_attrs (listing_id, make, model, year, gearbox, fuel, car_class, make_id, model_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [id, make, model, d.year, d.gearbox ?? null, d.fuel ?? null, d.carClass ?? null, cat2.makeId, cat2.modelId],
     );
+    if (!cat2.modelId) await createCatalogRequest(tx, { listingId: id, userId: ownerId, makeText: make, modelText: model, makeId: cat2.makeId });
     await tx.query('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)',
       [id, d.priceDay ?? null, d.priceWeek ?? null, d.priceMonth ?? null]);
     await tx.query('INSERT INTO listing_sources (listing_id, kind) VALUES ($1,$2)', [id, opts.source ?? 'bot']);
@@ -284,6 +292,8 @@ export const SearchParams = z.object({
   city: z.string().optional(),
   make: z.string().optional(),
   model: z.string().optional(),
+  makeId: z.coerce.number().int().positive().optional(),       // справочник; текстовые make/model работают как раньше
+  modelId: z.coerce.number().int().positive().optional(),
   priceMin: z.coerce.number().int().min(0).optional(),
   priceMax: z.coerce.number().int().min(0).optional(),          // цена за сутки
   priceWeekMax: z.coerce.number().int().min(0).optional(),
@@ -312,8 +322,20 @@ export async function searchListings(raw: unknown) {
   const add = (sql: string, v: unknown) => { args.push(v); where.push(sql.replace('?', `$${args.length}`)); };
 
   if (p.city) add('c.slug = ?', p.city);
-  if (p.make) add('lower(a.make) = lower(?)', p.make);
-  if (p.model) add(`a.model ILIKE ? ESCAPE '\\'`, `%${likeEscape(p.model)}%`);
+  // Марка/модель: справочный id ИЛИ прежнее текстовое совпадение (старые объявления без привязки находятся как раньше).
+  let mk: number | null = p.makeId ?? null;
+  if (p.make) {
+    const rm = await resolveMakeText(p.make);
+    if (!mk) mk = rm?.id ?? null;
+    if (mk) { args.push(mk, p.make, rm?.name_en ?? p.make); where.push(`(a.make_id = $${args.length - 2} OR lower(a.make) = lower($${args.length - 1}) OR lower(a.make) = lower($${args.length}))`); }
+    else add('lower(a.make) = lower(?)', p.make);
+  } else if (mk) add('a.make_id = ?', mk);
+  let md: number | null = p.modelId ?? null;
+  if (p.model) {
+    if (!md && mk) md = (await resolveModelText(mk, p.model))?.id ?? null;
+    if (md) { args.push(md, `%${likeEscape(p.model)}%`); where.push(`(a.model_id = $${args.length - 1} OR a.model ILIKE $${args.length} ESCAPE '\\')`); }
+    else add(`a.model ILIKE ? ESCAPE '\\'`, `%${likeEscape(p.model)}%`);
+  } else if (md) add('a.model_id = ?', md);
   if (p.priceMin !== undefined) add('l.price_day >= ?', p.priceMin);
   if (p.priceMax !== undefined) add('l.price_day <= ?', p.priceMax);
   if (p.priceWeekMax !== undefined) add('l.price_week <= ?', p.priceWeekMax);

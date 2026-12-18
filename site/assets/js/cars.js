@@ -1,6 +1,6 @@
-import { getListings, getMeta } from './api.js?v=e06275c491';
+import { catalogSearch, getListings, getMeta } from './api.js?v=b6c557f305';
 import { PAGE_SIZE } from './config.js?v=2e2cbf29eb';
-import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, skeletons } from './ui.js?v=b514ad9e05';
+import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, skeletons } from './ui.js?v=cb6d59136a';
 
 initChrome();
 
@@ -137,6 +137,28 @@ document.addEventListener('keydown', (e) => {
 matchMedia('(min-width: 980px)').addEventListener('change', () => { if (isDesktop()) { closeF(); adv.open = true; } });
 
 // ── старт: справочники из API, затем фильтры из URL ──
+// Автодополнение модели по справочнику (RU/EN, опечатки). Ошибки справочника не мешают вводу и фильтру.
+{
+  const inp = form.elements.model, dl = $('f-model-list');
+  let timer = 0, seq = 0;
+  const suggest = async () => {
+    const my = ++seq;
+    try {
+      const mk = form.elements.make.value;
+      let slug;
+      if (mk) slug = (await catalogSearch({ q: mk, kind: 'make', limit: 1 })).makes?.[0]?.slug;
+      const r = await catalogSearch({ q: inp.value, kind: 'model', make: slug, limit: 10 });
+      if (my !== seq) return;
+      dl.replaceChildren(...(r.models || []).map((m) => h('option', { value: m.name_en }, [m.make_name, m.name_ru].filter(Boolean).join(' · '))));
+    } catch { /* без подсказок */ }
+  };
+  if (inp && dl) {
+    inp.setAttribute('list', 'f-model-list');
+    inp.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(suggest, 200); });
+    inp.addEventListener('focus', suggest);
+  }
+}
+
 (async () => {
   const yr = new Date().getFullYear();
   fillSelect($('f-year'), Array.from({ length: 16 }, (_, i) => ({ value: yr - i, label: `${yr - i} и новее` })), 'Любой');

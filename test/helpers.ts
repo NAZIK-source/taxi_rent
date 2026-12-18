@@ -7,7 +7,7 @@ import { createAdminToken } from '../src/services/adminAuth.js';
 export async function resetDb() {
   await migrate();
   const tables = await q<{ tablename: string }>(
-    `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT IN ('schema_migrations','categories','cities')`,
+    `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT IN ('schema_migrations','categories','cities','car_makes','car_models','car_search_terms')`,
   );
   await pool.query(`TRUNCATE ${tables.map((t) => `"${t.tablename}"`).join(', ')} RESTART IDENTITY CASCADE`);
 }

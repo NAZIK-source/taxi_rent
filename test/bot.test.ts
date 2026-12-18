@@ -102,3 +102,41 @@ test('произвольный текст вне диалога → бот от�
   await send(text(5001, 'привет, как дела'));
   assert.ok(to(5001).length > n);
 });
+
+test('справочник: точное совпадение — сразу, неточное — кнопки, неизвестное — свободный текст; устаревшая кнопка ничего не меняет', async () => {
+  const id = 1101;
+  await send(cmd(id, '/start'));
+  await send({ update_id: uid++, message: { message_id: msgId++, date: 0, chat: chat(id), from: from(id), contact: { phone_number: '77001101101', first_name: 'U', user_id: id } } });
+  await send(text(id, '➕ Добавить авто'));
+  const st = async () => (await q(`SELECT step, data FROM bot_state WHERE tg_id=$1`, [id]))[0];
+  // неточный ввод → кнопки, шаг остаётся
+  await send(text(id, 'тойот'));
+  let s = await st();
+  assert.equal(s.step, 'make');
+  const kbm = JSON.stringify(to(id, 'sendMessage').at(-1)!.payload.reply_markup);
+  assert.match(kbm, /cmk:\d+:/); assert.match(kbm, /cmk:0:/);
+  const mkId = (await q<{ id: number }>(`SELECT id FROM car_makes WHERE slug='toyota'`))[0].id;
+  await send(cb(id, `cmk:${mkId}:${s.data.draftId}`));
+  s = await st();
+  assert.equal(s.step, 'model'); assert.equal(s.data.make, 'Toyota'); assert.equal(s.data.makeId, mkId);
+  // повторное нажатие той же кнопки — устарело, ничего не меняется
+  await send(cb(id, `cmk:0:${s.data.draftId}`));
+  assert.equal((await st()).data.make, 'Toyota');
+  // точная модель (русское имя) → сразу дальше, канонически
+  await send(text(id, 'камри'));
+  s = await st();
+  assert.equal(s.step, 'year'); assert.equal(s.data.model, 'Camry'); assert.ok(s.data.modelId);
+});
+
+test('справочник: неизвестная марка и модель остаются свободным текстом, мастер не ломается', async () => {
+  const id = 1102;
+  await send(cmd(id, '/start'));
+  await send({ update_id: uid++, message: { message_id: msgId++, date: 0, chat: chat(id), from: from(id), contact: { phone_number: '77001101102', first_name: 'U', user_id: id } } });
+  await send(text(id, '➕ Добавить авто'));
+  await send(text(id, 'Qwxzy'));
+  const s = (await q(`SELECT step, data FROM bot_state WHERE tg_id=$1`, [id]))[0];
+  assert.equal(s.step, 'model'); assert.equal(s.data.make, 'Qwxzy'); assert.equal(s.data.makeId, undefined);
+  await send(text(id, 'Model1'));
+  const s2 = (await q(`SELECT step, data FROM bot_state WHERE tg_id=$1`, [id]))[0];
+  assert.equal(s2.step, 'year'); assert.equal(s2.data.model, 'Model1');
+});

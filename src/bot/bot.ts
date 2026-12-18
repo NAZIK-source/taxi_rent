@@ -18,6 +18,7 @@ import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
 import { addDraftPhoto, albumCounters, adoptFallback, albumTuning, claimAlbumFallback, claimAlbumSend, markAlbumShown, finishPhotos, releaseAlbumSend, setAlbumMessage } from '../services/draftPhotos.js';
 import { advanceStep, toggleOpt } from '../services/wizard.js';
+import { resolveMakeText, resolveModelText, searchCatalog } from '../services/carCatalog.js';
 import { cityKb, fuelKb, FUELS, gearKb, GEARS, optsKb, photoKb } from './wizardKb.js';
 import { activeDraftStep, claimPriceInput, restorePriceInput } from '../services/botState.js';
 import { albumText, photoAddedText, photoOverLimitText, photoPromptText, SKIP_LABEL, SKIP_LABELS } from './photoTexts.js';
@@ -340,11 +341,42 @@ export function createBot(token: string) {
     if (st.step === 'opts') return ctx.reply('Отметьте подходящие условия, затем «Дальше»:', { reply_markup: optsKb(d, d.draftId) });
   }
 
+  // Сбой справочника не должен ломать мастер: тогда работаем как раньше, со свободным текстом.
+  const safeCatalog = async <T>(f: () => Promise<T>): Promise<T | null> => { try { return await f(); } catch (e) { console.error('catalog', safeErr(e)); return null; } };
+
   // Кнопки прежней версии (без draftId): ничего не меняют; актуальный вопрос показывается заново с новыми кнопками.
   bot.callbackQuery([/^(gear|city|fuel):[\w.-]+$/, /^opt:(done|nodp|buyout|delivery|app:\w+)$/], async (ctx) => {
     await ack(ctx, 'Кнопка устарела. Показываю актуальный вопрос.');
     const st = await getState(ctx.from.id);
     if (st) await safe('wizard.reask', () => reask(ctx, st));
+  });
+
+  // Выбор марки/модели из справочника. 0 = оставить текст пользователя. Переход атомарный (как у остальных кнопок мастера).
+  bot.callbackQuery(/^cmk:(\d+):([\w-]{1,50})$/, async (ctx) => {
+    const [, idS, draftId] = ctx.match as unknown as [string, string, string];
+    const uid = ctx.from.id;
+    const mk = idS === '0' ? null : (await q<{ id: number; slug: string; name_en: string }>('SELECT id, slug, name_en FROM car_makes WHERE id=$1 AND is_active', [Number(idS)]))[0];
+    if (idS !== '0' && !mk) return void (await ack(ctx, 'Марка не найдена.'));
+    const d = await advanceStep(uid, draftId, 'make', 'model', (x) => {
+      if (mk) { x.make = mk.name_en; x.makeId = mk.id; x.makeSlug = mk.slug; } else { x.make = x.pendingMake; delete x.makeId; delete x.makeSlug; }
+      delete x.pendingMake; delete x.modelId;
+    });
+    if (!d) return void (await ack(ctx, 'Кнопка устарела.'));
+    await ack(ctx);
+    await safe('wizard.catalog', async () => { await dropKeyboard(ctx); await ctx.reply('Модель? Например: Camry'); });
+  });
+  bot.callbackQuery(/^cmo:(\d+):([\w-]{1,50})$/, async (ctx) => {
+    const [, idS, draftId] = ctx.match as unknown as [string, string, string];
+    const uid = ctx.from.id;
+    const row = (await q<{ id: number; name_en: string; make_id: number }>('SELECT id, name_en, make_id FROM car_models WHERE id=$1 AND is_active', [Number(idS)]))[0];
+    if (idS !== '0' && !row) return void (await ack(ctx, 'Модель не найдена.'));
+    const d = await advanceStep(uid, draftId, 'model', 'year', (x) => {
+      if (row && x.makeId === row.make_id) { x.model = row.name_en; x.modelId = row.id; } else { x.model = x.pendingModel; delete x.modelId; }
+      delete x.pendingModel;
+    });
+    if (!d) return void (await ack(ctx, 'Кнопка устарела.'));
+    await ack(ctx);
+    await safe('wizard.catalog', async () => { await dropKeyboard(ctx); await ctx.reply('Год выпуска? Например: 2021'); });
   });
 
   bot.callbackQuery(/^(city|gear|fuel):([\w.-]+):([\w-]{1,50})$/, async (ctx) => {
@@ -613,7 +645,7 @@ export function createBot(token: string) {
     let res: { id: number; created: boolean };
     try {
       res = await createCarListingEx(u.id, {
-        make: draft.make, model: draft.model, year: draft.year, citySlug: draft.citySlug ?? 'almaty',
+        make: draft.make, model: draft.model, makeId: draft.makeId, modelId: draft.modelId, year: draft.year, citySlug: draft.citySlug ?? 'almaty',
         priceDay: draft.priceDay || undefined, priceWeek: draft.priceWeek || undefined, deposit: draft.deposit ?? 0,
         gearbox: draft.gearbox, fuel: draft.fuel, taxiApps: draft.apps ?? [], noDownpayment: !!draft.nodp, buyout: !!draft.buyout,
         delivery: !!draft.delivery, fleetTerms: draft.terms, contactPhone: u.phone ?? undefined, contactTelegram: ctx.from.username,
@@ -650,8 +682,36 @@ export function createBot(token: string) {
     const next = async (step: string, prompt: string, extra?: any) => { await setState(ctx.from.id, step, d); await ctx.reply(prompt, extra); };
 
     switch (st.step) {
-      case 'make': d.make = text; return next('model', 'Модель? Например: Camry');
-      case 'model': d.model = text; return next('year', 'Год выпуска? Например: 2021');
+      case 'make': {
+        delete d.makeId; delete d.modelId; delete d.makeSlug;
+        const ex = await safeCatalog(() => resolveMakeText(text));
+        if (ex) { d.make = ex.name_en; d.makeId = ex.id; d.makeSlug = ex.slug; return next('model', 'Модель? Например: Camry'); }
+        const hits = (await safeCatalog(() => searchCatalog({ q: text, kind: 'make', limit: 5 })))?.makes ?? [];
+        if (hits.length) {
+          d.pendingMake = text; await setState(ctx.from.id, 'make', d);
+          const kb = new InlineKeyboard();
+          for (const h of hits) kb.text(h.name_ru && h.name_ru !== h.name_en ? `${h.name_en} / ${h.name_ru}` : h.name_en, `cmk:${h.id}:${d.draftId}`).row();
+          kb.text(`Оставить «${text.slice(0, 30)}»`, `cmk:0:${d.draftId}`);
+          return ctx.reply('Выберите марку из списка или оставьте как написали:', { reply_markup: kb });
+        }
+        d.make = text; return next('model', 'Модель? Например: Camry');
+      }
+      case 'model': {
+        delete d.modelId;
+        if (d.makeSlug) {
+          const ex = d.makeId ? await safeCatalog(() => resolveModelText(d.makeId, text)) : null;
+          if (ex) { d.model = ex.name_en; d.modelId = ex.id; return next('year', 'Год выпуска? Например: 2021'); }
+          const hits = (await safeCatalog(() => searchCatalog({ q: text, kind: 'model', makeSlug: d.makeSlug, limit: 5 })))?.models ?? [];
+          if (hits.length) {
+            d.pendingModel = text; await setState(ctx.from.id, 'model', d);
+            const kb = new InlineKeyboard();
+            for (const h of hits) kb.text(h.name_ru && h.name_ru !== h.name_en ? `${h.name_en} / ${h.name_ru}` : h.name_en, `cmo:${h.id}:${d.draftId}`).row();
+            kb.text(`Оставить «${text.slice(0, 30)}»`, `cmo:0:${d.draftId}`);
+            return ctx.reply('Выберите модель из списка или оставьте как написали:', { reply_markup: kb });
+          }
+        }
+        d.model = text; return next('year', 'Год выпуска? Например: 2021');
+      }
       case 'year': {
         const y = Number(text);
         if (!Number.isInteger(y) || y < 1990 || y > new Date().getFullYear() + 1) return ctx.reply('Введите год цифрами, например 2021');

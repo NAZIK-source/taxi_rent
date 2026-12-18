@@ -12,6 +12,7 @@ import {
 } from '../services/listings.js';
 import { approveListing, blockListing, blockUser, getStats, listAudit, listPending, rejectListing, retryChannelJob, unblockUser } from '../services/moderation.js';
 import { listJobs } from '../services/channelQueue.js';
+import { approveCatalogRequest, listCatalogRequests, listMakes, listModels, rejectCatalogRequest, searchCatalog } from '../services/carCatalog.js';
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
@@ -90,6 +91,16 @@ export function buildServer(bot?: Bot) {
       catch { return reply.code(503).send({ ok: false, db: false }); }
     });
     pub.get('/api/meta', async () => getMeta());
+    // Единый справочник марок и моделей (сайт, бот, будущие Android/iOS). Идентификатор slug стабилен.
+    pub.get('/api/catalog/makes', async () => ({ items: await listMakes() }));
+    pub.get('/api/catalog/makes/:slug/models', async (req, reply) => {
+      const items = await listModels(z.string().min(1).max(60).parse((req.params as any).slug));
+      return items ? { items } : reply.code(404).send({ error: 'Марка не найдена' });
+    });
+    pub.get('/api/catalog/search', lim(120, '1 minute'), async (req) => {
+      const o = z.object({ q: z.string().max(60).default(''), kind: z.enum(['make', 'model', 'all']).default('all'), make: z.string().max(60).optional(), limit: z.coerce.number().int().min(1).max(20).default(8) }).parse(req.query);
+      return searchCatalog({ q: o.q, kind: o.kind, makeSlug: o.make, limit: o.limit });
+    });
 
     pub.get('/api/listings', async (req) => {
       const r = await searchListings(req.query);
@@ -157,6 +168,15 @@ export function buildServer(bot?: Bot) {
     admin.post('/api/admin/channel-jobs/:id/retry', ADMIN, async (req, reply) =>
       (await retryChannelJob(idOf(req), adminId(req))) ? { ok: true } : notFound(reply, 'Нет упавшей задачи'));
 
+    admin.get('/api/admin/catalog/requests', STAFF, async (req) => ({ items: await listCatalogRequests(z.enum(['pending', 'approved', 'rejected']).default('pending').parse((req.query as any)?.status)) }));
+    admin.post('/api/admin/catalog/requests/:id/approve', STAFF, async (req, reply) => {
+      const b = z.object({ makeId: z.number().int().positive().optional(), makeNameEn: z.string().trim().min(1).max(40).optional(), makeNameRu: z.string().trim().max(40).optional(),
+        modelNameEn: z.string().trim().min(1).max(40).optional(), modelNameRu: z.string().trim().max(40).optional() }).parse(req.body ?? {});
+      const r = await approveCatalogRequest(idOf(req), adminId(req), b);
+      return r ? { ok: true, ...r } : notFound(reply, 'Заявка не найдена или уже обработана');
+    });
+    admin.post('/api/admin/catalog/requests/:id/reject', STAFF, async (req, reply) =>
+      (await rejectCatalogRequest(idOf(req), adminId(req), reason(req))) ? { ok: true } : notFound(reply, 'Заявка не найдена или уже обработана'));
     admin.post('/api/admin/listings/:id/approve', STAFF, async (req, reply) =>
       (await approveListing(idOf(req), adminId(req), bot?.api)) ? { ok: true } : notFound(reply, 'Не на модерации'));
     admin.post('/api/admin/listings/:id/reject', STAFF, async (req, reply) =>

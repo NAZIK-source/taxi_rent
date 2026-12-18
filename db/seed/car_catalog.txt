@@ -1,0 +1,824 @@
+# Справочник марок и моделей (названия — общеизвестные факты, составлены вручную под рынок Казахстана/СНГ, включая китайские марки).
+# @slug | English | Русское | страна | популярность 0-9 | алиасы через запятую
+# Модель: English | Русское | популярность 0-9 | алиасы через запятую  (Русское и алиасы можно опустить)
+@toyota | Toyota | Тойота | JP | 9 | тоёта, тайота
+Camry | Камри | 9 | кэмри
+Corolla | Королла | 8
+RAV4 | Рав 4 | 8 | рав4, рав-4
+Land Cruiser | Ленд Крузер | 8 | крузак, лендкрузер
+Land Cruiser Prado | Ленд Крузер Прадо | 8 | прадо
+Highlander | Хайлендер | 7
+Prius | Приус | 6
+Yaris | Ярис | 5
+Avensis | Авенсис | 5
+Auris | Аурис | 4
+Vitz | Витц | 3
+Alphard | Альфард | 6
+Vellfire | Веллфайр | 4
+Hilux | Хайлюкс | 6 | хайлакс
+Fortuner | Фортунер | 5
+Sienna | Сиенна | 5
+Venza | Венза | 3
+Crown | Краун | 3
+Camry Hybrid | Камри Гибрид | 3
+bZ4X | бЗ4Икс | 3
+C-HR | Ц-ХР | 3 | chr
+Rush | Раш | 2
+Corolla Cross | Королла Кросс | 4
+Avalon | Авалон | 3
+Sequoia | Секвойя | 3
+Tundra | Тундра | 3
+Mark II | Марк 2 | 2
+@hyundai | Hyundai | Хендай | KR | 9 | хундай, хёндэ, хьюндай, хендэ
+Solaris | Солярис | 9
+Accent | Акцент | 8
+Elantra | Элантра | 8
+Sonata | Соната | 8
+Tucson | Туксон | 8 | туссан
+Santa Fe | Санта Фе | 8 | санта-фе
+Creta | Крета | 7
+Palisade | Палисейд | 5
+Grand Starex | Гранд Старекс | 4 | старекс
+Staria | Стария | 4
+i30 | и30 | 4
+i40 | и40 | 3
+ix35 | их35 | 4
+Veloster | Велостер | 2
+Kona | Кона | 4
+Ioniq | Ионик | 3
+Ioniq 5 | Ионик 5 | 3
+Genesis | Дженезис | 3
+Equus | Экус | 2
+Azera | Азера | 3
+Matrix | Матрикс | 2
+Getz | Гетц | 2
+H-1 | Н-1 | 3
+Porter | Портер | 2
+@kia | Kia | Киа | KR | 9 | кия, киа моторс
+Rio | Рио | 9
+Optima | Оптима | 8
+K5 | К5 | 8 | к5
+K3 | К3 | 5 | к3
+Cerato | Церато | 8
+Sportage | Спортейдж | 8
+Sorento | Соренто | 7
+Seltos | Селтос | 6
+Soul | Соул | 5
+Carnival | Карнивал | 5
+Picanto | Пиканто | 5
+Stinger | Стингер | 3
+Telluride | Теллурайд | 3
+Mohave | Мохаве | 3
+Ceed | Сид | 5 | сиид
+Cadenza | Каденза | 3
+K7 | К7 | 3 | к7
+K8 | К8 | 3 | к8
+K9 | К9 | 2 | к9
+Sonet | Сонет | 2
+EV6 | ЕВ6 | 3 | ев6
+Niro | Ниро | 2
+Spectra | Спектра | 3
+@chevrolet | Chevrolet | Шевроле | US | 8 | шеви
+Cobalt | Кобальт | 8
+Nexia | Нексия | 8
+Lacetti | Лачетти | 8
+Aveo | Авео | 6
+Cruze | Круз | 7
+Malibu | Малибу | 7
+Epica | Эпика | 5
+Captiva | Каптива | 6
+Orlando | Орландо | 5
+Tahoe | Тахо | 6
+Equinox | Эквинокс | 5
+Traverse | Траверс | 4
+Camaro | Камаро | 3
+Spark | Спарк | 4
+Tracker | Трекер | 3
+Niva | Нива | 4
+Lanos | Ланос | 4
+Matiz | Матиз | 4
+Trailblazer | Трейлблейзер | 3
+Suburban | Субурбан | 3
+Impala | Импала | 2
+Onix | Оникс | 4
+Monza | Монца | 2
+@daewoo | Daewoo | Дэу | KR | 6 | деу, дэво
+Nexia | Нексия | 8
+Matiz | Матиз | 7
+Gentra | Жентра | 6 | джентра, гентра
+Lanos | Ланос | 5
+Damas | Дамас | 5
+Lacetti | Лачетти | 4
+Tico | Тико | 3
+Leganza | Леганза | 2
+Espero | Эсперо | 2
+Winstorm | Винсторм | 2
+@ravon | Ravon | Равон | UZ | 4
+Nexia R3 | Нексия Р3 | 5
+Gentra | Жентра | 5
+Matiz | Матиз | 3
+R2 | Р2 | 4
+R4 | Р4 | 4
+@nissan | Nissan | Ниссан | JP | 8 | нисан
+Qashqai | Кашкай | 8
+X-Trail | Икс-Трейл | 8 | х-трейл, хтрейл
+Almera | Альмера | 7
+Teana | Тиана | 7
+Murano | Мурано | 6
+Patrol | Патрол | 6
+Pathfinder | Патфайндер | 5
+Juke | Жук | 5
+Note | Ноут | 3
+Tiida | Тиида | 5
+Sentra | Сентра | 4
+Altima | Альтима | 4
+Leaf | Лиф | 4
+Primera | Примера | 3
+Maxima | Максима | 3
+Terrano | Террано | 4
+Navara | Навара | 4
+Serena | Серена | 3
+Rogue | Роуг | 3
+Kicks | Кикс | 2
+Skyline | Скайлайн | 2
+GT-R | ГТ-Р | 3
+@honda | Honda | Хонда | JP | 8
+Civic | Сивик | 8 | цивик
+Accord | Аккорд | 8
+CR-V | СР-В | 8 | црв, cr-v
+Pilot | Пилот | 5
+Fit | Фит | 5
+Odyssey | Одиссей | 5
+HR-V | ХР-В | 4 | hrv
+Jazz | Джаз | 3
+Stream | Стрим | 3
+Insight | Инсайт | 3
+Legend | Легенд | 2
+Freed | Фрид | 3
+Vezel | Везел | 3
+@mazda | Mazda | Мазда | JP | 7
+Mazda3 | Мазда 3 | 8 | мазда3, 3
+Mazda6 | Мазда 6 | 8 | мазда6, 6
+CX-5 | СХ-5 | 8 | cx5
+CX-3 | СХ-3 | 4
+CX-7 | СХ-7 | 4
+CX-9 | СХ-9 | 5
+CX-30 | СХ-30 | 4
+MX-5 | МХ-5 | 3
+Demio | Демио | 4
+Axela | Аксела | 3
+Atenza | Атенза | 3
+Tribute | Трибьют | 2
+@mitsubishi | Mitsubishi | Митсубиси | JP | 7 | митсубиши
+Lancer | Лансер | 8
+Outlander | Аутлендер | 8
+Pajero | Паджеро | 7
+Pajero Sport | Паджеро Спорт | 6
+ASX | АСХ | 6
+L200 | Л200 | 5
+Eclipse Cross | Эклипс Кросс | 4
+Galant | Галант | 4
+Colt | Кольт | 3
+Delica | Делика | 3
+Grandis | Грандис | 2
+Mirage | Мираж | 3
+Space Star | Спейс Стар | 2
+@suzuki | Suzuki | Сузуки | JP | 5
+Vitara | Витара | 6
+Grand Vitara | Гранд Витара | 6
+Swift | Свифт | 5
+SX4 | СХ4 | 5
+Jimny | Джимни | 5
+Ignis | Игнис | 2
+Baleno | Балено | 2
+Liana | Лиана | 2
+Alto | Альто | 2
+Escudo | Эскудо | 2
+@subaru | Subaru | Субару | JP | 5
+Forester | Форестер | 7
+Outback | Аутбек | 6
+Impreza | Импреза | 5
+Legacy | Легаси | 5
+XV | ХВ | 4
+Tribeca | Трибека | 2
+WRX | ВРХ | 3
+Crosstrek | Кросстрек | 2
+BRZ | БРЗ | 2
+@lexus | Lexus | Лексус | JP | 7
+RX | РХ | 8 | rx 350, rx350
+LX | ЛХ | 7
+GX | ГХ | 6
+NX | НХ | 6
+ES | ЕС | 6
+IS | ИС | 4
+GS | ГС | 4
+LS | ЛС | 4
+UX | УХ | 3
+LC | ЛС | 2
+RC | РС | 2
+@infiniti | Infiniti | Инфинити | JP | 4
+QX50 | ИКС50 | 4
+QX56 | КУИКС56 | 3
+QX60 | КУИКС60 | 3
+QX70 | КУИКС70 | 3
+QX80 | КУИКС80 | 3
+FX35 | ФХ35 | 3
+G35 | Г35 | 2
+M35 | М35 | 2
+Q50 | Q50 | 4
+Q70 | Q70 | 3
+@volkswagen | Volkswagen | Фольксваген | DE | 8 | vw, фольц, фольксваген
+Polo | Поло | 9
+Passat | Пассат | 8
+Golf | Гольф | 7
+Tiguan | Тигуан | 8
+Touareg | Туарег | 7
+Jetta | Джетта | 7
+Caddy | Кадди | 4
+Transporter | Транспортер | 4
+Multivan | Мультивэн | 4
+Amarok | Амарок | 3
+Arteon | Артеон | 3
+Beetle | Битл | 3
+Scirocco | Сирокко | 2
+Touran | Туран | 4
+Sharan | Шаран | 4
+Teramont | Терамонт | 4
+Taos | Таос | 3
+ID.4 | ИД.4 | 4 | id4
+ID.6 | ИД.6 | 3 | id6
+Bora | Бора | 2
+Lavida | Лавида | 3
+Tayron | Тайрон | 2
+@skoda | Skoda | Шкода | CZ | 8 | škoda
+Octavia | Октавия | 9
+Rapid | Рапид | 8
+Fabia | Фабия | 6
+Superb | Суперб | 7
+Kodiaq | Кодиак | 6
+Karoq | Карок | 5
+Yeti | Йети | 5
+Kamiq | Камик | 3
+Scala | Скала | 2
+Roomster | Румстер | 2
+@audi | Audi | Ауди | DE | 7
+A3 | А3 | 5
+A4 | А4 | 7
+A5 | А5 | 4
+A6 | А6 | 8
+A7 | А7 | 4
+A8 | А8 | 5
+Q3 | Ку3 | 4
+Q5 | Ку5 | 7
+Q7 | Ку7 | 7
+Q8 | Ку8 | 4
+TT | ТТ | 3
+e-tron | Е-трон | 3
+@bmw | BMW | БМВ | DE | 8 | бумер, бэмве
+1 Series | 1 серия | 3 | 1 серии
+2 Series | 2 серия | 3
+3 Series | 3 серия | 8 | 3 серии, трёшка
+4 Series | 4 серия | 3
+5 Series | 5 серия | 8 | 5 серии, пятёрка
+6 Series | 6 серия | 3
+7 Series | 7 серия | 6 | 7 серии, семёрка
+X1 | Х1 | 5
+X2 | Х2 | 2
+X3 | Х3 | 6
+X4 | Х4 | 3
+X5 | Х5 | 8
+X6 | Х6 | 6
+X7 | Х7 | 4
+M3 | М3 | 2
+M5 | М5 | 3
+i3 | и3 | 2
+i4 | и4 | 3
+iX | иХ | 3
+Z4 | З4 | 2
+@mercedes-benz | Mercedes-Benz | Мерседес-Бенц | DE | 9 | мерседес, мерс, mercedes, мерин
+C-Class | С-класс | 8 | c class, ц класс
+E-Class | Е-класс | 9 | e class, е класс, w210, w211, w212
+S-Class | Эс-класс | 7 | s class, эс класс
+A-Class | А-класс | 4 | a class
+B-Class | Б-класс | 3 | b class
+CLA | СЛА | 4
+CLS | ЦЛС | 4
+GLA | ГЛА | 3
+GLB | ГЛБ | 2
+GLC | ГЛЦ | 6
+GLE | ГЛЕ | 7
+GLK | ГЛК | 5
+GLS | ГЛС | 6
+G-Class | Г-класс | 7 | гелик, гелендваген, g class
+ML | МЛ | 5 | m-class
+GL | ГЛ | 4
+Vito | Вито | 6
+Sprinter | Спринтер | 6
+Viano | Виано | 4
+V-Class | В-класс | 4
+EQC | ЕКьюС | 2
+Maybach | Майбах | 3
+@ford | Ford | Форд | US | 6
+Focus | Фокус | 8
+Fiesta | Фиеста | 4
+Mondeo | Мондео | 6
+Kuga | Куга | 6
+Explorer | Эксплорер | 6
+Mustang | Мустанг | 5
+Fusion | Фьюжн | 5
+Escape | Эскейп | 4
+Edge | Эдж | 4
+Transit | Транзит | 5
+Ranger | Рейнджер | 4
+F-150 | Ф-150 | 4
+Expedition | Экспедишн | 3
+EcoSport | Экоспорт | 3
+Galaxy | Галакси | 3
+S-Max | С-Макс | 3
+C-Max | Си-Макс | 3
+@renault | Renault | Рено | FR | 7
+Logan | Логан | 8
+Sandero | Сандеро | 7
+Duster | Дастер | 8
+Megane | Меган | 5
+Fluence | Флюенс | 5
+Kaptur | Каптур | 6
+Arkana | Аркана | 6
+Symbol | Симбол | 3
+Clio | Клио | 3
+Scenic | Сценик | 3
+Laguna | Лагуна | 3
+Koleos | Колеос | 4
+Master | Мастер | 3
+Trafic | Трафик | 3
+@peugeot | Peugeot | Пежо | FR | 4
+208 | 208 | 3
+301 | 301 | 3
+307 | 307 | 3
+308 | 308 | 3
+406 | 406 | 2
+407 | 407 | 3
+508 | 508 | 3
+2008 | 2008 | 3
+3008 | 3008 | 4
+5008 | 5008 | 3
+Partner | Партнер | 3
+Boxer | Боксер | 2
+@citroen | Citroen | Ситроен | FR | 3 | citroën
+C3 | С3 | 3
+C4 | С4 | 4
+C5 | С5 | 3
+C-Elysee | С-Элизе | 3
+Berlingo | Берлинго | 3
+Jumpy | Джампи | 2
+@opel | Opel | Опель | DE | 5
+Astra | Астра | 8
+Vectra | Вектра | 5
+Corsa | Корса | 4
+Insignia | Инсигния | 5
+Zafira | Зафира | 5
+Mokka | Мокка | 4
+Meriva | Мерива | 3
+Omega | Омега | 3
+Antara | Антара | 3
+Vivaro | Виваро | 3
+@lada | Lada | Лада | RU | 8 | ваз, vaz, lada vaz
+Vesta | Веста | 8
+Granta | Гранта | 8
+Largus | Ларгус | 6
+Priora | Приора | 7
+Kalina | Калина | 7
+Niva | Нива | 6
+Niva Travel | Нива Тревел | 4
+Niva Legend | Нива Легенд | 4 | 4x4, нива 4х4
+XRAY | ИксРей | 5
+2107 | 2107 | 5
+2106 | 2106 | 4
+2110 | 2110 | 4
+2114 | 2114 | 4
+2112 | 2112 | 3
+2109 | 2109 | 3
+2105 | 2105 | 3
+2121 | 2121 | 4
+Samara | Самара | 3
+@uaz | UAZ | УАЗ | RU | 4 | уаз
+Patriot | Патриот | 6
+Hunter | Хантер | 5
+Pickup | Пикап | 4
+Profi | Профи | 3
+Buhanka | Буханка | 5 | 452
+@gaz | GAZ | ГАЗ | RU | 3 | газ
+Gazelle | Газель | 6 | газель некст, gazelle next
+Gazelle Next | Газель Next | 5
+Volga | Волга | 3
+Sobol | Соболь | 4
+Valdai | Валдай | 2
+@volvo | Volvo | Вольво | SE | 5
+XC90 | ХС90 | 6
+XC60 | ХС60 | 6
+XC40 | ХС40 | 4
+S60 | С60 | 4
+S80 | С80 | 3
+S90 | С90 | 3
+V40 | В40 | 3
+V60 | В60 | 3
+V90 | В90 | 3
+XC70 | ХС70 | 3
+@land-rover | Land Rover | Лэнд Ровер | GB | 6 | ленд ровер, рендж ровер, лендровер
+Range Rover | Рендж Ровер | 7
+Range Rover Sport | Рендж Ровер Спорт | 7
+Range Rover Evoque | Рендж Ровер Эвок | 5 | эвок, evoque
+Range Rover Velar | Рендж Ровер Велар | 4 | велар
+Discovery | Дискавери | 5
+Discovery Sport | Дискавери Спорт | 4
+Defender | Дефендер | 5
+Freelander | Фрилендер | 4
+@jeep | Jeep | Джип | US | 4
+Grand Cherokee | Гранд Чероки | 6
+Cherokee | Чероки | 4
+Wrangler | Вранглер | 5
+Compass | Компас | 3
+Renegade | Ренегат | 3
+Patriot | Патриот | 2
+Liberty | Либерти | 3
+Gladiator | Гладиатор | 2
+@chrysler | Chrysler | Крайслер | US | 2
+300C | 300С | 4
+Pacifica | Пацифика | 2
+Voyager | Вояджер | 2
+Sebring | Себринг | 2
+PT Cruiser | ПТ Крузер | 2
+@dodge | Dodge | Додж | US | 2
+Charger | Чарджер | 3
+Challenger | Челленджер | 3
+Durango | Дуранго | 2
+Caliber | Калибер | 2
+Journey | Джорни | 3
+Ram | Рам | 3 | ram 1500
+@cadillac | Cadillac | Кадиллак | US | 2
+Escalade | Эскалейд | 4
+CTS | СТС | 2
+SRX | СРХ | 2
+XT5 | ХТ5 | 2
+@tesla | Tesla | Тесла | US | 4
+Model 3 | Модель 3 | 6
+Model S | Модель S | 4
+Model X | Модель X | 4
+Model Y | Модель Y | 6
+Cybertruck | Кибертрак | 1
+@porsche | Porsche | Порше | DE | 3
+Cayenne | Кайен | 6
+Macan | Макан | 5
+Panamera | Панамера | 4
+911 | 911 | 3
+Taycan | Тайкан | 3
+Boxster | Бокстер | 1
+Cayman | Кайман | 1
+@mini | Mini | Мини | GB | 2 | mini cooper, мини купер
+Cooper | Купер | 4
+Countryman | Кантримен | 3
+Clubman | Клабмен | 2
+@genesis | Genesis | Дженезис | KR | 3
+G70 | Г70 | 3
+G80 | Г80 | 4
+G90 | Г90 | 3
+GV70 | ГВ70 | 3
+GV80 | ГВ80 | 3
+@ssangyong | SsangYong | ССанъЁнг | KR | 3 | санг енг, ссангйонг, ssang yong, санъенг
+Actyon | Актион | 4
+Kyron | Кайрон | 4
+Rexton | Рекстон | 4
+Korando | Корандо | 3
+Tivoli | Тиволи | 3
+Musso | Муссо | 3
+Stavic | Ставик | 1
+@fiat | Fiat | Фиат | IT | 2
+Doblo | Добло | 3
+Ducato | Дукато | 3
+500 | 500 | 2
+Punto | Пунто | 2
+Albea | Альбеа | 2
+@seat | Seat | Сеат | ES | 1
+Leon | Леон | 3
+Ibiza | Ибица | 2
+Altea | Альтея | 1
+Toledo | Толедо | 1
+@byd | BYD | БИД | CN | 9 | бид, бяди, би вай ди
+Han | Хан | 7
+Tang | Тан | 6
+Song Plus | Сонг Плюс | 7 | song+, сонг
+Song Pro | Сонг Про | 5
+Song L | Сонг Л | 5
+Qin Plus | Цинь Плюс | 6 | qin+, цинь
+Qin Pro | Цинь Про | 4
+Seal | Сил | 6
+Seal U | Сил Ю | 5
+Dolphin | Дельфин | 6
+Atto 3 | Атто 3 | 6 | yuan plus, юань плюс
+Yuan Pro | Юань Про | 3
+Yuan Up | Юань Ап | 3
+e2 | е2 | 3
+e3 | е3 | 3
+Destroyer 05 | Дестроер 05 | 4 | деструктор 05
+Chazor | Чазор | 4
+Sealion 6 | Силион 6 | 4
+Sealion 7 | Силион 7 | 4
+Shark | Шарк | 2
+F3 | Ф3 | 3
+Han L | Хан Л | 3
+Tang L | Тан Л | 3
+@chery | Chery | Чери | CN | 8 | черри
+Tiggo 2 | Тигго 2 | 5
+Tiggo 4 | Тигго 4 | 6 | tiggo 4 pro
+Tiggo 7 | Тигго 7 | 7 | tiggo 7 pro
+Tiggo 8 | Тигго 8 | 8 | tiggo 8 pro
+Tiggo 8 Pro Max | Тигго 8 Про Макс | 6
+Tiggo 9 | Тигго 9 | 3
+Arrizo 5 | Аризо 5 | 5
+Arrizo 6 | Аризо 6 | 4
+Arrizo 8 | Аризо 8 | 4
+Amulet | Амулет | 4
+Fora | Фора | 2
+Bonus | Бонус | 3
+M11 | М11 | 2
+QQ | КуКу | 3
+Eastar | Истар | 3
+Tiggo 3 | Тигго 3 | 3
+@haval | Haval | Хавейл | CN | 8 | хавал, хавейл
+Jolion | Джолион | 8
+H6 | Н6 | 8 | h6
+H9 | Н9 | 6
+F7 | Ф7 | 6
+F7x | Ф7х | 5
+H2 | Н2 | 3
+H5 | Н5 | 3
+Dargo | Дарго | 5
+M6 | М6 | 3
+Big Dog | Биг Дог | 3
+H3 | Н3 | 2
+@geely | Geely | Джили | CN | 8 | гили, жили
+Coolray | Кулрей | 8
+Atlas | Атлас | 7
+Atlas Pro | Атлас Про | 6
+Tugella | Тугелла | 6
+Monjaro | Монжаро | 6 | manjaro
+Emgrand | Эмгранд | 7 | эмграт
+Emgrand 7 | Эмгранд 7 | 6
+Emgrand X7 | Эмгранд X7 | 5
+Okavango | Окаванго | 4
+Preface | Префейс | 3
+Geometry C | Геометри С | 4
+Geometry A | Геометри А | 3
+Starray | Старрей | 3
+Galaxy E5 | Гэлакси Е5 | 3
+MK | МК | 4
+Vision | Вижн | 2
+@changan | Changan | Чанган | CN | 8 | чанган, чангань
+CS35 Plus | СС35 Плюс | 6 | cs35
+CS55 Plus | СС55 Плюс | 6 | cs55
+CS75 Plus | СС75 Плюс | 7 | cs75
+CS85 | СС85 | 4
+CS95 | СС95 | 4
+UNI-K | УНИ-К | 6 | unik, uni k
+UNI-T | УНИ-Т | 6 | unit, uni t
+UNI-V | УНИ-В | 6 | univ, uni v
+Eado | Эдо | 4
+Eado Plus | Эдо Плюс | 4
+Alsvin | Алсвин | 4
+Hunter | Хантер | 3
+Raeton | Рейтон | 3
+CX70 | СХ70 | 3
+Oshan X5 | Ошан Х5 | 3
+Deepal | Дипал | 3
+Lumin | Люмин | 2
+@jetour | Jetour | Джетур | CN | 8 | жетур, ятур
+Dashing | Дашинг | 7
+X70 | Х70 | 7
+X70 Plus | Х70 Плюс | 6
+X90 Plus | Х90 Плюс | 6
+X95 | Х95 | 3
+T2 | Т2 | 5
+T1 | Т1 | 3
+Traveller | Трэвэлер | 3
+@exeed | Exeed | Эксид | CN | 6 | эксид, exceed
+TXL | ТХЛ | 6
+VX | ВХ | 5
+LX | ЛХ | 5
+RX | РХ | 4
+Sterra ES | Стерра ЕС | 3
+@omoda | Omoda | Омода | CN | 7
+C5 | С5 | 8
+S5 | С5 S | 5
+C9 | С9 | 4
+Omoda 5 | Омода 5 | 6
+Omoda 7 | Омода 7 | 3
+Omoda 9 | Омода 9 | 3
+@jaecoo | Jaecoo | Жайку | CN | 5 | джейку, jaecoo
+J7 | Ж7 | 6
+J8 | Ж8 | 4
+J6 | Ж6 | 4
+@tank | Tank | Танк | CN | 4
+300 | 300 | 6
+500 | 500 | 5
+700 | 700 | 3
+400 | 400 | 3
+@great-wall | Great Wall | Грейт Вол | CN | 4 | gwm, грейт волл
+Hover H3 | Ховер Н3 | 3
+Hover H5 | Ховер Н5 | 3
+Hover H6 | Ховер Н6 | 3
+Wingle | Вингл | 3
+Poer | Пер | 3
+Safe | Сейф | 2
+Cannon | Кэннон | 3
+Pao | Пао | 3
+@lifan | Lifan | Лифан | CN | 5 | лифан
+X60 | Х60 | 6
+X50 | Х50 | 4
+Solano | Солано | 5
+Breez | Бриз | 4
+Smily | Смайли | 3
+Myway | Майвей | 3
+Cebrium | Себриум | 3
+Celliya | Селия | 3
+X70 | Х70 | 3
+@jac | JAC | ДжейЭйСи | CN | 5 | jac motors, джак, жак
+S3 | С3 | 4
+S5 | С5 | 4
+S7 | С7 | 3
+J7 | Ж7 | 3
+JS4 | ЖС4 | 4
+JS6 | ЖС6 | 3
+T6 | Т6 | 3
+T8 | Т8 | 3
+Refine | Рефайн | 3 | rein
+N56 | Н56 | 2
+@faw | FAW | ФАВ | CN | 3 | фав
+Bestune T77 | Бестьюн Т77 | 4
+Bestune B70 | Бестьюн B70 | 3
+Besturn X80 | Бестьюн Х80 | 3
+V5 | В5 | 3
+@hongqi | Hongqi | Хунцы | CN | 3 | хончи, хуньци
+H5 | Н5 | 4
+H9 | Н9 | 3
+HS5 | ХС5 | 4
+HS7 | ХС7 | 3
+E-HS9 | Е-ХС9 | 3
+@gac | GAC | ГАК | CN | 4 | gac motor
+GS3 | ГС3 | 4
+GS4 | ГС4 | 5
+GS5 | ГС5 | 3
+GS8 | ГС8 | 4
+GN8 | ГН8 | 3
+Aion S | Аион С | 3
+Aion Y | Аион У | 3
+Emkoo | Эмку | 3
+Empow | Эмпоу | 3
+M8 | М8 | 3
+@mg | MG | МГ | CN | 5 | mg motor, эм джи
+MG5 | МГ5 | 6
+MG6 | МГ6 | 4
+ZS | ЗС | 6
+HS | ХС | 6
+RX5 | РХ5 | 5
+MG4 | МГ4 | 3
+Marvel R | Марвел Р | 3
+One | Ван | 2
+@zeekr | Zeekr | Зикр | CN | 4 | зикр, зекр
+001 | 001 | 5
+007 | 007 | 4
+009 | 009 | 4
+X | Х | 4
+@lynk-co | Lynk & Co | Линк энд Ко | CN | 3 | lynk co, линк ко, lynk and co
+01 | 01 | 4
+02 | 02 | 3
+03 | 03 | 3
+05 | 05 | 3
+09 | 09 | 3
+@dongfeng | Dongfeng | Донгфенг | CN | 4 | донфенг, dfm
+Forthing T5 | Фортинг Т5 | 3
+Forthing T5L | Фортинг Т5L | 3
+Fengon 580 | Фенгон 580 | 3
+Fengon 500 | Фенгон 500 | 3
+AX7 | АХ7 | 3
+H30 Cross | Н30 Кросс | 3
+Aeolus Shine | Эолус Шайн | 3
+Mage | Мэйдж | 2
+Nammi | Нами | 2
+@voyah | Voyah | Воя | CN | 3 | воя, voyah
+Free | Фри | 4
+Dream | Дрим | 4
+Passion | Пэшн | 3
+Courage | Кураж | 2
+@li-auto | Li Auto | Лисян | CN | 4 | lixiang, лисян, li xiang, lixiang, ли авто
+L6 | Л6 | 4
+L7 | Л7 | 4
+L8 | Л8 | 4
+L9 | Л9 | 5
+One | Ван | 3
+MEGA | Мега | 3
+@nio | NIO | НИО | CN | 2 | нио
+ES6 | ЕС6 | 3
+ES8 | ЕС8 | 3
+ET5 | ЕТ5 | 3
+ET7 | ЕТ7 | 3
+EC6 | ЕС6 | 2
+@xpeng | Xpeng | Сяопэн | CN | 3 | xiaopeng, сяопэн, сяопен
+P7 | П7 | 4
+P5 | П5 | 3
+G6 | Г6 | 4
+G9 | Г9 | 3
+X9 | Х9 | 3
+@foton | Foton | Фотон | CN | 3 | фотон
+Tunland | Танленд | 4
+Sauvana | Соуван | 3
+View | Вью | 3
+Aumark | Аумарк | 2
+@kaiyi | Kaiyi | Кайи | CN | 3
+X3 | Х3 | 4
+X3 Pro | Х3 Про | 3
+E5 | Е5 | 3
+@soueast | Soueast | Саист | CN | 2 | сауист, саувист
+DX3 | ДХ3 | 3
+DX5 | ДХ5 | 3
+DX7 | ДХ7 | 3
+S06 | С06 | 2
+@swm | SWM | СВМ | CN | 2
+G01 | Г01 | 3
+G05 | Г05 | 3
+X7 | Х7 | 3
+@baic | BAIC | БАИК | CN | 3 | бейк, baic motor
+X35 | Х35 | 3
+X55 | Х55 | 3
+X75 | Х75 | 3
+BJ40 | БЖ40 | 4
+U5 | У5 | 3
+EU5 | ЕУ5 | 3
+@dfsk | DFSK | ДФСК | CN | 3 | dongfeng sokon
+Glory 580 | Глори 580 | 3
+Glory 500 | Глори 500 | 3
+K01 | К01 | 2
+@zotye | Zotye | Зотье | CN | 2 | зоти, зотай
+T600 | Т600 | 4
+Coupa | Купа | 3
+Z300 | З300 | 2
+Z500 | З500 | 2
+@haima | Haima | Хайма | CN | 1 | хаима
+M3 | М3 | 2
+S5 | С5 | 2
+@brilliance | Brilliance | Бриллианс | CN | 2 | бриллианс
+V5 | В5 | 3
+H230 | Н230 | 2
+H530 | Н530 | 2
+@daihatsu | Daihatsu | Дайхацу | JP | 1
+Terios | Териос | 2
+Sirion | Сирион | 1
+Move | Мув | 1
+@isuzu | Isuzu | Исузу | JP | 2
+D-Max | Д-Макс | 3
+Trooper | Трупер | 2
+NQR | НКР | 2
+@acura | Acura | Акура | JP | 2
+MDX | МДХ | 3
+RDX | РДХ | 3
+TLX | ТЛХ | 2
+@buick | Buick | Бьюик | US | 2
+Enclave | Энклейв | 3
+Encore | Энкор | 3
+Regal | Регал | 2
+@lincoln | Lincoln | Линкольн | US | 2
+Navigator | Навигатор | 3
+MKZ | МКЗ | 2
+MKX | МКХ | 2
+@smart | Smart | Смарт | DE | 1
+Fortwo | Фортту | 2
+Forfour | Форфор | 1
+@maserati | Maserati | Мазерати | IT | 2
+Ghibli | Гибли | 2
+Levante | Леванте | 3
+Quattroporte | Кватропорте | 2
+@bentley | Bentley | Бентли | GB | 1
+Continental GT | Континенталь ГТ | 2
+Bentayga | Бентайга | 2
+@rolls-royce | Rolls-Royce | Роллс-Ройс | GB | 1 | роллс ройс
+Ghost | Гост | 2
+Cullinan | Куллинан | 2
+Phantom | Фантом | 1
+@lamborghini | Lamborghini | Ламборгини | IT | 1
+Urus | Урус | 2
+@ferrari | Ferrari | Феррари | IT | 1
+Roma | Рома | 1
+@zaz | ZAZ | ЗАЗ | UA | 1 | заз
+Sens | Сенс | 2
+Lanos | Ланос | 2
+@moskvich | Moskvich | Москвич | RU | 2 | москвич
+3 | 3 | 3
+@kgm | KGM | КГМ | KR | 3 | kg mobility
+Torres | Торрес | 3
+Rexton | Рекстон | 3
+Musso | Муссо | 3
+Tivoli | Тиволи | 2
+@proton | Proton | Протон | MY | 1
+Saga | Сага | 1
+@tagaz | Tagaz | Тагаз | RU | 1 | тагаз
+Aquila | Аквила | 1
+Vega | Вега | 1

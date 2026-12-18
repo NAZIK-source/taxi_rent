@@ -1,5 +1,5 @@
 // Общие помощники интерфейса. Весь текст из API вставляется через textContent — HTML из данных не исполняется.
-import { photoUrl } from './api.js?v=e06275c491';
+import { photoUrl } from './api.js?v=b6c557f305';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 export function h(tag, attrs = {}, ...kids) {
