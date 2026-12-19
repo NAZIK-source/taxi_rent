@@ -88,6 +88,7 @@ export const config = {
   webhookSecret: env.WEBHOOK_SECRET || '',  // секрет, который Telegram присылает в заголовке
   allowWebhookOverwrite: env.ALLOW_WEBHOOK_OVERWRITE === 'true', // явное разрешение заменить уже установленный чужой webhook
   bootstrapAdminTgIds: (env.ADMIN_TG_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean),
+  seoExcludeListingIds: (env.SEO_EXCLUDE_LISTING_IDS || '').split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0),
   corsOrigins: (env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === 'true',   // true, если API стоит за nginx/Caddy
   channelShowPhone: env.CHANNEL_SHOW_PHONE === 'true', // по умолчанию номер текстом в канале НЕ показываем

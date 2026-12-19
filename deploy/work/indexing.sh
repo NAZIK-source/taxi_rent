@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# (on: без noindex, robots.txt с Allow, Sitemap и проксирование /sitemap.xml в приложение)
 # Переключатель индексации поисковиками для рабочего сайта. Правит ТОЛЬКО установленный рабочий конфиг taxirent.kz.work
 # (его ставит switch-to-work.sh), проверяет nginx -t, перезагружает; при ошибке возвращает файл как был.
 #   sudo bash deploy/work/indexing.sh off   — закрыть (noindex + Disallow: /)  — состояние по умолчанию
@@ -15,7 +16,8 @@ import sys,re
 mode,path=sys.argv[1],sys.argv[2]; s=open(path).read()
 if mode=="on":
     hdr="    #INDEX-HEADER-BEGIN\n    #INDEX-HEADER-END"
-    rob='    #ROBOTS-BEGIN\n    location = /robots.txt { default_type text/plain; return 200 "User-agent: *\\nAllow: /\\nDisallow: /api/\\nDisallow: /telegram/\\n"; }\n    #ROBOTS-END'
+    rob=('    #ROBOTS-BEGIN\n    location = /robots.txt { default_type text/plain; return 200 "User-agent: *\\nAllow: /\\nDisallow: /api/\\nDisallow: /telegram/\\n\\nSitemap: https://taxirent.kz/sitemap.xml\\n"; }\n'
+         '    location = /sitemap.xml { proxy_pass http://127.0.0.1:3200; proxy_http_version 1.1; proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto $scheme; proxy_set_header Connection ""; proxy_read_timeout 15s; add_header X-Content-Type-Options "nosniff" always; }\n    #ROBOTS-END')
 else:
     hdr='    #INDEX-HEADER-BEGIN\n    add_header X-Robots-Tag "noindex, nofollow" always;\n    #INDEX-HEADER-END'
     rob='    #ROBOTS-BEGIN\n    location = /robots.txt { default_type text/plain; return 200 "User-agent: *\\nDisallow: /\\n"; }\n    #ROBOTS-END'

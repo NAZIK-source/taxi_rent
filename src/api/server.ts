@@ -1,6 +1,7 @@
 import { ownerFacts, publicLevel } from '../services/levels.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
+import { buildSitemap } from '../services/seo.js';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { z, ZodError } from 'zod';
@@ -122,6 +123,10 @@ export function buildServer(bot?: Bot) {
     const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
     const idOf = (req: FastifyRequest) => z.coerce.number().int().positive().parse((req.params as any).id);
 
+    pub.get('/sitemap.xml', async (_req, reply) => {
+      reply.header('content-type', 'application/xml; charset=utf-8').header('cache-control', 'public, max-age=900');
+      return buildSitemap();
+    });
     pub.get('/api/health', async (_req, reply) => {
       try { await pool.query('SELECT 1'); return { ok: true, db: true }; }
       catch { return reply.code(503).send({ ok: false, db: false }); }

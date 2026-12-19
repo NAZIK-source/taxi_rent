@@ -9,7 +9,27 @@ const view = document.getElementById('view');
 const idRaw = new URLSearchParams(location.search).get('id');
 const id = /^[1-9][0-9]{0,9}$/.test(idRaw || '') ? Number(idRaw) : null;
 
-const notFound = (text) => view.replaceChildren(emptyState({
+/** Мета для поисковиков: canonical, og:url, описание, JSON-LD (Product+Offer). Не активное объявление (сдано/приостановлено) — noindex. */
+function seo(l, title) {
+  const url = `${location.origin}/car/?id=${Number(l.id)}`;
+  const put = (sel, make, attr, val) => { let n = document.head.querySelector(sel); if (!n) { n = document.createElement(make); document.head.append(n); } n.setAttribute(attr[0], attr[1]); n.setAttribute(attr[2], val); return n; };
+  put('link[rel="canonical"]', 'link', ['rel', 'canonical', 'href'], url);
+  const desc = (l.description || `${title}: аренда для работы в такси, ${l.city}.`).replace(/\s+/g, ' ').trim().slice(0, 200);
+  put('meta[name="description"]', 'meta', ['name', 'description', 'content'], desc);
+  put('meta[property="og:url"]', 'meta', ['property', 'og:url', 'content'], url);
+  put('meta[property="og:title"]', 'meta', ['property', 'og:title', 'content'], document.title);
+  put('meta[property="og:description"]', 'meta', ['property', 'og:description', 'content'], desc);
+  const pid = Array.isArray(l.photo_ids) && l.photo_ids[0];
+  if (pid) put('meta[property="og:image"]', 'meta', ['property', 'og:image', 'content'], location.origin + photoUrl(pid));
+  if (l.status !== 'active') put('meta[name="robots"]', 'meta', ['name', 'robots', 'content'], 'noindex, follow');
+  const price = l.price_day || l.price_week || l.price_month;
+  const ld = { '@context': 'https://schema.org', '@type': 'Product', name: title, description: desc, url, ...(pid ? { image: location.origin + photoUrl(pid) } : {}), ...(l.make ? { brand: { '@type': 'Brand', name: l.make } } : {}),
+    ...(price ? { offers: { '@type': 'Offer', url, priceCurrency: 'KZT', price: String(price), availability: l.status === 'active' ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock' } } : {}) };
+  const s = document.createElement('script'); s.type = 'application/ld+json'; s.textContent = JSON.stringify(ld); document.head.append(s);
+}
+
+const notFound = (text) => { const m = document.createElement('meta'); m.name = 'robots'; m.content = 'noindex'; document.head.append(m); return notFound2(text); };
+const notFound2 = (text) => view.replaceChildren(emptyState({
   title: 'Объявление не найдено', text,
   actions: [h('a', { class: 'btn btn-y', href: '/cars/' }, 'Открыть каталог')],
 }));
@@ -86,6 +106,7 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) contact.reset(); }
 function render(l) {
   const title = l.title || `${l.make} ${l.model} ${l.year}`;
   document.title = `${title} — аренда для такси, ${l.city} | TaxiRent`;
+  try { seo(l, title); } catch { /* мета не должна ломать страницу */ }
   document.getElementById('crumb').textContent = title;
   const p = mainPrice(l);
   const price = (label, v, main) => v != null ? h('div', { class: 'pr' + (main ? ' main' : '') }, h('span', {}, label), h('b', {}, money(v))) : null;

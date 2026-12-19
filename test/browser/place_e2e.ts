@@ -77,6 +77,7 @@ async function main() {
     await q('TRUNCATE listings, photo_staging, channel_jobs, channel_posts CASCADE'); await q('DELETE FROM auth_throttle');
     const ctx = await browser.newContext({ viewport: vp, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: mobile ? 2 : 1 });
     await ctx.addInitScript('window.__name = (f) => f;');
+    if (process.env.WEBVIEW) await ctx.route('**/api/**', (r: any) => r.continue({ headers: { ...r.request().headers(), 'x-requested-with': 'kz.taxirent.app' } }));   // как Android WebView
     const page = await ctx.newPage(); const errs: string[] = [];
     page.on('pageerror', (e: any) => errs.push(String(e)));
     page.on('console', (m: any) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errs.push(m.text()); });
