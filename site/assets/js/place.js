@@ -20,7 +20,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const blank = () => ({ make: '', model: '', year: '', city: 'almaty', gearbox: '', fuel: '', price_day: '', price_week: '', price_month: '', deposit: '', mileage: '', mileage_km: '', taxi_apps: [],
   no_downpayment: false, buyout: false, delivery: false, fleet_terms: '', description: '' });
-const S = { gen: 0, step: 0, form: blank(), photos: [], info: null, meta: null, draft: '', phoneOk: '', sending: false, pumping: 0, done: null, saved: 0, errs: {} };
+const S = { agree: false, gen: 0, step: 0, form: blank(), photos: [], info: null, meta: null, draft: '', phoneOk: '', sending: false, pumping: 0, done: null, saved: 0, errs: {} };
 
 const uuid = () => {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -431,6 +431,8 @@ function stepPreview() {
     h('p', { class: 'cab-help' }, EDIT_ID
       ? 'Цена, залог, пробег и условия аренды сохраняются сразу. Если вы меняете марку, модель, год, город, описание или фото, объявление скрывается до проверки модератором, затем возвращается с прежним статусом («Свободна», «Занята» или «Пауза»). Сам статус эта форма не меняет.'
       : 'После отправки объявление проверит модератор. Когда его одобрят, оно появится на сайте и в канале @TaxiRent_kz. Статус виден в личном кабинете.'),
+    EDIT_ID ? null : h('label', { class: 'chk pl-agree' }, h('input', { type: 'checkbox', id: 'pl-agree', checked: S.agree ? true : null, onchange: (e) => { S.agree = e.target.checked; sendErr(''); } }),
+      h('span', {}, 'Я принимаю ', h('a', { href: '/terms/', target: '_blank', rel: 'noopener' }, 'правила сервиса'), ' и ', h('a', { href: '/privacy/', target: '_blank', rel: 'noopener' }, 'политику конфиденциальности'), ' и подтверждаю, что данные и фото в объявлении достоверны и принадлежат мне')),
     h('p', { class: 'modal-err pl-send-err', role: 'alert', hidden: true }));
 }
 
@@ -466,7 +468,7 @@ function editPayload() {
 }
 function payload() {
   const f = S.form; const n = (v) => { const x = toInt(v); return x && x > 0 ? x : undefined; };
-  return { draft_id: S.draft, make: f.make.trim(), model: f.model.trim(), year: Number(f.year), city: f.city || undefined, price_day: n(f.price_day), price_week: n(f.price_week), price_month: n(f.price_month),
+  return { draft_id: S.draft, accept_terms: true, make: f.make.trim(), model: f.model.trim(), year: Number(f.year), city: f.city || undefined, price_day: n(f.price_day), price_week: n(f.price_week), price_month: n(f.price_month),
     deposit: toInt(f.deposit) || 0, ...(f.mileage === 'limit' ? { mileage_limit_km: toInt(f.mileage_km) } : { mileage_unlimited: true }), gearbox: f.gearbox || undefined, fuel: f.fuel || undefined, taxi_apps: f.taxi_apps, no_downpayment: f.no_downpayment, buyout: f.buyout, delivery: f.delivery,
     fleet_terms: f.fleet_terms.trim() || undefined, description: f.description.trim() || undefined, photo_ids: photoIds(), contact_phone: S.info.contact_phone };
 }
@@ -474,6 +476,7 @@ function sendErr(msg) { const e = root.querySelector('.pl-send-err'); if (e) { e
 async function submit() {
   if (S.sending) return;
   for (const [i, [name]] of STEPS.entries()) { const bad = validate(name); if (bad.length) { go(i); return showErrors(bad); } }
+  if (!EDIT_ID && !S.agree) return sendErr('Примите правила сервиса и политику конфиденциальности, чтобы отправить объявление');
   S.sending = true; drawBar(); sendErr('');
   const gen = S.gen;
   const r = EDIT_ID ? await call('PATCH', `/api/web/me/listings/${EDIT_ID}`, { json: editPayload() }) : await call('POST', '/api/web/me/listings', { json: payload() });

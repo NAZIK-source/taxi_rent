@@ -15,6 +15,7 @@ import { listJobs } from '../services/channelQueue.js';
 import { approveCatalogRequest, listCatalogRequests, listMakes, listModels, rejectCatalogRequest, searchCatalog } from '../services/carCatalog.js';
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
+import { closeReport, DeletionError, eraseUser, listReports } from '../services/compliance.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
 import { matchesStored, type StoredMeta } from '../services/photoIntegrity.js';
@@ -241,6 +242,13 @@ export function buildServer(bot?: Bot) {
       (await blockListing(idOf(req), adminId(req), reason(req))) ? { ok: true } : notFound(reply, 'Не найдено'));
     admin.post('/api/admin/users/:id/block', ADMIN, async (req, reply) =>
       (await blockUser(idOf(req), adminId(req), reason(req))) ? { ok: true } : notFound(reply, 'Не найден, уже заблокирован или администратор'));
+    admin.get('/api/admin/reports', STAFF, async (req) => ({ items: await listReports(z.enum(['open', 'resolved', 'rejected']).default('open').parse((req.query as any)?.status)) }));
+    admin.post('/api/admin/reports/:id/close', STAFF, async (req, reply) =>
+      (await closeReport(idOf(req), adminId(req), z.enum(['resolved', 'rejected']).parse((req.body as any)?.status))) ? { ok: true } : notFound(reply, 'Жалоба не найдена или уже закрыта'));
+    admin.post('/api/admin/users/:id/erase', ADMIN, async (req, reply) => {
+      try { return (await eraseUser(idOf(req), adminId(req))) ? { ok: true } : { ok: true, already: true }; }
+      catch (e) { if (e instanceof DeletionError) return notFound(reply, e.message); throw e; }
+    });
     admin.post('/api/admin/users/:id/unblock', ADMIN, async (req, reply) =>
       (await unblockUser(idOf(req), adminId(req))) ? { ok: true } : notFound(reply, 'Не заблокирован'));
 

@@ -260,7 +260,10 @@ let shell = null;
 function ensureShell() {
   if (shell && root.contains(shell.prof)) return shell;
   shell = { prof: h('div', { id: 'cab-prof' }), list: h('section', { 'aria-label': 'Мои объявления', id: 'cab-list' }) };
-  root.replaceChildren(h('h1', {}, 'Личный кабинет'), shell.prof, shell.list);
+  const foot = h('section', { class: 'acc-foot', 'aria-label': 'Данные и аккаунт' },
+    h('a', { href: '/privacy/' }, 'Конфиденциальность'), h('a', { href: '/terms/' }, 'Правила сервиса'),
+    h('button', { class: 'linkbtn', type: 'button', onclick: deleteDialog }, 'Удалить аккаунт'));
+  root.replaceChildren(h('h1', {}, 'Личный кабинет'), shell.prof, shell.list, foot);
   return shell;
 }
 function drawProfile() {
@@ -389,6 +392,29 @@ function archiveDialog(l) {
         ok.disabled = true; ok.textContent = 'Архивируем…';
         const r = await act(l, 'archive', { version }, (d) => (d.changed ? 'Объявление в архиве' : 'Уже в архиве'));
         if (r && (r.status === 200 || r.status === 404 || r.status === 409)) close(); else if (document.contains(ok)) { ok.disabled = false; ok.textContent = 'В архив'; }
+      });
+      return [ok, h('button', { class: 'btn btn-line', type: 'button', onclick: close }, 'Отмена')];
+    },
+  });
+}
+
+function deleteDialog() {
+  const agree = h('input', { type: 'checkbox', id: 'del-agree' });
+  const err = h('p', { class: 'modal-err', role: 'alert', hidden: true });
+  modal({
+    title: 'Удалить аккаунт?',
+    body: [h('p', { class: 'modal-p' }, 'Аккаунт закроется сразу: вход станет невозможен, все ваши объявления уйдут в архив и пропадут с сайта и из канала. Контакты и данные для входа будут стёрты в течение 30 дней. Отменить это нельзя.'),
+      h('label', { class: 'chk' }, agree, h('span', {}, 'Я понимаю, что это необратимо')), err],
+    actions: (close) => {
+      const ok = h('button', { class: 'btn btn-dark', type: 'button' }, 'Удалить аккаунт');
+      ok.addEventListener('click', async () => {
+        if (ok.disabled) return;
+        if (!agree.checked) { err.hidden = false; err.textContent = 'Подтвердите, что понимаете последствия'; return; }
+        ok.disabled = true; err.hidden = true; ok.textContent = 'Удаляем…';
+        const r = await send('POST', '/api/web/me/delete-account', { confirm: true });
+        if (r.status === 200) { close(); location.assign('/delete-account/?done=1'); return; }
+        ok.disabled = false; ok.textContent = 'Удалить аккаунт'; err.hidden = false;
+        err.textContent = r.net ? 'Нет связи с сервером. Повторите позже.' : (r.data && r.data.message) || 'Не удалось удалить аккаунт. Попробуйте позже.';
       });
       return [ok, h('button', { class: 'btn btn-line', type: 'button', onclick: close }, 'Отмена')];
     },

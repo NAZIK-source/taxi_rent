@@ -108,7 +108,7 @@ export async function blockUser(userId: number, actorId: number, reason: string)
 /** Разблокировка: объявления, снятые вместе с пользователем, возвращаются НА ПОВТОРНУЮ модерацию, а не сразу в канал. */
 export async function unblockUser(userId: number, actorId: number): Promise<boolean> {
   return withTx(async (tx) => {
-    const u = (await tx.query(`UPDATE users SET is_blocked=false WHERE id=$1 AND is_blocked RETURNING id`, [userId])).rows[0];
+    const u = (await tx.query(`UPDATE users SET is_blocked=false WHERE id=$1 AND is_blocked AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d WHERE d.user_id=users.id) RETURNING id`, [userId])).rows[0];
     if (!u) return false;
     const ls = (await tx.query(
       `UPDATE listings SET status='pending', reject_reason=NULL, updated_at=now() WHERE owner_id=$1 AND status='blocked' AND reject_reason LIKE $2 RETURNING id`,

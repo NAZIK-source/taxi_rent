@@ -9,8 +9,12 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.net.http.SslError;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
+import android.view.WindowInsets;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.CookieManager;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
@@ -51,9 +55,39 @@ public class MainActivity extends Activity {
         error = findViewById(R.id.error);
         errorText = findViewById(R.id.error_text);
         ((Button) findViewById(R.id.retry)).setOnClickListener(v -> retry());
+        insets();
+        backHandler();
         setupWebView();
         if (state != null && web.restoreState(state) != null) { if (!online()) showError(R.string.error_offline); }
         else load(HOME);
+    }
+
+    /** targetSdk 36: окно рисуется под системными панелями (edge-to-edge) — отступы под статус-бар, вырез, навигацию и клавиатуру задаём сами. */
+    private void insets() {
+        View root = findViewById(R.id.root);
+        root.setOnApplyWindowInsetsListener((v, w) -> {
+            int l, t, r, b;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets i = w.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                l = i.left; t = i.top; r = i.right; b = i.bottom;
+            } else { l = w.getSystemWindowInsetLeft(); t = w.getSystemWindowInsetTop(); r = w.getSystemWindowInsetRight(); b = w.getSystemWindowInsetBottom(); }
+            v.setPadding(l, t, r, b);
+            return WindowInsets.CONSUMED;
+        });
+        root.requestApplyInsets();
+    }
+
+    /** targetSdk 36: onBackPressed() системой больше не вызывается (предиктивный «Назад») — регистрируем обработчик. */
+    private OnBackInvokedCallback backCb;
+    private void backHandler() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCb = this::handleBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCb);
+        }
+    }
+    private void handleBack() {
+        if (error.getVisibility() == View.VISIBLE) { finish(); return; }
+        if (web.canGoBack()) web.goBack(); else finish();
     }
 
     private void setupWebView() {
@@ -184,13 +218,13 @@ public class MainActivity extends Activity {
 
     // ───── системные события ─────
     @Override
-    public void onBackPressed() {
-        if (error.getVisibility() == View.VISIBLE) { finish(); return; }
-        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+    public void onBackPressed() {                                              // Android 8–12 (на 13+ работает backHandler)
+        if (Build.VERSION.SDK_INT >= 33) { super.onBackPressed(); return; }
+        handleBack();
     }
 
     @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
     @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); web.onPause(); }
     @Override protected void onResume() { super.onResume(); web.onResume(); }
-    @Override protected void onDestroy() { if (fileCallback != null) fileCallback.onReceiveValue(null); web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { if (Build.VERSION.SDK_INT >= 33 && backCb != null) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCb); if (fileCallback != null) fileCallback.onReceiveValue(null); web.destroy(); super.onDestroy(); }
 }

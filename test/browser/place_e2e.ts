@@ -225,6 +225,11 @@ async function main() {
     ok('предпросмотр: марка, модель, год, цена, залог, телефон', /Toyota Camry, 2021/.test(prev) && /25\s000/.test(prev) && /50\s000/.test(prev) && /\+7 701 222 33 44/.test(prev), prev);
     ok('в предпросмотре главное фото и остальные', !!(await page.$('.pl-prev-img img')) && (await page.$$('.pl-strip img')).length === 2); ok('нет «null/undefined»', !BAD_TEXT.test(prev));
     ok('нет горизонтального скролла', await noOverflow(page)); await S('6-preview');
+    console.log('-- согласие с правилами');
+    await page.click('.pl-next'); await page.waitForSelector('.pl-send-err:not([hidden])');
+    ok('без согласия отправка блокируется с понятным текстом', /Примите правила/.test(await text(page, '.pl-send-err')) && (await cnt('SELECT count(*)::int n FROM listings')) === 0);
+    ok('в согласии ссылки на правила и политику', (await page.$$('.pl-agree a[href="/terms/"], .pl-agree a[href="/privacy/"]')).length === 2);
+    await page.check('#pl-agree');
     console.log('-- обрыв связи при отправке и безопасный повтор');
     let blockOnce = true; await page.route('**/api/web/me/listings', (r: any) => { if (r.request().method() === 'POST' && blockOnce) { blockOnce = false; return r.abort('failed'); } return r.continue(); });
     await page.click('.pl-next'); await page.waitForSelector('.pl-send-err:not([hidden])');

@@ -34,6 +34,7 @@ import { photoStorage } from '../services/photoStorage.js';
 import { photoLimit } from '../services/photoLimit.js';
 import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
 import { notifyAdmins } from '../bot/moderationNotice.js';
+import { createReport, DeletionError, notifyReport, ReportError, requestAccountDeletion } from '../services/compliance.js';
 import { editWebListing, EditError, getEditForm } from '../services/listingEdit.js';
 
 const PRICE_STATUSES = ['pending', 'active', 'paused', 'rented'] as const;
@@ -490,6 +491,38 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
       return listingReply(reply, r.created ? 201 : 200, p.userId, r.id, { ok: true, created: r.created });
     } catch (e) {
       if (e instanceof WebListingError) return reply.code(LISTING_HTTP[e.code] ?? 500).send({ error: e.code, field: e.field, message: e.message });
+      throw e;
+    }
+  });
+
+  // ───── жалобы и удаление аккаунта (требования Google Play) ─────
+  app.post('/api/web/reports', { ...lim(20, '1 minute'), bodyLimit: 4 * 1024 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const idv = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined);
+    try {
+      const r = await createReport(p.userId, { listingId: idv(b.listing_id), userId: idv(b.user_id), ownerOfListing: b.owner === true, reason: b.reason, details: b.details });
+      if (r.created && r.id && opts.bot) notifyReport(opts.bot.api, r.id).catch((e) => console.error('web.notifyReport', e?.name ?? 'error'));
+      return reply.code(r.created ? 201 : 200).send({ ok: true, created: r.created });
+    } catch (e) {
+      if (e instanceof ReportError) return reply.code(e.code === 'not_found' ? 404 : e.code === 'rate' ? 429 : 422).send({ error: e.code, message: e.message });
+      throw e;
+    }
+  });
+
+  app.post('/api/web/me/delete-account', { ...lim(5, '10 minutes'), bodyLimit: 1024 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    if ((req.body as any)?.confirm !== true) return reply.code(422).send({ error: 'invalid', message: 'Подтвердите удаление аккаунта' });
+    try {
+      const r = await requestAccountDeletion(p.userId);
+      clearSessionCookies(reply);
+      return { ok: true, already: r.already };
+    } catch (e) {
+      if (e instanceof DeletionError) return reply.code(e.code === 'admin' ? 409 : 404).send({ error: e.code, message: e.message });
       throw e;
     }
   });

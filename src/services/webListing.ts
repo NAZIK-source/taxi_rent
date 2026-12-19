@@ -9,6 +9,7 @@ import { attachStaged, DRAFT_ID_RE, removeWritten, StagingError } from './photoS
 import { isDefiniteDbFailure } from './photoMirror.js';
 import type { Tx } from '../db.js';
 import { throttleHit } from './throttle.js';
+import { recordTermsConsent } from './compliance.js';
 
 /**
  * Создание объявления через сайт из единого аккаунта (этап B1). Telegram НЕ обязателен: контактом служит телефон аккаунта.
@@ -29,6 +30,7 @@ export class WebListingError extends Error {
 const int = z.number().int();
 const Body = z.object({
   draft_id: z.string().regex(DRAFT_ID_RE),
+  accept_terms: z.literal(true, { error: 'Примите правила сервиса' }),   // согласие с правилами перед размещением (фиксируется в user_consents)
   make: z.string(), model: z.string(), year: int,
   city: z.string().max(40).optional(),
   price_day: int.optional(), price_week: int.optional(), price_month: int.optional(),
@@ -88,7 +90,7 @@ export async function createWebListing(userId: number, raw: unknown): Promise<We
       makeId: b.make_id, modelId: b.model_id,
     } as any, {
       source: 'web', idempotencyKey: key, attachCount: b.photo_ids.length, claim,
-      attach: async (tx, id) => { await attachStaged(tx, userId, b.draft_id, id, b.photo_ids, written); attached = true; },
+      attach: async (tx, id) => { await recordTermsConsent(tx, userId); await attachStaged(tx, userId, b.draft_id, id, b.photo_ids, written); attached = true; },
     });
   } catch (e) {
     if (attached && !isDefiniteDbFailure(e)) {

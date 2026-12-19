@@ -1,4 +1,5 @@
 import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js?v=b41041b152';
+import { reportBlock } from './report.js?v=79c2a635b6';
 import { createContactAction, contactNavUrl } from './contact.js?v=0dce5541bd';
 import { levelBadge } from './level.js?v=f857d293ba';
 import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=2f17479f86';
@@ -100,7 +101,7 @@ function render(l) {
     h('div', { class: 'pills' }, l.deposit > 0 ? h('span', { class: 'pill y' }, 'Залог ' + money(l.deposit)) : h('span', { class: 'pill' }, 'Залог не указан')),
     cb.length ? h('div', { class: 'contacts', id: 'contacts' }, cb, h('p', { class: 'note' }, 'Контакты откроются после нажатия. Скажите, что нашли объявление на TaxiRent.')) : null,
     active && !cb.length ? h('p', { class: 'note' }, 'Владелец не указал способ связи.') : null,
-    h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: share }, 'Поделиться')));
+    h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: share }, 'Поделиться'), reportBlock(l.id)));
 
   const head = h('div', { class: 'c-head' },
     h('div', { style: 'margin-bottom:14px' }, h('h1', {}, title), h('div', { class: 'loc', style: 'margin-top:8px' }, h('span', {}, '📍 ' + l.city), h('span', { class: 'idline' }, 'ID: ' + Number(l.id)), l.owner_name ? h('span', {}, 'Арендодатель: ' + l.owner_name) : null, levelBadge(l.owner_level))),

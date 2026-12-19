@@ -568,3 +568,18 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .pl-bar .pl-next { flex: 1; } .pl-bar .pl-back { flex: none; }
 @media (min-width: 880px) { .pl-bar { position: static; padding: 18px 0 0; background: none; border: 0; backdrop-filter: none; } .pl-wrap { padding-bottom: 0; } }
 .pl-done { display: grid; gap: 16px; justify-items: start; padding-bottom: 0; } .pl-done p { margin: 0; color: var(--ink-2); }
+
+/* Play-требования: согласие, жалоба, удаление аккаунта, юридические страницы */
+.pl-agree { align-items: flex-start; padding: 12px; margin-top: 14px; font-weight: 500; font-size: 14px; line-height: 1.4; }
+.pl-agree input { margin-top: 1px; }
+.pl-agree a, .doc a, .acc-foot a { text-decoration: underline; }
+.rep { margin-top: 10px; }
+.rep-form { display: grid; gap: 8px; }
+.acc-foot { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 32px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 14px; color: var(--mute, #5f6368); }
+.linkbtn { background: none; border: 0; padding: 8px 0; font: inherit; color: var(--bad); text-decoration: underline; cursor: pointer; margin-left: auto; }
+.doc { max-width: 760px; margin: 0 auto; padding: 8px 0 40px; line-height: 1.6; }
+.doc h2 { margin: 28px 0 8px; font-size: 20px; }
+.doc ul { padding-left: 22px; }
+.doc .upd { color: #5f6368; font-size: 14px; }
+.doc .done { padding: 14px 16px; border-radius: 12px; background: var(--y-soft); font-weight: 600; }
+.rep-form textarea { font: inherit; resize: vertical; }

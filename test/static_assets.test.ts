@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 const site = (p: string) => new URL('../site/' + p, import.meta.url);
 const hash = createHash('sha256').update(readFileSync(site('assets/css/style.css'))).digest('hex').slice(0, 10);
 
-for (const page of ['index.html', 'cars/index.html', 'car/index.html', 'account/index.html', 'place/index.html']) {
+for (const page of ['index.html', 'cars/index.html', 'car/index.html', 'account/index.html', 'place/index.html', 'privacy/index.html', 'terms/index.html', 'delete-account/index.html']) {
   test(`${page}: style.css подключён с версией по хэшу файла (${hash})`, () => {
     const html = readFileSync(site(page), 'utf8');
     const links = [...html.matchAll(/<link[^>]+rel="stylesheet"[^>]+href="([^"]*style\.css[^"]*)"/g)].map((m) => m[1]);
@@ -41,4 +41,4 @@ test('все относительные импорты в модулях вер�
   }
   for (const page of PAGES_LIST) assert.ok(!readFileSync(site(page), 'utf8').includes('account.js'));
 });
-const PAGES_LIST = ['index.html', 'cars/index.html', 'car/index.html', 'account/index.html', 'place/index.html'];
+const PAGES_LIST = ['index.html', 'cars/index.html', 'car/index.html', 'account/index.html', 'place/index.html', 'privacy/index.html', 'terms/index.html', 'delete-account/index.html'];
