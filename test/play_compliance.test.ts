@@ -318,16 +318,17 @@ test('P11: пока идёт резервное копирование (метк
   const sh = readFileSync('deploy/work/backup-set.sh', 'utf8'); assert.match(sh, /\.backup-in-progress/); assert.match(sh, /rm -f "\$MEDIA_LOCK"/);
 });
 
-test('P12: тестовое объявление (SEO_EXCLUDE_LISTING_IDS) — сама карточка помечена noindex, остальные нет; страница ставит meta robots', async () => {
+test('P12: тестовое объявление (SEO_EXCLUDE_LISTING_IDS) скрыто из публичного API, каталога и карточки; реальное — нет', async () => {
   const u = await emailUser(); const a = lid(await mk(u)); const b = lid(await mk(u));
   await q(`UPDATE listings SET status='active', published_at=now() WHERE id=ANY($1)`, [[a, b]]);
   const prev = config.seoExcludeListingIds;
   try {
     (config as any).seoExcludeListingIds = [a];
-    const ra = await app.inject({ method: 'GET', url: `/api/listings/${a}` }); const rb = await app.inject({ method: 'GET', url: `/api/listings/${b}` });
-    assert.equal(ra.json().seo_noindex, true); assert.equal(rb.json().seo_noindex, undefined);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/listings/${a}` })).statusCode, 404); assert.equal((await app.inject({ method: 'GET', url: `/api/listings/${b}` })).statusCode, 200);
+    const items = (await app.inject({ method: 'GET', url: '/api/listings' })).json().items.map((x: any) => x.id);
+    assert.ok(!items.includes(a) && items.includes(b));
+    assert.equal((await app.inject({ method: 'GET', url: `/car/?id=${a}` })).statusCode, 404);
   } finally { (config as any).seoExcludeListingIds = prev; }
-  assert.match(readFileSync('site/assets/js/car.js', 'utf8'), /seo_noindex === true/);
 });
 
 test('P13: trustProxy — один прыжок: IP берётся из последней записи X-Forwarded-For (дописанной nginx), подделка клиента не действует', async () => {

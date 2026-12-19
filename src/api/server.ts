@@ -2,6 +2,7 @@ import { ownerFacts, publicLevel } from '../services/levels.js';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import { buildSitemap } from '../services/seo.js';
+import { renderCarPage } from '../services/carPage.js';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { z, ZodError } from 'zod';
@@ -123,6 +124,11 @@ export function buildServer(bot?: Bot) {
     const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
     const idOf = (req: FastifyRequest) => z.coerce.number().int().positive().parse((req.params as any).id);
 
+    // Карточка с серверной SEO-разметкой (nginx проксирует сюда только /car/; при недоступности приложения отдаёт статический файл)
+    pub.get('/car/', async (req, reply) => {
+      const r = await renderCarPage((req.query as any)?.id);
+      return reply.code(r.status).header('content-type', 'text/html; charset=utf-8').header('cache-control', r.status === 200 ? 'public, max-age=300' : 'public, max-age=60').send(r.html);
+    });
     pub.get('/sitemap.xml', async (_req, reply) => {
       reply.header('content-type', 'application/xml; charset=utf-8').header('cache-control', 'public, max-age=900');
       return buildSitemap();
@@ -152,12 +158,12 @@ export function buildServer(bot?: Bot) {
 
     pub.get('/api/listings/:id', async (req, reply) => {
       const l = await getListing(idOf(req));
-      if (!l || !PUBLIC_STATUSES.includes(l.status)) return reply.code(404).send({ error: 'Не найдено' });
+      if (!l || !PUBLIC_STATUSES.includes(l.status) || config.seoExcludeListingIds.includes(Number(l.id))) return reply.code(404).send({ error: 'Не найдено' });
       const viewer = await viewerOf(req);
       if (viewer) { reply.header('cache-control', 'private, no-store'); if (await isOwnerHidden(viewer, Number(l.owner_id))) return reply.code(404).send({ error: 'Не найдено' }); }
       // уровень арендодателя — из тех же фактов и правил, что в кабинете; наружу только уровень, без внутренних данных владельца
       const lvl = publicLevel((await ownerFacts([l.owner_id])).get(Number(l.owner_id)));
-      return { ...toPublic(l), owner_level: lvl, ...(config.seoExcludeListingIds.includes(Number(l.id)) ? { seo_noindex: true } : {}) };   // тестовые объявления: сама карточка не индексируется
+      return { ...toPublic(l), owner_level: lvl };
     });
 
     // Просмотр считается отдельным запросом клиента (не GET карточки): боты и превью ссылок не накручивают счётчик.

@@ -13,6 +13,8 @@ backups
 audit
 test
 site
+!site/car
+!site/car/index.html
 deploy
 docs
 *.md

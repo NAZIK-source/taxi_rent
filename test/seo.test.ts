@@ -53,3 +53,45 @@ test('S3: карточка объявления выставляет canonical/J
   const sh = readFileSync('deploy/work/indexing.sh', 'utf8');
   assert.match(sh, /Sitemap: https:\/\/taxirent\.kz\/sitemap\.xml/); assert.match(sh, /location = \/sitemap\.xml/); assert.match(sh, /Disallow: \/api\//);
 });
+
+test('S4: /car/?id=N — серверные title/description/canonical/OG/Twitter/JSON-LD; уникальны; 404 для несуществующих, снятых, скрытых; rented — 200 noindex', async () => {
+  const get = (id: string) => app.inject({ method: 'GET', url: `/car/?id=${id}` });
+  const a = await get(String(ids.active)); const b = await get(String(ids.active2));
+  assert.equal(a.statusCode, 200); assert.match(String(a.headers['content-type']), /text\/html/);
+  const base = new URL(config.siteUrl).origin;
+  assert.ok(a.body.includes(`<link rel="canonical" href="${base}/car/?id=${ids.active}">`)); assert.ok(a.body.includes(`property="og:url" content="${base}/car/?id=${ids.active}"`));
+  for (const re of [/<title>[^<]+— аренда под такси[^<]*<\/title>/, /name="description" content="[^"]{20,}"/, /property="og:title"/, /property="og:image" content="[^"]+"/, /name="twitter:card" content="summary_large_image"/, /name="twitter:title"/, /og:site_name/]) assert.match(a.body, re);
+  assert.equal((a.body.match(/<title>/g) || []).length, 1); assert.equal((a.body.match(/rel="canonical"/g) || []).length, 1); assert.equal((a.body.match(/property="og:title"/g) || []).length, 1);
+  assert.ok(!/name="robots"/.test(a.body), 'активная карточка индексируема');
+  const ld = JSON.parse(/<script type="application\/ld\+json">([^<]+)<\/script>/.exec(a.body)![1]); assert.equal(ld['@type'], 'Product'); assert.equal(ld.url, `${base}/car/?id=${ids.active}`);
+  assert.notEqual(/<title>[^<]*<\/title>/.exec(a.body)![0], /<title>[^<]*<\/title>/.exec(b.body)![0].replace(/active2/, 'active'), 'title различается по объявлениям');
+  assert.ok(a.body.includes('<div id="view">') && a.body.includes('/assets/js/car.js'), 'интерфейс прежний');
+  for (const bad of ['999999', 'abc', '', '0', '-1', '1;DROP', String(ids.pending), String(ids.rejected), String(ids.blocked)]) {
+    const r = await get(bad); assert.equal(r.statusCode, 404, `id=${bad}`); assert.match(r.body, /name="robots" content="noindex/); assert.ok(!/rel="canonical"/.test(r.body));
+  }
+  const rt = await get(String(ids.rented)); assert.equal(rt.statusCode, 200); assert.match(rt.body, /name="robots" content="noindex, follow"/); assert.match(rt.body, /schema.org\/OutOfStock/);
+  const old = config.seoExcludeListingIds; (config as any).seoExcludeListingIds = [ids.active2];
+  try {
+    assert.equal((await get(String(ids.active2))).statusCode, 404, 'скрытое тестовое объявление — 404');
+    assert.equal((await app.inject({ method: 'GET', url: `/api/listings/${ids.active2}` })).statusCode, 404);
+    const list = (await app.inject({ method: 'GET', url: '/api/listings' })).json();
+    assert.ok(!list.items.some((x: any) => x.id === ids.active2) && list.items.some((x: any) => x.id === ids.active), 'каталог без тестового, с реальным');
+    assert.ok(!(await app.inject({ method: 'GET', url: '/sitemap.xml' })).body.includes(`id=${ids.active2}<`));
+  } finally { (config as any).seoExcludeListingIds = old; }
+  assert.equal((await get(String(ids.active2))).statusCode, 200, 'после снятия исключения — снова доступно');
+});
+
+test('S5: manifest, иконки, og:image, twitter и ссылки на manifest на публичных страницах; nginx проксирует /car/ с запасным статическим файлом; Dockerfile копирует шаблон', () => {
+  const m = JSON.parse(readFileSync('site/manifest.webmanifest', 'utf8')); assert.equal(m.name, 'TaxiRent'); assert.ok(m.icons.length >= 2);
+  for (const i of m.icons) assert.ok(readFileSync('site' + i.src).length > 1000, i.src);
+  for (const f of ['index.html', 'cars/index.html', 'car/index.html', 'privacy/index.html', 'terms/index.html', 'delete-account/index.html']) {
+    const h = readFileSync('site/' + f, 'utf8');
+    for (const k of ['rel="manifest"', 'property="og:image"', 'og:site_name', 'name="twitter:card"', 'name="twitter:image"']) assert.ok(h.includes(k), `${f}: ${k}`);
+    assert.ok(h.includes('href="/favicon.ico"') && h.includes('apple-touch-icon'), `${f}: favicon`);
+  }
+  for (const f of ['index.html', 'cars/index.html', 'privacy/index.html']) assert.ok(/og:image" content="https:\/\/taxirent\.kz\/assets\/img\/og-default\.jpg"/.test(readFileSync('site/' + f, 'utf8')));
+  assert.ok(readFileSync('site/assets/img/og-default.jpg').length > 5000);
+  const ng = readFileSync('deploy/work/nginx/taxirent.kz.conf', 'utf8'); assert.match(ng, /location = \/car\/ \{[\s\S]*?proxy_pass http:\/\/127\.0\.0\.1:3200;[\s\S]*?error_page 502 503 504 = @car_static/); assert.match(ng, /location @car_static \{ rewrite \^ \/car\/index\.html break; \}/);
+  assert.match(readFileSync('Dockerfile', 'utf8'), /COPY site\/car\/index\.html \.\/site-templates\/car\.html/); assert.match(readFileSync('.dockerignore', 'utf8'), /!site\/car\/index\.html/);
+  assert.ok(/ld\+json"\]'\)\) return/.test(readFileSync('site/assets/js/car.js', 'utf8')), 'клиент не дублирует JSON-LD');
+});

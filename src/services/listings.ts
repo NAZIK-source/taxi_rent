@@ -325,6 +325,7 @@ export async function searchListings(raw: unknown, viewerId?: number | null) {
   const where: string[] = [`l.status='active'`];
   const args: unknown[] = [];
   const add = (sql: string, v: unknown) => { args.push(v); where.push(sql.replace('?', `$${args.length}`)); };
+  if (config.seoExcludeListingIds.length) add('NOT (l.id = ANY(?::bigint[]))', config.seoExcludeListingIds);   // тестовые объявления не показываются публично
   if (viewerId) add('NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = l.owner_id)', viewerId);   // арендодатели, скрытые этим пользователем
 
   if (p.city) add('c.slug = ?', p.city);
