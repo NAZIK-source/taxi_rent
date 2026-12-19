@@ -13,6 +13,7 @@ import { confirmPhoneViaTelegramContact, findUserByIdentity } from '../services/
 import { IdentityConflictError, InvalidIdentityError } from '../services/authErrors.js';
 import { challengeForStart, confirmChallengeByBot, START_TOKEN_RE } from '../services/telegramLogin.js';
 import { startMessage } from './authNotice.js';
+import { notifyAdmins as notifyAdminsOf } from './moderationNotice.js';
 import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
@@ -297,17 +298,7 @@ export function createBot(token: string) {
     await ctx.reply(`Причина отклонения #${id} (напишите текстом, владелец её получит):`);
   });
 
-  async function notifyAdmins(listingId: number) {
-    const l = await getListing(listingId);
-    if (!l) return;
-    const photo = (await q<{ tg_file_id: string }>('SELECT tg_file_id FROM photos WHERE listing_id=$1 ORDER BY position LIMIT 1', [listingId]))[0];
-    const kb = new InlineKeyboard().text('✅ Одобрить', `mod_ok:${listingId}`).text('❌ Отклонить', `mod_no:${listingId}`);
-    const caption = `🆕 На модерацию #${listingId}\n\n${listingCaption(l)}`;
-    for (const adminId of await listAdminTelegramIds()) {
-      const send = photo ? bot.api.sendPhoto(adminId, photo.tg_file_id, { caption, reply_markup: kb }) : bot.api.sendMessage(adminId, caption, { reply_markup: kb });
-      await send.catch((e) => console.error('notifyAdmins', safeErr(e)));
-    }
-  }
+  const notifyAdmins = (listingId: number) => notifyAdminsOf(bot.api, listingId);
 
   // ---- кнопки мастера добавления ----
   // Кнопки мастера привязаны к черновику (draftId) и шагу: устаревшая, повторная или параллельная кнопка ничего не меняет.

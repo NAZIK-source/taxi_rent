@@ -1,0 +1,17 @@
+# ПРИМЕР (не подключён): отдельная location для загрузки фото с сайта (этап B1). Нужна ДО включения WEB_LISTINGS_ENABLED=1:
+# общий location /api/ имеет client_max_body_size 64k, и загрузка фото (до 10 МБ) без этого блока получит 413 от nginx.
+# Вставить в server { … } ПЕРЕД «location /api/ { … }» (более точное совпадение выигрывает). Применяется отдельным согласованным изменением nginx.
+    location = /api/web/me/staged-photos {
+        limit_except GET POST { deny all; }
+        proxy_pass http://127.0.0.1:3200;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 30s;                 # обработка фото (sharp, по одному) может занять несколько секунд
+        client_max_body_size 11m;               # приложение само ограничивает 10 МБ + заголовки
+        proxy_request_buffering on;
+    }

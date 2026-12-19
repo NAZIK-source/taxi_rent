@@ -100,6 +100,8 @@ export const config = {
   smtp: { host: env.SMTP_HOST || '', port: Number(env.SMTP_PORT || 587), secure: env.SMTP_SECURE === 'true', user: env.SMTP_USER || '', pass: env.SMTP_PASS || '', from: env.SMTP_FROM || '' },
   // Локальное хранилище фото (абсолютный путь к постоянному тому). Пусто = выключено: фото отдаются только из Telegram, как раньше.
   get photoStorageDir(): string { return (process.env.PHOTO_STORAGE_DIR || '').trim(); },
+  // Создание объявлений через сайт (этап B1). По умолчанию ВЫКЛЮЧЕНО: включать только после проверки независимой резервной копии медиа.
+  get webListingsEnabled(): boolean { return process.env.WEB_LISTINGS_ENABLED === '1'; },
   viewSalt: env.VIEW_SALT || randomBytes(16).toString('hex'),
 };
 

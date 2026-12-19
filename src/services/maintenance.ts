@@ -1,4 +1,5 @@
 import { q } from '../db.js';
+import { cleanupStaging } from './photoStaging.js';
 
 /** Чистка служебных таблиц, чтобы они не росли бесконечно. Безопасно вызывать в любой момент. */
 export async function runMaintenance() {
@@ -12,6 +13,7 @@ export async function runMaintenance() {
     replay: (await q(`DELETE FROM telegram_auth_replay WHERE used_at < now() - interval '1 day' RETURNING 1`)).length,
     throttle: (await q(`DELETE FROM auth_throttle WHERE window_start < now() - interval '1 day' RETURNING 1`)).length,
     botStates: (await q(`DELETE FROM bot_state WHERE updated_at < now() - interval '24 hours' RETURNING 1`)).length,
+    staging: (await cleanupStaging()).removed,      // просроченные и потраченные загрузки с сайта (файлы удаляются раньше строк)
   };
   return r;
 }

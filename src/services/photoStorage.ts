@@ -5,7 +5,16 @@ import { config } from '../config.js';
 
 /** Ключ файла строит ТОЛЬКО сервер из чисел и хэша: пользовательских имён и путей нет. Любой другой ключ отвергается. */
 export const KEY_RE = /^ph\/([0-9]{1,12})\/([0-9]{1,12})-([0-9a-f]{8})-(full|thumb)\.webp$/;
+/** Временные файлы загрузки через сайт (photo_staging): st/<userId>/<stagingId>-<sha8>-full|thumb.webp. При создании объявления копируются в ph/… */
+export const STAGE_KEY_RE = /^st\/([0-9]{1,12})\/([0-9]{1,12})-([0-9a-f]{8})-(full|thumb)\.webp$/;
 export type Variant = 'full' | 'thumb';
+
+export function stagingKey(userId: number, stagingId: number, sha256: string, variant: Variant): string {
+  if (!Number.isSafeInteger(userId) || userId < 0 || !Number.isSafeInteger(stagingId) || stagingId < 0 || !/^[0-9a-f]{64}$/.test(sha256)) {
+    throw new Error('stagingKey: некорректные параметры');
+  }
+  return `st/${userId}/${stagingId}-${sha256.slice(0, 8)}-${variant}.webp`;
+}
 
 export function photoKey(listingId: number, photoId: number, sha256: string, variant: Variant): string {
   if (!Number.isSafeInteger(listingId) || listingId < 0 || !Number.isSafeInteger(photoId) || photoId < 0 || !/^[0-9a-f]{64}$/.test(sha256)) {
@@ -37,7 +46,7 @@ export class LocalPhotoStorage implements PhotoStorage {
   }
 
   private path(key: string): string {
-    if (!KEY_RE.test(key)) throw new StorageError('key');
+    if (!KEY_RE.test(key) && !STAGE_KEY_RE.test(key)) throw new StorageError('key');
     const p = resolve(join(this.root, ...key.split('/')));
     if (!p.startsWith(this.root + sep)) throw new StorageError('key');   // второй рубеж: путь не выходит за корень
     return p;

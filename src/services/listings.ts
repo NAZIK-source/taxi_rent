@@ -90,6 +90,10 @@ export type CreateOptions = {
   photoFileIds?: string[];
   /** Выполняется ПЕРВЫМ в транзакции создания (например, «забрать» черновик бота): false → объявление не создаётся, транзакция откатывается. */
   claim?: (tx: Tx) => Promise<boolean>;
+  /** Сколько фото добавит `attach` (для единой проверки лимита). */
+  attachCount?: number;
+  /** Выполняется в той же транзакции ПОСЛЕ вставки объявления (только при создании, не при повторе): вставка фото из загрузок сайта. Ошибка откатывает всё. */
+  attach?: (tx: Tx, listingId: number) => Promise<void>;
 };
 export class ClaimLostError extends Error { constructor() { super('claim lost'); this.name = 'ClaimLostError'; } }
 
@@ -99,7 +103,7 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
   let make = normalizeName(d.make);
   let model = normalizeName(d.model);
   const key = opts.idempotencyKey ?? null;
-  if ((opts.photoFileIds ?? []).length > photoLimit()) throw new PhotoLimitError(photoLimit());   // серверная проверка лимита: ничего не обрезаем молча
+  if ((opts.photoFileIds ?? []).length + (opts.attachCount ?? 0) > photoLimit()) throw new PhotoLimitError(photoLimit());   // серверная проверка лимита: ничего не обрезаем молча
   return withTx(async (tx) => {
     if (opts.claim && !(await opts.claim(tx))) throw new ClaimLostError();   // черновик удаляется в той же транзакции, что и создание объявления
     // FOR SHARE: параллельная блокировка пользователя дождётся конца создания (и затем снимет это объявление) либо создание увидит блокировку
@@ -142,6 +146,7 @@ export async function createCarListingEx(ownerId: number, raw: NewCarListingInpu
     for (const [i, fileId] of (opts.photoFileIds ?? []).entries()) {
       await tx.query('INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,$2,$3)', [id, fileId, i]);
     }
+    if (opts.attach) await opts.attach(tx, id);
     return { id, created: true };
   });
 }

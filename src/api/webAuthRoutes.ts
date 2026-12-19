@@ -28,6 +28,10 @@ import { emailLoginEnabled } from '../services/mailer.js';
 import { contactPhoneOf, registrationPending } from '../services/registration.js';
 import { maskEmail } from '../services/emailLogin.js';
 import { hasPassword } from '../services/password.js';
+import { createWebListing, WebListingError } from '../services/webListing.js';
+import { deleteStaged, DRAFT_ID_RE, listDraftPhotos, readStagedThumb, StagingError, uploadStaged, type StagedPhoto } from '../services/photoStaging.js';
+import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
+import { notifyAdmins } from '../bot/moderationNotice.js';
 
 const PRICE_STATUSES = ['pending', 'active', 'paused', 'rented'] as const;
 const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
@@ -319,6 +323,88 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const id = Number.parseInt(String((req.params as any).id), 10);
     if (!Number.isSafeInteger(id) || id < 1) return reply.code(404).send({ error: 'Не найдено' });
     return sendTelegramPhoto(opts.bot, await getOwnPhoto(id, p.userId), reply, false);     // private, no-store
+  });
+
+  // ───── создание объявления через сайт (этап B1) ─────
+  // Загрузка — сырые байты изображения (Content-Type image/jpeg|png|webp), без multipart: размер ограничен до чтения тела.
+  app.addContentTypeParser(['image/jpeg', 'image/png', 'image/webp'], { parseAs: 'buffer', bodyLimit: PHOTO_MAX_INPUT_BYTES + 1024 }, (_req, body, done) => done(null, body));
+  const stagedDto = (p: StagedPhoto) => ({ id: Number(p.id), url: `/api/web/me/staged-photos/${Number(p.id)}`, width: p.width, height: p.height, bytes: p.bytes, expires_at: p.expires_at });
+  const draftOf = (req: FastifyRequest) => { const d = String((req.query as any)?.draft ?? ''); return DRAFT_ID_RE.test(d) ? d : null; };
+  const STAGING_HTTP: Record<string, [number, string]> = {
+    disabled: [503, 'Загрузка фото через сайт сейчас недоступна'], draft_full: [409, 'Уже загружено максимальное число фотографий'],
+    quota: [429, 'Слишком много неиспользованных загрузок. Удалите лишние или создайте объявление'], rate: [429, 'Слишком много загрузок. Попробуйте позже'],
+    storage_full: [503, 'Хранилище временно недоступно'], storage: [503, 'Хранилище временно недоступно'], gone: [422, 'Некорректный запрос'],
+    format: [415, 'Нужна фотография JPEG, PNG или WebP'], too_large: [413, 'Фото слишком большое (не более 10 МБ)'], empty: [422, 'Пустой файл'],
+    pixels: [422, 'Слишком большое разрешение или размеры фото'], small: [422, 'Фото слишком маленькое'], corrupt: [422, 'Файл не удалось прочитать как фото'],
+    output: [422, 'Не удалось обработать фото'], busy: [503, 'Сервер занят обработкой фото, повторите через несколько секунд'],
+  };
+  const stagingFail = (reply: FastifyReply, code: string) => {
+    const [status, message] = STAGING_HTTP[code] ?? [500, 'Ошибка'];
+    if (code === 'busy') reply.header('Retry-After', '5');
+    return reply.code(status).send({ error: code, message });
+  };
+  // До чтения тела (до 10 МБ): CSRF и сессия, чтобы чужой запрос не заставлял сервер принимать большие данные
+  const uploadAuth = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    if (!(await cookieUser(req))) return reply.code(401).send(UNAUTH);
+  };
+  app.post('/api/web/me/staged-photos', { ...lim(30, '1 minute'), bodyLimit: PHOTO_MAX_INPUT_BYTES + 1024, onRequest: uploadAuth }, async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const draft = draftOf(req);
+    if (!draft) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
+    if (!Buffer.isBuffer(req.body)) return stagingFail(reply, 'format');
+    try {
+      const r = await uploadStaged(p.userId, draft, req.body);
+      const photos = await listDraftPhotos(p.userId, draft);
+      return reply.code(r.duplicate ? 200 : 201).send({ photo: stagedDto(r.photo), duplicate: r.duplicate, photos: photos.map(stagedDto) });
+    } catch (e) {
+      if (e instanceof StagingError) return stagingFail(reply, e.code);
+      if (e instanceof PhotoError) return stagingFail(reply, e.code);
+      throw e;
+    }
+  });
+  app.get('/api/web/me/staged-photos', lim(120, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const draft = draftOf(req);
+    if (!draft) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
+    return { photos: (await listDraftPhotos(p.userId, draft)).map(stagedDto) };
+  });
+  app.get('/api/web/me/staged-photos/:id', lim(240, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req);
+    const data = id === null ? null : await readStagedThumb(p.userId, id);
+    if (!data) return reply.code(404).send({ error: 'not_found' });
+    return reply.header('Content-Type', 'image/webp').header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff').send(data);
+  });
+  app.delete('/api/web/me/staged-photos/:id', lim(60, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req);
+    try { if (id === null || !(await deleteStaged(p.userId, id))) return reply.code(404).send({ error: 'not_found' }); }
+    catch (e) { if (e instanceof StagingError) return stagingFail(reply, e.code); throw e; }
+    return { ok: true };
+  });
+
+  const LISTING_HTTP: Record<string, number> = {
+    disabled: 503, invalid: 422, registration_pending: 409, contact_required: 409, blocked: 403, rate: 429, too_many_pending: 429,
+    photos_required: 422, photos_gone: 409, storage: 503,
+  };
+  app.post('/api/web/me/listings', { ...lim(20, '1 minute'), bodyLimit: 16 * 1024 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);                                        // владелец — только пользователь из сессии; owner_id из тела не принимается
+    if (!p) return reply.code(401).send(UNAUTH);
+    try {
+      const r = await createWebListing(p.userId, req.body);
+      if (r.created && opts.bot) notifyAdmins(opts.bot.api, r.id).catch((e) => console.error('web.notifyAdmins', e?.name ?? 'error'));
+      return listingReply(reply, r.created ? 201 : 200, p.userId, r.id, { ok: true, created: r.created });
+    } catch (e) {
+      if (e instanceof WebListingError) return reply.code(LISTING_HTTP[e.code] ?? 500).send({ error: e.code, field: e.field, message: e.message });
+      throw e;
+    }
   });
 
   // ───── те же данные для приложений (Bearer) ─────
