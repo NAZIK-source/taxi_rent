@@ -228,7 +228,7 @@ test('P6: юридические страницы на месте, ссылки 
     const html = page(p); assert.match(html, /<h1>/); assert.ok(html.includes('/assets/js/doc.js?v='));
     for (const l of ['/privacy/', '/terms/', '/delete-account/']) assert.ok(html.includes(`href="${l}"`), `${p}: ссылка ${l} в подвале`);
   }
-  assert.match(page('delete-account'), /30 дней/); assert.match(page('privacy'), /18 лет/);
+  assert.match(page('delete-account'), /30 дней/); for (const n of ['privacy', 'terms', 'delete-account', 'cars']) assert.match(page(n), /taxirent\.kz@gmail\.com/, n); assert.match(page('privacy'), /18 лет/);
   for (const p of ['', 'cars', 'car', 'account', 'place']) assert.ok(readFileSync(p ? `site/${p}/index.html` : 'site/index.html', 'utf8').includes('href="/delete-account/"'), `подвал ${p || 'главная'}`);
   const place = readFileSync('site/assets/js/place.js', 'utf8'); assert.ok(place.includes('accept_terms: true') && place.includes('!S.agree'));
   assert.ok(readFileSync('site/assets/js/car.js', 'utf8').includes('reportBlock('));

@@ -100,7 +100,7 @@ async function main() {
   async function openLoginUi(page: any) { await q('DELETE FROM auth_throttle'); await page.goto(base + '/account/'); await page.waitForSelector('.acc-empty .btn-y'); await page.click('.acc-empty .btn-y'); await page.waitForSelector('.modal'); }
   async function emailUser(page: any) {   // новый пользователь только с почтой, контакт указан
     const email = newMail(); await openLoginUi(page); await page.click('[data-login-email]'); await page.waitForSelector('#em-in'); await page.fill('#em-in', email); await page.click('.em-form .btn-y'); await page.waitForSelector('#em-code');
-    await page.fill('#em-code', codeOf(email)); await page.click('.modal .btn-y:has-text("Создать аккаунт")'); await page.waitForSelector('#reg-phone');
+    await page.fill('#em-code', codeOf(email)); await page.click('.modal .btn-y:has-text("Создать аккаунт")'); await page.click('[data-skip-password]'); await page.waitForSelector('#reg-phone');
     await page.fill('#reg-phone', '+7 701 555 44 33'); await page.click('.modal-lock .btn-y'); await page.waitForSelector('.acc-prof', { timeout: 15000 }); return email;
   }
   const newTab = async (ctx: any, act: () => Promise<void>) => { const [np] = await Promise.all([ctx.waitForEvent('page', { timeout: Number(process.env.UNTIL_MS || 8000) }), act()]); await np.waitForLoadState('domcontentloaded').catch(() => {}); return np; };
@@ -143,8 +143,8 @@ async function main() {
     console.log('-- динамические ссылки и меню');
     await page.evaluate(() => { const a = document.createElement('a'); a.id = 'dyn'; a.href = 'https://t.me/TaxiRent_kz_bot'; a.textContent = 'динамическая'; document.querySelector('main')!.append(a); });
     await until(async () => (await page.getAttribute('#dyn', 'href')) === '/account/?place=1'); ok('динамически созданная ссылка тоже заблокирована', (await page.getAttribute('#dyn', 'href')) === '/account/?place=1');
-    if (mobile) { if (await page.isHidden('#mnav')) await page.click('#burger'); ok('мобильное меню: нет прямого адреса бота', (await page.$$eval('#mnav a', (as: any[]) => as.filter((a) => /_bot/.test(a.getAttribute('href') || '')).length)) === 0); await page.click('#mnav a.btn-y'); await page.waitForSelector('.modal-ov [data-place-link]'); ok('меню: обычный клик открывает диалог', true); await page.click('.modal-ov .btn-line:has-text("Отмена")'); await page.waitForSelector('.modal-ov', { state: 'detached' }); }
-    else { await page.click('.hdr-cta'); await page.waitForSelector('.modal-ov [data-place-link]'); ok('шапка: обычный клик открывает диалог', true); await page.click('.modal-ov .btn-line:has-text("Отмена")'); await page.waitForSelector('.modal-ov', { state: 'detached' }); }
+    if (mobile) { if (await page.isHidden('#mnav')) await page.click('#burger'); ok('мобильное меню: нет прямого адреса бота', (await page.$$eval('#mnav a', (as: any[]) => as.filter((a) => /_bot/.test(a.getAttribute('href') || '')).length)) === 0); ok('меню: «Разместить авто» ведёт на сайт (/place/), а не в бота', (await page.getAttribute('#mnav a.btn-y', 'href')) === '/place/'); }
+    else { ok('шапка: «Разместить авто» ведёт на сайт (/place/), а не в бота', (await page.getAttribute('.hdr-cta', 'href')) === '/place/'); }
     await page.click('footer a:has-text("Telegram-бот")'); await page.waitForSelector('.modal-ov [data-place-link]'); ok('подвал: обычный клик открывает диалог', tgHits === 0); await page.click('.modal-ov .btn-line:has-text("Отмена")'); await page.waitForSelector('.modal-ov', { state: 'detached' });
 
     console.log('-- состояние загрузки сессии');
@@ -180,7 +180,7 @@ async function main() {
     ok('связанный пользователь: Ctrl+click открывает бота', await (async () => { for (let i = 0; i < 20; i++) { if (ok2.url().startsWith(BOT) || tgHits > 0) return true; await sleep(200); } return false; })()); await ok2.close();
     ok('нет горизонтального скролла', await noOverflow(page));
     ok('нет ошибок JS', errs.length === 0, errs.join('|'));
-    } catch (e) { ok(`${label}: сценарий завершился исключением`, false, String(e).split('\n')[0].slice(0, 200)); }
+    } catch (e) { ok(`${label}: сценарий завершился исключением`, false, String((e as any).stack).split('\n').filter((x: string) => /bot_link_guard|waiting/.test(x)).join(' ').slice(0, 300)); }
     await ctx.close();
   }
 
