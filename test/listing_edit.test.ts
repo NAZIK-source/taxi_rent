@@ -191,3 +191,25 @@ test('E8: смена главного фото обновляет фото в к
     await syncChannel(fakeApi, id); assert.equal(n('editMessageMedia'), 1, 'фото не менялось — медиа не шлётся повторно'); assert.equal((await q('SELECT count(*)::int n FROM channel_posts'))[0].n, 1);
   } finally { config.channelId = prev; }
 });
+
+test('E9: главное фото — строго по position (Telegram и сайт вперемешку); текстовый пост при появлении фото заменяется одним постом с фото', async () => {
+  const prev = config.channelId; config.channelId = '@TaxiRent_kz';
+  try {
+    const u = await emailUser(); const id = await mk(u, 2, 'active'); const [w1, w2] = await photosOf(id);
+    const n = (m: string) => sent.filter((x) => x.method === m).length;
+    // смешанные: фото из бота (tg_file_id) стоит ПОСЛЕ сайтового → главным остаётся сайтовое (по position), а не «первое с file_id»
+    await q(`INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,'TG_FILE_X',2)`, [id]);
+    assert.equal(await syncChannel(fakeApi, id), 'posted'); const post = sent.find((x) => x.method === 'sendPhoto')!;
+    assert.notEqual(post.args[1], 'TG_FILE_X', 'главное — по position, не по tg_file_id'); assert.equal(Number((await q('SELECT photo_id FROM channel_posts WHERE listing_id=$1', [id]))[0].photo_id), w1.id);
+    // Telegram-фото ставят главным → фото заменяется в том же сообщении
+    await q(`UPDATE photos SET position = CASE WHEN tg_file_id IS NOT NULL THEN 0 ELSE position+1 END WHERE listing_id=$1`, [id]);
+    assert.equal(await syncChannel(fakeApi, id), 'edited'); assert.equal(n('editMessageMedia'), 1); assert.equal(sent.find((x) => x.method === 'editMessageMedia')!.args[2].media, 'TG_FILE_X'); assert.equal(n('sendPhoto'), 1);
+    // текстовый пост → фото: старое сообщение удаляется, публикуется один новый пост с фото
+    await q('DELETE FROM channel_posts'); await q(`INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1,-100,77,false)`, [id]); sent.length = 0;
+    assert.equal(await syncChannel(fakeApi, id), 'posted');
+    assert.equal(n('deleteMessage'), 1); assert.equal(sent.find((x) => x.method === 'deleteMessage')!.args[1], 77); assert.equal(n('sendPhoto'), 1); assert.equal(n('sendMessage'), 0);
+    const cp = (await q('SELECT message_id, has_photo FROM channel_posts WHERE listing_id=$1', [id])); assert.equal(cp.length, 1); assert.equal(cp[0].has_photo, true);
+    sent.length = 0; await syncChannel(fakeApi, id); assert.equal(n('sendPhoto'), 0, 'повторная синхронизация дубля не создаёт'); assert.equal(n('deleteMessage'), 0);
+    void w2;
+  } finally { config.channelId = prev; }
+});

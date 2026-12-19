@@ -99,6 +99,7 @@ export const definiteTelegramRefusal = (e: unknown) => e instanceof GrammyError 
 const notFound = (e: any) => /message to (edit|delete) not found|MESSAGE_ID_INVALID/i.test(String(e?.description ?? e?.message ?? e));
 const notModified = (e: any) => /message is not modified/i.test(String(e?.description ?? e?.message ?? e));
 
+class TextToPhoto extends Error {}
 export type SyncOutcome = 'posted' | 'edited' | 'removed' | 'noop' | 'disabled';
 
 /**
@@ -137,7 +138,7 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
   // Главное фото — первое по позиции. Telegram-фото (бот) — по file_id; фото, загруженное через сайт, — байтами с диска (JPEG), после проверки хэша.
   const photos = await q<{ id: number; tg_file_id: string | null; storage_key: string | null; sha256: string | null; bytes: number | null }>(
     'SELECT id, tg_file_id, storage_key, sha256, bytes FROM photos WHERE listing_id=$1 ORDER BY position, id', [listingId]);
-  const main = photos.find((p) => p.tg_file_id) ?? photos[0];
+  const main = photos[0];                                                    // главное фото — строго первое по position (смешанные Telegram/сайт не меняют порядок)
   const mainId = main ? Number(main.id) : null;
   if (post) {
     try {
@@ -153,14 +154,24 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
           return 'edited';
         } catch (e) { if (!notModified(e)) throw e; await q('UPDATE channel_posts SET photo_id=$2 WHERE listing_id=$1', [listingId, mainId]); }   // то же фото уже стоит: достаточно подписи
       }
+      // Пост был текстовым, а фото появилось (например, фото на сайте, которое бот раньше не видел): в текстовое сообщение фото не добавить —
+      // удаляем его и публикуем один новый пост с фото ниже (запись канала снимается вместе с удалением, дубля не будет).
+      if (!post.has_photo && main) {
+        if (!main.tg_file_id && !(main.storage_key && await storedPhotoForTelegram(photoStorage(), main))) throw new Error('main photo is not readable');   // не удаляем пост, пока не убедились, что новый можно опубликовать
+        await api.deleteMessage(post.chat_id, post.message_id).catch((e) => { if (!notFound(e)) throw e; });
+        await q('DELETE FROM channel_posts WHERE listing_id=$1', [listingId]);
+        throw new TextToPhoto();
+      }
       if (post.has_photo) await api.editMessageCaption(post.chat_id, post.message_id, { caption, reply_markup: editMarkup });
       else await api.editMessageText(post.chat_id, post.message_id, caption, { reply_markup: editMarkup });
       return 'edited';
     } catch (e) {
-      if (notModified(e)) return 'noop';
-      if (!notFound(e)) throw e;
-      // Пост удалили вручную — публикуем заново.
-      await q('DELETE FROM channel_posts WHERE listing_id=$1', [listingId]);
+      if (!(e instanceof TextToPhoto)) {                                      // TextToPhoto: пост уже удалён, публикуем новый ниже
+        if (notModified(e)) return 'noop';
+        if (!notFound(e)) throw e;
+        // Пост удалили вручную — публикуем заново.
+        await q('DELETE FROM channel_posts WHERE listing_id=$1', [listingId]);
+      }
     }
   }
 
