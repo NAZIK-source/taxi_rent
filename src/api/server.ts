@@ -16,6 +16,8 @@ import { approveCatalogRequest, listCatalogRequests, listMakes, listModels, reje
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { closeReport, DeletionError, eraseUser, listReports } from '../services/compliance.js';
+import { viewerOf } from './viewer.js';
+import { isOwnerHidden } from '../services/userBlocks.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
 import { matchesStored, type StoredMeta } from '../services/photoIntegrity.js';
@@ -136,14 +138,18 @@ export function buildServer(bot?: Bot) {
       return searchCatalog({ q: o.q, kind: o.kind, makeSlug: o.make, limit: o.limit });
     });
 
-    pub.get('/api/listings', async (req) => {
-      const r = await searchListings(req.query);
+    pub.get('/api/listings', async (req, reply) => {
+      const viewer = await viewerOf(req);
+      if (viewer) reply.header('cache-control', 'private, no-store');                 // выдача зависит от скрытых этим пользователем арендодателей
+      const r = await searchListings(req.query, viewer);
       return { total: r.total, items: r.items.map(toPublic) };
     });
 
     pub.get('/api/listings/:id', async (req, reply) => {
       const l = await getListing(idOf(req));
       if (!l || !PUBLIC_STATUSES.includes(l.status)) return reply.code(404).send({ error: 'Не найдено' });
+      const viewer = await viewerOf(req);
+      if (viewer) { reply.header('cache-control', 'private, no-store'); if (await isOwnerHidden(viewer, Number(l.owner_id))) return reply.code(404).send({ error: 'Не найдено' }); }
       // уровень арендодателя — из тех же фактов и правил, что в кабинете; наружу только уровень, без внутренних данных владельца
       const lvl = publicLevel((await ownerFacts([l.owner_id])).get(Number(l.owner_id)));
       return { ...toPublic(l), owner_level: lvl };
@@ -159,7 +165,7 @@ export function buildServer(bot?: Bot) {
     const contactHandler = async (req: FastifyRequest, reply: FastifyReply) => {
       const params = req.params as any;
       const listingId = params?.id ?? (req.body as any)?.listingId;
-      const r = await getContactLink(z.coerce.number().int().positive().parse(listingId), req.body);
+      const r = await getContactLink(z.coerce.number().int().positive().parse(listingId), req.body, await viewerOf(req));
       return r ? r : reply.code(404).send({ error: 'Контакт недоступен' });
     };
     pub.post('/api/listings/:id/contact', lim(20, '10 minutes'), contactHandler);
@@ -246,7 +252,7 @@ export function buildServer(bot?: Bot) {
     admin.post('/api/admin/reports/:id/close', STAFF, async (req, reply) =>
       (await closeReport(idOf(req), adminId(req), z.enum(['resolved', 'rejected']).parse((req.body as any)?.status))) ? { ok: true } : notFound(reply, 'Жалоба не найдена или уже закрыта'));
     admin.post('/api/admin/users/:id/erase', ADMIN, async (req, reply) => {
-      try { return (await eraseUser(idOf(req), adminId(req))) ? { ok: true } : { ok: true, already: true }; }
+      try { const r = await eraseUser(idOf(req), adminId(req), { force: (req.query as any)?.force === '1' }); return r === 'deferred' ? reply.code(409).send({ error: 'deferred', message: 'Пост в канале ещё не снят; повторите позже или укажите ?force=1' }) : r === 'already' ? { ok: true, already: true } : { ok: true }; }
       catch (e) { if (e instanceof DeletionError) return notFound(reply, e.message); throw e; }
     });
     admin.post('/api/admin/users/:id/unblock', ADMIN, async (req, reply) =>

@@ -11,6 +11,7 @@ BEGIN
   RETURN OLD;
 END $$;
 DROP TABLE IF EXISTS account_deletion_requests;
+DROP TABLE IF EXISTS user_blocks;
 DROP INDEX IF EXISTS reports_open_once_user;
 DROP INDEX IF EXISTS reports_open_once_listing;
 DROP INDEX IF EXISTS reports_open_idx;

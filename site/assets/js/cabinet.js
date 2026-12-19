@@ -259,12 +259,24 @@ function listView() {
 let shell = null;
 function ensureShell() {
   if (shell && root.contains(shell.prof)) return shell;
-  shell = { prof: h('div', { id: 'cab-prof' }), list: h('section', { 'aria-label': 'Мои объявления', id: 'cab-list' }) };
+  shell = { prof: h('div', { id: 'cab-prof' }), blocks: h('section', { 'aria-label': 'Скрытые арендодатели', id: 'cab-blocks', hidden: true }), list: h('section', { 'aria-label': 'Мои объявления', id: 'cab-list' }) };
   const foot = h('section', { class: 'acc-foot', 'aria-label': 'Данные и аккаунт' },
     h('a', { href: '/privacy/' }, 'Конфиденциальность'), h('a', { href: '/terms/' }, 'Правила сервиса'),
     h('button', { class: 'linkbtn', type: 'button', onclick: deleteDialog }, 'Удалить аккаунт'));
-  root.replaceChildren(h('h1', {}, 'Личный кабинет'), shell.prof, shell.list, foot);
+  root.replaceChildren(h('h1', {}, 'Личный кабинет'), shell.prof, shell.list, shell.blocks, foot);
+  loadBlocks();
   return shell;
+}
+/** Скрытые арендодатели: список с кнопкой «Показать снова» (имя — публичное, как в объявлениях). */
+async function loadBlocks() {
+  const ep = S.epoch;
+  const r = await authedGet('/api/web/me/blocks');
+  if (ep !== S.epoch || auth.status !== 'auth' || !shell || r.status !== 200) return;
+  const items = r.data.items || [];
+  shell.blocks.hidden = !items.length;
+  shell.blocks.replaceChildren(...(items.length ? [h('h2', {}, 'Скрытые арендодатели'), h('p', { class: 'cab-note' }, 'Их объявления не показываются вам в каталоге. Другим пользователям они видны.'),
+    h('ul', { class: 'blk-list' }, items.map((b) => h('li', {}, h('span', {}, b.name || 'Арендодатель'),
+      h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: async (e) => { e.currentTarget.disabled = true; const x = await send('DELETE', '/api/web/me/blocks/' + b.id); if (x.status === 200 || x.status === 404) loadBlocks(); else { e.currentTarget.disabled = false; toast('Не удалось вернуть арендодателя', 'error'); } } }, 'Показать снова'))))] : []));
 }
 function drawProfile() {
   if (auth.status !== 'auth' || !S.profile) return;

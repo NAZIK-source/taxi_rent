@@ -140,3 +140,23 @@ test('справочник: неизвестная марка и модель о
   const s2 = (await q(`SELECT step, data FROM bot_state WHERE tg_id=$1`, [id]))[0];
   assert.equal(s2.step, 'year'); assert.equal(s2.data.model, 'Model1');
 });
+
+test('публикация через бота без согласия с правилами невозможна; после «Принимаю» — проходит', async () => {
+  process.env.BOT_REQUIRE_TERMS = '1';
+  try { await consentFlow(); } finally { process.env.BOT_REQUIRE_TERMS = '0'; }
+});
+
+async function consentFlow() {
+  await dialog(5001);
+  const draftId = (await q(`SELECT data->>'draftId' AS id FROM bot_state WHERE tg_id=5001`))[0].id;   // без pubData: он сам выдаёт согласие
+  const before = calls.length;
+  await send(cb(5001, `pub:ok:${draftId}`));
+  assert.equal(await count(5001), 0, 'без согласия объявление не создано');
+  const ask = calls.slice(before).find((c) => c.method === 'sendMessage' && c.payload.chat_id === 5001);
+  assert.ok(ask && JSON.stringify(ask.payload.reply_markup).includes(`terms:ok:${draftId}`) && JSON.stringify(ask.payload.reply_markup).includes('/terms/'));
+  assert.equal((await q(`SELECT count(*)::int n FROM bot_state WHERE tg_id=5001 AND step='preview'`))[0].n, 1, 'черновик сохранён');
+  await send(cb(5001, `terms:ok:${draftId}`));
+  assert.equal((await q(`SELECT count(*)::int n FROM user_consents c JOIN telegram_accounts t ON t.user_id=c.user_id WHERE t.tg_id=5001 AND c.doc='terms'`))[0].n, 1);
+  await send(cb(5001, `pub:ok:${draftId}`));
+  assert.equal(await count(5001), 1);
+}

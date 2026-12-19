@@ -122,6 +122,18 @@ async function main() {
   await V.page.reload(); await V.page.waitForSelector('.rep button'); await V.page.click('.rep button'); await V.page.waitForSelector('.rep-form'); await V.page.fill('.rep-form textarea', 'ещё раз');
   await V.page.selectOption('.rep-form select >> nth=1', 'spam'); await V.page.click('.rep-form .btn-dark'); await V.page.waitForSelector('.rep .note');
   ok('повтор не создаёт дубль', /уже принята/.test(await text(V.page, '.rep .note')) && await cnt(`SELECT count(*)::int n FROM reports`) === 1);
+  console.log('== скрыть арендодателя');
+  await V.page.reload(); await V.page.waitForSelector('.rep button >> nth=1'); await V.page.click('.rep button >> nth=1'); await V.page.waitForSelector('.rep .note');
+  ok('арендодатель скрыт, подсказка про кабинет', /скрыт/.test(await text(V.page, '.rep .note')) && await cnt(`SELECT count(*)::int n FROM user_blocks`) === 1);
+  await V.page.goto(base + `/car/?id=${created.id}`); await V.page.waitForLoadState('networkidle'); await V.page.waitForTimeout(800);
+  ok('карточка скрытого арендодателя недоступна', (await V.page.$$('.rep')).length === 0);
+  await V.page.goto(base + '/account/'); await V.page.waitForSelector('#cab-blocks:not([hidden]) .blk-list li');
+  ok('в кабинете виден список скрытых', (await V.page.$$('#cab-blocks li')).length === 1); await V.page.screenshot({ path: `${SHOTS}/blocks.png`, fullPage: true });
+  ok('нет горизонтального скролла', await noOverflow(V.page));
+  await V.page.click('#cab-blocks li .btn'); await V.page.waitForSelector('#cab-blocks[hidden]', { state: 'attached' });
+  ok('«Показать снова» возвращает арендодателя', await cnt(`SELECT count(*)::int n FROM user_blocks`) === 0);
+  await V.page.goto(base + `/car/?id=${created.id}`); await V.page.waitForSelector('.rep');
+  ok('карточка снова доступна', true);
   ok('ошибок в консоли нет', V.errs.length === 0, V.errs.join('|'));
 
   console.log('== удаление аккаунта из кабинета');

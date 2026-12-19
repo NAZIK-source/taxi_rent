@@ -583,3 +583,8 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .doc .upd { color: #5f6368; font-size: 14px; }
 .doc .done { padding: 14px 16px; border-radius: 12px; background: var(--y-soft); font-weight: 600; }
 .rep-form textarea { font: inherit; resize: vertical; }
+.rep { display: flex; flex-wrap: wrap; gap: 8px; }
+.rep-form, .rep > p { flex-basis: 100%; }
+#cab-blocks { margin-top: 28px; }
+.blk-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.blk-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

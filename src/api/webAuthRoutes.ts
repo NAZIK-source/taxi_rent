@@ -35,6 +35,7 @@ import { photoLimit } from '../services/photoLimit.js';
 import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
 import { notifyAdmins } from '../bot/moderationNotice.js';
 import { createReport, DeletionError, notifyReport, ReportError, requestAccountDeletion } from '../services/compliance.js';
+import { BlockError, blockOwnerOfListing, listBlockedOwners, unblockOwner } from '../services/userBlocks.js';
 import { editWebListing, EditError, getEditForm } from '../services/listingEdit.js';
 
 const PRICE_STATUSES = ['pending', 'active', 'paused', 'rented'] as const;
@@ -510,6 +511,29 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
       if (e instanceof ReportError) return reply.code(e.code === 'not_found' ? 404 : e.code === 'rate' ? 429 : 422).send({ error: e.code, message: e.message });
       throw e;
     }
+  });
+
+  // ───── скрыть арендодателя ─────
+  app.get('/api/web/me/blocks', lim(60, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    return { items: await listBlockedOwners(p.userId) };
+  });
+  app.post('/api/web/me/blocks', { ...lim(30, '1 minute'), bodyLimit: 1024 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const lid = (req.body as any)?.listing_id;
+    if (!(typeof lid === 'number' && Number.isSafeInteger(lid) && lid > 0)) return reply.code(422).send({ error: 'invalid', message: 'Не указано объявление' });
+    try { const r = await blockOwnerOfListing(p.userId, lid); return reply.code(r.created ? 201 : 200).send({ ok: true, created: r.created }); }
+    catch (e) { if (e instanceof BlockError) return reply.code(e.code === 'self' ? 422 : 404).send({ error: e.code, message: e.message }); throw e; }
+  });
+  app.delete('/api/web/me/blocks/:id', lim(30, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req); if (id === null) return reply.code(404).send({ error: 'not_found' });
+    return (await unblockOwner(p.userId, id)) ? { ok: true } : reply.code(404).send({ error: 'not_found' });
   });
 
   app.post('/api/web/me/delete-account', { ...lim(5, '10 minutes'), bodyLimit: 1024 }, async (req, reply) => {

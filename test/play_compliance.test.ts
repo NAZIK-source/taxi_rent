@@ -10,7 +10,7 @@ import { config } from '../src/config.js';
 import { buildServer } from '../src/api/server.js';
 import { setMailTransportForTests } from '../src/services/mailer.js';
 import { unblockUser } from '../src/services/moderation.js';
-import { closeReport, eraseUser, requestAccountDeletion, listReports } from '../src/services/compliance.js';
+import { closeReport, eraseUser, processDeletionRequests, requestAccountDeletion, listReports } from '../src/services/compliance.js';
 import { LocalPhotoStorage } from '../src/services/photoStorage.js';
 import { uploadStaged } from '../src/services/photoStaging.js';
 import { makeAdmin, resetDb } from './helpers.js';
@@ -115,34 +115,104 @@ test('P3: 10 жалоб в час — предел', async () => {
   const r = await v.br.call('POST', '/api/web/reports', { payload: { listing_id: id, reason: 'fraud' } }); assert.equal(r.statusCode, 429);
 });
 
-test('P4: удаление аккаунта — запрос из кабинета закрывает вход, архивирует объявления, снимает пост; стирание обезличивает', async () => {
+test('P4: удаление аккаунта — запрос закрывает вход, архивирует объявления, снимает пост; стирание обезличивает и удаляет только свои файлы', async () => {
   const u = await emailUser(); const keep = await emailUser('+7 701 222 33 44');
   const a = lid(await mk(u)); const b = lid(await mk(u)); const other = lid(await mk(keep, { contact_phone: '+7 701 222 33 44' }));
-  await q(`UPDATE listings SET status='active', published_at=now() WHERE id=ANY($1)`, [[a, b, other]]);
+  await q(`UPDATE listings SET status='active', published_at=now(), description='звоните 8 700 000 00 00' WHERE id=ANY($1)`, [[a, b, other]]);
   await q('DELETE FROM channel_jobs');
   assert.equal((await u.br.call('POST', '/api/web/me/delete-account', { payload: {} })).statusCode, 422, 'без подтверждения нельзя');
   assert.equal((await new Browser().call('POST', '/api/web/me/delete-account', { payload: { confirm: true } })).statusCode, 401);
   const r = await u.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true } }); assert.equal(r.statusCode, 200, r.body); assert.equal(r.json().already, false);
   assert.equal((await u.br.call('GET', '/api/web/me')).statusCode, 401, 'сессия больше не действует');
-  assert.equal((await u.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true } })).statusCode, 401);
   assert.deepEqual((await q(`SELECT status FROM listings WHERE owner_id=$1`, [u.uid])).map((x: any) => x.status), ['archived', 'archived']);
   assert.equal((await q(`SELECT status FROM listings WHERE id=$1`, [other]))[0].status, 'active', 'чужие объявления не затронуты');
   assert.deepEqual((await q(`SELECT listing_id FROM channel_jobs ORDER BY 1`)).map((x: any) => Number(x.listing_id)), [a, b], 'посты в канале сняты через очередь');
   assert.equal((await requestAccountDeletion(u.uid)).already, true, 'повтор идемпотентен');
   const adm = (await makeAdmin()).user.id;
   assert.equal(await unblockUser(u.uid, adm), false, 'аккаунт с запросом удаления разблокировать нельзя');
-  assert.equal((await q('SELECT is_blocked FROM users WHERE id=$1', [u.uid]))[0].is_blocked, true);
 
+  // файлы: свои удаляются, чужие и общие — нет
+  const mine = (await q(`SELECT storage_key, thumb_key, listing_id FROM photos WHERE listing_id=ANY($1)`, [[a, b]])) as any[];
+  const theirs = (await q(`SELECT storage_key, thumb_key FROM photos WHERE listing_id=$1`, [other])) as any[];
+  assert.equal(mine.length, 2); assert.equal(theirs.length, 1);
+  const sharedKey = mine[0].storage_key as string;
+  await q(`INSERT INTO photos (listing_id, storage_key, thumb_key, position, sha256, bytes, thumb_sha256, thumb_bytes) SELECT $1, storage_key, thumb_key, 5, sha256, bytes, thumb_sha256, thumb_bytes FROM photos WHERE listing_id=$2 AND storage_key=$3`, [other, mine[0].listing_id, sharedKey]);   // чужая запись ссылается на тот же файл
+  const foreignKey = theirs[0].storage_key as string;
+  await q(`INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,'photo_remove','listing',$2,$3)`, [u.uid, a, { keys: [foreignKey] }]);   // «подложенный» путь чужого файла
+  const staged = await stageSvc(u.uid, uuid(900), 1, 77); assert.equal(staged.length, 1);
+  const keepStaged = await stageSvc(keep.uid, uuid(901), 1, 78); assert.equal(keepStaged.length, 1);
+  const filesBefore = files().filter((f) => f.endsWith('.webp')).length;
+  const stKeep = (await q('SELECT storage_key FROM photo_staging WHERE user_id=$1', [keep.uid]))[0].storage_key as string;
   await q(`UPDATE users SET name='Иван Иванов', phone='+77001234567' WHERE id=$1`, [u.uid]);
-  assert.equal(await eraseUser(u.uid, adm), true); assert.equal(await eraseUser(u.uid, adm), false);
+  await q(`INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1,$2)`, [u.uid, keep.uid]);
+
+  assert.equal(await eraseUser(u.uid, adm), 'deferred', 'пока пост в канале не снят (задача в очереди) — откладывается');
+  await q(`DELETE FROM channel_jobs`);                                                           // очередь отработала
+  assert.equal(await eraseUser(u.uid, adm), 'erased'); assert.equal(await eraseUser(u.uid, adm), 'already');
+  const all = files().map((f) => f.slice(root.length + 1));
+  assert.ok(all.includes(sharedKey), 'файл, на который ссылается чужая запись, сохранён');
+  assert.ok(all.includes(foreignKey), 'файл чужого объявления не удалён даже по подложенному ключу');
+  assert.ok(all.includes(stKeep), 'черновик другого пользователя цел');
+  assert.ok(all.includes(mine[1].storage_key) === false && all.includes(mine[1].thumb_key) === false, 'собственные файлы удалены');
+  assert.ok(files().filter((f) => f.includes('/st/') && f.includes(`/${u.uid}/`)).length === 0, 'черновики пользователя удалены');
+  assert.ok(files().filter((f) => f.endsWith('.webp')).length < filesBefore);
+  assert.equal((await q('SELECT count(*)::int n FROM photos WHERE listing_id=ANY($1)', [[a, b]]))[0].n, 0);
   const x = (await q('SELECT name, phone, fleet_name FROM users WHERE id=$1', [u.uid]))[0]; assert.deepEqual(x, { name: null, phone: null, fleet_name: null });
   assert.equal((await q('SELECT count(*)::int n FROM auth_identities WHERE user_id=$1', [u.uid]))[0].n, 0);
   assert.equal((await q('SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1', [u.uid]))[0].n, 0);
-  assert.equal((await q(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND contact_phone IS NOT NULL`, [u.uid]))[0].n, 0);
-  assert.equal((await q(`SELECT count(*)::int n FROM listings WHERE owner_id=$1`, [keep.uid]))[0].n, 1);
+  assert.equal((await q('SELECT count(*)::int n FROM user_blocks'))[0].n, 0);
+  assert.equal((await q(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND (contact_phone IS NOT NULL OR description IS NOT NULL OR fleet_terms IS NOT NULL)`, [u.uid]))[0].n, 0, 'в объявлениях нет текстов и контактов');
+  assert.equal((await q(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND status='archived'`, [u.uid]))[0].n, 2, 'обезличенные архивные записи остались');
+  assert.equal((await q(`SELECT description FROM listings WHERE id=$1`, [other]))[0].description, 'звоните 8 700 000 00 00', 'чужое объявление не тронуто');
   assert.equal((await q('SELECT count(*)::int n FROM auth_identities WHERE user_id=$1', [keep.uid]))[0].n, 1, 'данные других пользователей целы');
-  assert.ok((await q(`SELECT 1 FROM audit_log WHERE action='erase_user' AND entity_id=$1`, [u.uid])).length === 1);
+  assert.equal((await q(`SELECT count(*)::int n FROM user_consents WHERE user_id=$1`, [u.uid]))[0].n, 1, 'доказательство согласия сохранено');
+  const au = (await q(`SELECT details FROM audit_log WHERE action='erase_user' AND entity_id=$1`, [u.uid]))[0].details; assert.ok(au.files_removed >= 4 && au.files_kept >= 2); assert.equal(au.forced, false);
   await assert.rejects(eraseUser(keep.uid, adm), /не найден/);
+});
+
+test('P4b: автоисполнение — после льготного периода; пост в канале откладывает, через 14 дней — принудительно', async () => {
+  const u = await emailUser(); const a = lid(await mk(u));
+  await q(`UPDATE listings SET status='active' WHERE id=$1`, [a]);
+  await requestAccountDeletion(u.uid);
+  assert.deepEqual(await processDeletionRequests(), { erased: 0, deferred: 0, failed: 0 }, 'льготный период не прошёл');
+  await q(`UPDATE account_deletion_requests SET requested_at = now() - interval '2 hours' WHERE user_id=$1`, [u.uid]);
+  await q(`INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1, -100, 7, true)`, [a]);
+  assert.deepEqual(await processDeletionRequests(), { erased: 0, deferred: 1, failed: 0 }, 'пост ещё в канале');
+  await q(`DELETE FROM channel_posts`); await q(`DELETE FROM channel_jobs`);
+  assert.deepEqual(await processDeletionRequests(), { erased: 1, deferred: 0, failed: 0 });
+  assert.deepEqual(await processDeletionRequests(), { erased: 0, deferred: 0, failed: 0 }, 'повтор ничего не делает');
+  assert.equal((await q(`SELECT erased_by FROM account_deletion_requests WHERE user_id=$1`, [u.uid]))[0].erased_by, null);
+  // принудительно через 14 дней
+  const w = await emailUser('+7 702 333 44 55'); const c = lid(await mk(w, { contact_phone: '+7 702 333 44 55' }));
+  await requestAccountDeletion(w.uid); await q(`INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1, -100, 8, true)`, [c]);
+  await q(`UPDATE account_deletion_requests SET requested_at = now() - interval '15 days' WHERE user_id=$1`, [w.uid]);
+  assert.equal((await processDeletionRequests()).erased, 1);
+  assert.equal((await q(`SELECT details FROM audit_log WHERE action='erase_user' AND entity_id=$1`, [w.uid]))[0].details.forced, true);
+});
+
+test('P4c: скрыть арендодателя — только для себя; каталог, карточка, контакты; снять; чужую запись снять нельзя', async () => {
+  const owner = await emailUser(); const v = await emailUser('+7 701 222 33 44'); const w = await emailUser('+7 702 333 44 55');
+  const id = lid(await mk(owner)); await q(`UPDATE listings SET status='active', published_at=now() WHERE id=$1`, [id]);
+  const get = (br: Browser, url: string) => br.call('GET', url);
+  const post = (br: Browser, payload: any) => br.call('POST', '/api/web/me/blocks', { payload });
+  assert.equal((await post(new Browser(), { listing_id: id })).statusCode, 401);
+  assert.equal((await post(v.br, { listing_id: id }, )).statusCode, 201);
+  assert.equal((await post(owner.br, { listing_id: id })).statusCode, 422, 'себя скрыть нельзя');
+  assert.equal((await post(v.br, { listing_id: 999999 })).statusCode, 404);
+  assert.equal((await post(v.br, { listing_id: 'x' })).statusCode, 422);
+  assert.equal((await post(v.br, { listing_id: id })).statusCode, 200, 'повтор идемпотентен');
+  assert.equal((await get(v.br, '/api/listings')).json().total, 0, 'в каталоге у скрывшего пусто');
+  assert.equal((await get(v.br, `/api/listings/${id}`)).statusCode, 404);
+  assert.equal((await v.br.call('POST', `/api/listings/${id}/contact`, { payload: { kind: 'call' } })).statusCode, 404, 'контакт скрытого недоступен');
+  assert.equal((await get(w.br, '/api/listings')).json().total, 1, 'другим пользователям видно');
+  assert.equal((await get(new Browser(), '/api/listings')).json().total, 1, 'гостю видно');
+  assert.equal((await get(w.br, `/api/listings/${id}`)).statusCode, 200);
+  assert.equal((await w.br.call('POST', `/api/listings/${id}/contact`, { payload: { kind: 'call' } })).statusCode, 200);
+  const list = (await get(v.br, '/api/web/me/blocks')).json().items; assert.equal(list.length, 1); assert.ok(!JSON.stringify(list).includes('owner_id'));
+  assert.equal((await w.br.call('DELETE', `/api/web/me/blocks/${list[0].id}`)).statusCode, 404, 'чужую запись снять нельзя');
+  assert.equal((await v.br.call('DELETE', `/api/web/me/blocks/${list[0].id}`)).statusCode, 200);
+  assert.equal((await get(v.br, '/api/listings')).json().total, 1, 'после снятия объявление снова видно');
+  assert.equal((await get(v.br, `/api/listings/${id}`)).statusCode, 200);
 });
 
 test('P5: администратор не может удалить аккаунт через кабинет', async () => {

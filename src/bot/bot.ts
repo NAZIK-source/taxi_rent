@@ -12,6 +12,8 @@ import { listAdminTelegramIds } from '../services/adminAuth.js';
 import { confirmPhoneViaTelegramContact, findUserByIdentity } from '../services/authIdentities.js';
 import { IdentityConflictError, InvalidIdentityError } from '../services/authErrors.js';
 import { challengeForStart, confirmChallengeByBot, START_TOKEN_RE } from '../services/telegramLogin.js';
+import { hasAcceptedTerms, recordTermsConsent } from '../services/compliance.js';
+import { withTx } from '../db.js';
 import { startMessage } from './authNotice.js';
 import { notifyAdmins as notifyAdminsOf } from './moderationNotice.js';
 import { revokeAllSessions } from '../services/sessions.js';
@@ -621,6 +623,16 @@ export function createBot(token: string) {
   const safeErr = (e: any) => [e?.name, e?.code, e?.error_code].filter(Boolean).join(':') || 'error';
   const safe = async <T>(label: string, fn: () => Promise<T>): Promise<T | undefined> => { try { return await fn(); } catch (e) { console.error(label, safeErr(e)); return undefined; } };
 
+  bot.callbackQuery(/^terms:ok:[\w-]{1,50}$/, async (ctx) => {
+    try {
+      const uid = (await me(ctx)).id;
+      await withTx((tx) => recordTermsConsent(tx, uid));
+      await safe('terms.ack', () => ctx.answerCallbackQuery({ text: 'Правила приняты' }));
+      await safe('terms.keyboard', () => dropKeyboard(ctx));
+      await safe('terms.reply', () => ctx.reply('Спасибо. Теперь нажмите «Отправить на модерацию» под предпросмотром ещё раз.'));
+    } catch (e) { console.error('terms.accept', safeErr(e)); await safe('terms.ack', () => ctx.answerCallbackQuery({ text: 'Не удалось сохранить. Повторите.' })); }
+  });
+
   bot.callbackQuery(/^pub:ok:/, async (ctx) => {
     const m = PUB_RE.exec(ctx.callbackQuery.data);
     const stale = async () => { await safe('publish.ack', () => ctx.answerCallbackQuery({ text: STALE_PREVIEW })); await safe('publish.keyboard', () => dropKeyboard(ctx)); };
@@ -632,6 +644,12 @@ export function createBot(token: string) {
       await safe('publish.ack', () => ctx.answerCallbackQuery());   // ошибка подтверждения callback не прерывает сохранение
       u = (await q('SELECT id, phone FROM users WHERE id=$1', [(await me(ctx)).id]))[0];   // актуальные данные владельца
       if (!u) throw new Error('owner missing');
+      if (process.env.BOT_REQUIRE_TERMS !== '0' && !(await hasAcceptedTerms(u.id))) {   // '0' — только для тестов, не связанных с согласием
+             // согласие с правилами обязательно во всех каналах размещения (на сайте — флажок)
+        const base = config.siteUrl.replace(/\/$/, '');
+        const kb = new InlineKeyboard().url('Правила сервиса', `${base}/terms/`).url('Конфиденциальность', `${base}/privacy/`).row().text('✅ Принимаю правила', `terms:ok:${m![2]}`);
+        return void (await safe('publish.terms', () => ctx.reply('Чтобы разместить объявление, примите правила сервиса и политику конфиденциальности. Нажмите «Принимаю», затем снова «Отправить на модерацию».', { reply_markup: kb })));
+      }
     } catch (e) {
       console.error('publish.prepare', safeErr(e));
       return void (await safe('publish.reply', () => ctx.reply('Не удалось сохранить объявление. Нажмите «Отправить на модерацию» ещё раз.')));

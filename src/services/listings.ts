@@ -320,11 +320,12 @@ export const SearchParams = z.object({
 
 const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => '\\' + c);
 
-export async function searchListings(raw: unknown) {
+export async function searchListings(raw: unknown, viewerId?: number | null) {
   const p = SearchParams.parse(raw);
   const where: string[] = [`l.status='active'`];
   const args: unknown[] = [];
   const add = (sql: string, v: unknown) => { args.push(v); where.push(sql.replace('?', `$${args.length}`)); };
+  if (viewerId) add('NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = l.owner_id)', viewerId);   // арендодатели, скрытые этим пользователем
 
   if (p.city) add('c.slug = ?', p.city);
   // Марка/модель: справочный id ИЛИ прежнее текстовое совпадение (старые объявления без привязки находятся как раньше).
@@ -472,11 +473,11 @@ export const ContactRequest = z.object({
 });
 
 /** Выдаёт ссылку для связи и фиксирует обращение. Контакты отдаются только по явному запросу и только по активным объявлениям. */
-export async function getContactLink(listingId: number, raw: unknown): Promise<{ kind: string; url: string } | null> {
+export async function getContactLink(listingId: number, raw: unknown, viewerId?: number | null): Promise<{ kind: string; url: string } | null> {
   const r = ContactRequest.parse(raw);
-  const l = (await q<{ contact_phone: string | null; contact_telegram: string | null }>(
-    `SELECT contact_phone, contact_telegram FROM listings WHERE id=$1 AND status='active'`, [listingId]))[0];
-  if (!l) return null;
+  const l = (await q<{ contact_phone: string | null; contact_telegram: string | null; owner_id: number }>(
+    `SELECT contact_phone, contact_telegram, owner_id FROM listings WHERE id=$1 AND status='active'`, [listingId]))[0];
+  if (!l || (viewerId && (await q('SELECT 1 FROM user_blocks WHERE blocker_id=$1 AND blocked_id=$2', [viewerId, l.owner_id])).length)) return null;
   const { phone: digits, tg } = contactTargets(l.contact_phone, l.contact_telegram);
   const url = r.kind === 'call' && digits ? `tel:+${digits}`
     : r.kind === 'whatsapp' && digits ? `https://wa.me/${digits}`

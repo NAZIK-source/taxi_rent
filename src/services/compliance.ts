@@ -1,11 +1,13 @@
 import { q, withTx, type Tx } from '../db.js';
 import { enqueueChannelSync } from './channelQueue.js';
 import { listAdminTelegramIds } from './adminAuth.js';
+import { photoStorage, KEY_RE, STAGE_KEY_RE } from './photoStorage.js';
 import type { Api } from 'grammy';
 
 /** Требования Google Play: согласие с правилами, жалобы на объявления/пользователей, запрос удаления аккаунта. Модерация — существующая (reports, blockListing, blockUser). */
 export const TERMS_VERSION = '2026-12-19';
 
+export const hasAcceptedTerms = async (userId: number) => (await q('SELECT 1 FROM user_consents WHERE user_id=$1 AND doc=$2 AND version=$3', [userId, 'terms', TERMS_VERSION])).length > 0;
 export const recordTermsConsent = (tx: Tx, userId: number) =>
   tx.query(`INSERT INTO user_consents (user_id, doc, version) VALUES ($1,'terms',$2) ON CONFLICT DO NOTHING`, [userId, TERMS_VERSION]);
 
@@ -97,18 +99,81 @@ export async function requestAccountDeletion(userId: number): Promise<{ already:
   });
 }
 
-/** Стирание персональных данных по запросу (администратор): профиль, способы входа, контакты, избранное, токены; в объявлениях — контакты. Запись users остаётся обезличенной (связи и журнал). */
-export async function eraseUser(userId: number, actorId: number): Promise<boolean> {
+/**
+ * Стирание по запросу об удалении (исполняется автоматически через processDeletionRequests; администратор может вызвать вручную).
+ * Удаляется: профиль, способы входа, пароль, контакты, аватар, сессии, токены, избранное, фильтры, уведомления, черновики фото, блокировки,
+ * фото объявлений (строки и файлы), тексты и контакты в объявлениях. Остаётся только необходимое:
+ *  — users (id, роль, дата, признак закрытия) без имени/телефона — на него ссылаются журнал и жалобы;
+ *  — объявления в архиве без текста и контактов (марка, модель, год, цены — обезличенная статистика рынка);
+ *  — user_consents (доказательство принятия правил), audit_log и жалобы (безопасность, разбор нарушений), без reporter_id у жалоб автора.
+ * Файлы удаляются только по ключам, чей путь содержит id этого пользователя/его объявлений, и только если их не использует чужая запись.
+ * Пока пост в канале не снят (очередь), стирание откладывается — иначе в канале останется телефон; через FORCE_AFTER_DAYS стирается принудительно.
+ */
+export const ERASE_GRACE_MINUTES = 60;
+export const FORCE_AFTER_DAYS = 14;
+export type EraseResult = 'erased' | 'already' | 'deferred';
+
+export async function eraseUser(userId: number, actorId: number | null, o: { force?: boolean } = {}): Promise<EraseResult> {
+  const storage = photoStorage();
   return withTx(async (tx) => {
     const r = (await tx.query('SELECT erased_at FROM account_deletion_requests WHERE user_id=$1 FOR UPDATE', [userId])).rows[0];
     if (!r) throw new DeletionError('not_requested', 'Запрос на удаление не найден');
-    if (r.erased_at) return false;
+    if (r.erased_at) return 'already';
+    const ids = (await tx.query('SELECT id FROM listings WHERE owner_id=$1', [userId])).rows.map((x) => Number(x.id));
+    if (!o.force) {
+      const busy = ids.length && (await tx.query(
+        `SELECT 1 FROM channel_posts WHERE listing_id = ANY($1) UNION ALL SELECT 1 FROM channel_jobs WHERE listing_id = ANY($1) AND status IN ('pending','processing')
+         UNION ALL SELECT 1 FROM channel_send_guard WHERE listing_id = ANY($1) LIMIT 1`, [ids])).rowCount;
+      if (busy) return 'deferred';
+    }
+    // 1) файлы: только свои (ключ содержит id пользователя/его объявлений) и не используемые чужими записями
+    const keys = new Set<string>();
+    const own = new Set(ids);
+    const addKey = (k: unknown) => { if (typeof k === 'string') keys.add(k); };
+    for (const x of (await tx.query('SELECT storage_key, thumb_key FROM photos WHERE listing_id = ANY($1)', [ids])).rows) { addKey(x.storage_key); addKey(x.thumb_key); }
+    for (const x of (await tx.query('SELECT storage_key, thumb_key FROM photo_staging WHERE user_id=$1', [userId])).rows) { addKey(x.storage_key); addKey(x.thumb_key); }
+    for (const x of (await tx.query(`SELECT details FROM audit_log WHERE action='photo_remove' AND entity='listing' AND entity_id = ANY($1)`, [ids])).rows)
+      for (const k of (x.details?.keys ?? [])) addKey(k);                                  // файлы, убранные при правках: раньше хранились для восстановления
+    let removed = 0, kept = 0, failed = 0;
+    for (const k of keys) {
+      const m = KEY_RE.exec(k), st = STAGE_KEY_RE.exec(k);
+      const mine = (m && own.has(Number(m[1]))) || (st && Number(st[1]) === userId);
+      const shared = mine && (await tx.query(
+        `SELECT 1 FROM photos WHERE (storage_key=$1 OR thumb_key=$1) AND listing_id <> ALL($2) UNION ALL
+         SELECT 1 FROM photo_staging WHERE (storage_key=$1 OR thumb_key=$1) AND user_id <> $3 LIMIT 1`, [k, ids, userId])).rowCount;
+      if (!mine || shared || !storage) { kept++; continue; }
+      try { await storage.delete(k); removed++; } catch { failed++; }
+    }
+    // 2) строки БД
+    await tx.query('DELETE FROM photos WHERE listing_id = ANY($1)', [ids]);
+    await tx.query('DELETE FROM channel_posts WHERE listing_id = ANY($1)', [ids]);
     for (const t of ['auth_identities', 'auth_sessions', 'auth_passwords', 'user_contacts', 'web_registrations', 'user_avatars', 'telegram_accounts', 'favorites', 'saved_filters', 'notifications', 'push_tokens', 'api_tokens', 'photo_staging'])
       await tx.query(`DELETE FROM ${t} WHERE user_id=$1`, [userId]);
+    await tx.query('DELETE FROM user_blocks WHERE blocker_id=$1 OR blocked_id=$1', [userId]);
     await tx.query('UPDATE users SET name=NULL, phone=NULL, fleet_name=NULL WHERE id=$1', [userId]);
-    await tx.query('UPDATE listings SET contact_phone=NULL, contact_whatsapp=NULL, contact_telegram=NULL WHERE owner_id=$1', [userId]);
+    await tx.query(`UPDATE listings SET contact_phone=NULL, contact_whatsapp=NULL, contact_telegram=NULL, description=NULL, fleet_terms=NULL, reject_reason=NULL WHERE owner_id=$1`, [userId]);
+    await tx.query('UPDATE reports SET reporter_id=NULL WHERE reporter_id=$1', [userId]);
+    await tx.query('UPDATE visits SET user_id=NULL WHERE user_id=$1', [userId]);
+    await tx.query('UPDATE contact_events SET user_id=NULL WHERE user_id=$1', [userId]);
+    await tx.query('UPDATE car_catalog_requests SET user_id=NULL WHERE user_id=$1', [userId]);
     await tx.query('UPDATE account_deletion_requests SET erased_at=now(), erased_by=$2 WHERE user_id=$1', [userId, actorId]);
-    await tx.query('INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,$2,$3,$4,$5)', [actorId, 'erase_user', 'user', userId, {}]);
-    return true;
+    await tx.query('INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,$2,$3,$4,$5)',
+      [actorId, 'erase_user', 'user', userId, { files_removed: removed, files_kept: kept, files_failed: failed, forced: !!o.force }]);
+    return 'erased';
   });
+}
+
+/** Автоисполнение запросов (вызывается из обслуживания каждые 10 минут). Отложенные из-за поста в канале повторяются; старше FORCE_AFTER_DAYS — принудительно. */
+export async function processDeletionRequests(limit = 20): Promise<{ erased: number; deferred: number; failed: number }> {
+  const rows = await q<{ user_id: number; old: boolean }>(
+    `SELECT user_id, requested_at < now() - make_interval(days => $2) AS old FROM account_deletion_requests
+     WHERE erased_at IS NULL AND requested_at < now() - make_interval(mins => $3) ORDER BY requested_at LIMIT $1`, [limit, FORCE_AFTER_DAYS, ERASE_GRACE_MINUTES]);
+  const out = { erased: 0, deferred: 0, failed: 0 };
+  for (const r of rows) {
+    try {
+      const res = await eraseUser(Number(r.user_id), null, { force: r.old });
+      if (res === 'erased') out.erased++; else if (res === 'deferred') out.deferred++;
+    } catch (e: any) { out.failed++; console.error('deletion.erase', e?.name ?? 'error'); }
+  }
+  return out;
 }

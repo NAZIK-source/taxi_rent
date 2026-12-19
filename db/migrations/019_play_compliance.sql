@@ -20,6 +20,17 @@ CREATE INDEX reports_open_idx ON reports (created_at) WHERE status = 'open';
 CREATE UNIQUE INDEX reports_open_once_listing ON reports (reporter_id, listing_id) WHERE status = 'open' AND listing_id IS NOT NULL;
 CREATE UNIQUE INDEX reports_open_once_user ON reports (reporter_id, target_user_id) WHERE status = 'open' AND listing_id IS NULL;
 
+-- Пользователь скрывает арендодателя: его объявления не показываются в каталоге, карточке и контактах этому пользователю.
+CREATE TABLE user_blocks (
+  id          bigserial   PRIMARY KEY,
+  blocker_id  bigint      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id  bigint      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (blocker_id, blocked_id),
+  CHECK (blocker_id <> blocked_id)
+);
+CREATE INDEX user_blocks_blocked_idx ON user_blocks (blocked_id);
+
 -- Запрос удаления: аккаунт сразу закрывается (блокировка входа, объявления в архив); персональные данные стираются администратором (erased_at).
 CREATE TABLE account_deletion_requests (
   user_id       bigint      PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
