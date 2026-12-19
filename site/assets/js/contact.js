@@ -12,6 +12,13 @@ export function safeContactUrl(kind, url) {
   return typeof url === 'string' && ALLOWED[kind] && ALLOWED[kind].test(url) ? url : null;
 }
 
+export const WA_TEXT = 'Здравствуйте! Я пишу с сайта TaxiRent. Ваш автомобиль ещё доступен для аренды?';
+
+/** Для WhatsApp добавляет готовый текст сообщения (в поле ввода, без автоотправки). Остальные адреса — без изменений. */
+export function contactNavUrl(url) {
+  return typeof url === 'string' && ALLOWED.whatsapp.test(url) ? `${url}?text=${encodeURIComponent(WA_TEXT)}` : url;
+}
+
 /** Текст ошибки для пользователя: без адреса, телефона, username и технических подробностей. */
 export function contactErrorMessage(e) {
   const s = e && typeof e === 'object' ? e.status : 0;

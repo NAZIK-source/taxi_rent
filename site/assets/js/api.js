@@ -25,6 +25,8 @@ const qs = (params) => {
 export const getMeta = () => request('/api/meta');
 // Справочник марок/моделей (подсказки при вводе; фильтр по тексту работает и без него)
 export const catalogSearch = (params) => request(`/api/catalog/search?${qs(params)}`);
+export const getCatalogMakes = () => request('/api/catalog/makes');
+export const getCatalogModels = (slug) => request('/api/catalog/makes/' + encodeURIComponent(slug) + '/models');
 export const getListings = (params) => request('/api/listings?' + qs(params));
 export const getListing = (id) => request('/api/listings/' + encodeURIComponent(id));
 export const photoUrl = (id) => '/api/photos/' + Number(id);

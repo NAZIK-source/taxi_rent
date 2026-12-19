@@ -524,6 +524,15 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .pl-f { display: grid; gap: 6px; }
 .pl-row { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
 .pl-err { margin: 0; }
+.pl-combo { position: relative; }
+.pl-combo .inp { padding-right: 44px; }
+.pl-dd-btn { position: absolute; right: 0; top: 0; width: 44px; height: 48px; display: grid; place-items: center; background: none; border: 0; color: var(--ink); cursor: pointer; }
+.pl-dd { position: absolute; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px; list-style: none; z-index: 20; max-height: min(264px, 38vh); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; scroll-margin-bottom: 96px; background: #fff; border: 1.5px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.14); }
+.pl-dd[hidden] { display: none; }
+.pl-dd-i { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 12px; border-radius: 8px; cursor: pointer; }
+.pl-dd-i small { color: var(--ink-3); }
+.pl-dd-i.act, .pl-dd-i:hover { background: #fff3b8; }
+.pl-dd-empty { padding: 12px; color: var(--ink-3); font-size: 14px; }
 .pl-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .pl-chip { min-height: 44px; cursor: pointer; background: #fff; }
 .pl-chip.on { background: var(--y); border-color: var(--ink); }

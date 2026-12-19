@@ -1,9 +1,9 @@
 // Размещение объявления через сайт (этап B2): пошаговая форма для телефона — фото, автомобиль, условия, телефон, предпросмотр, отправка на модерацию.
 // Токены недоступны этому коду (HttpOnly-cookie); владелец определяется сервером из сессии. Любой текст вставляется через textContent (см. h()).
 // Черновик: поля формы и порядок фото хранятся в localStorage (ключ привязан к аккаунту), сами фото — на сервере (24 часа) под тем же draft_id.
-import { auth, authedGet, checkSession, onAuth, openLogin, refreshOnce } from './auth.js?v=34c8d8cdb0';
-import { catalogSearch, getMeta } from './api.js?v=b6c557f305';
-import { botButton, h, initChrome, money, toast } from './ui.js?v=cb6d59136a';
+import { auth, authedGet, checkSession, onAuth, openLogin, refreshOnce } from './auth.js?v=c72838e119';
+import { catalogSearch, getCatalogMakes, getCatalogModels, getMeta } from './api.js?v=b41041b152';
+import { botButton, h, initChrome, money, toast } from './ui.js?v=2f17479f86';
 
 initChrome();
 const root = document.getElementById('place');
@@ -231,34 +231,97 @@ function stepPhotos() {
 }
 
 // ───── шаг 2: автомобиль ─────
-function catalogBind(mk, md) {
-  const mkL = h('datalist', { id: 'pl-make-list' }), mdL = h('datalist', { id: 'pl-model-list' });
-  mk.setAttribute('list', 'pl-make-list'); md.setAttribute('list', 'pl-model-list');
-  let tMk = 0, tMd = 0, sMk = 0, sMd = 0, prev = (S.form.make || '').trim();
-  const opt = (v, l) => h('option', { value: v }, l);
-  const sugMake = async () => { const my = ++sMk; if (!mk.value.trim()) return mkL.replaceChildren(); try { const r = await catalogSearch({ q: mk.value, kind: 'make', limit: 10 }); if (my === sMk) mkL.replaceChildren(...(r.makes || []).map((m) => opt(m.name_en, m.name_ru && m.name_ru !== m.name_en ? m.name_ru : ''))); } catch { /* без подсказок */ } };
-  const sugModel = async () => {
-    const my = ++sMd;
-    try {
-      let slug; const v = mk.value.trim(); if (v) slug = (await catalogSearch({ q: v, kind: 'make', limit: 1 })).makes?.[0]?.slug;
-      const r = await catalogSearch({ q: md.value, kind: 'model', make: slug, limit: 10 });
-      if (my === sMd) mdL.replaceChildren(...(r.models || []).map((m) => opt(m.name_en, [m.make_name, m.name_ru].filter(Boolean).join(' · '))));
-    } catch { /* без подсказок */ }
+/** Раскрывающийся список под полем ввода (вместо datalist). Поле остаётся обычным: можно набрать своё значение, которого нет в справочнике.
+ *  load(запрос) → { items: [{ value, sub, ... }], hint }. Пустой запрос = полный список. Выбор — касанием/кликом без клавиатуры, либо поиск набором, либо стрелки+Enter. */
+function combo(input, { load, pick }) {
+  const id = input.id, ul = h('ul', { class: 'pl-dd', id: id + '-dd', role: 'listbox', 'aria-label': 'Варианты' });
+  ul.hidden = true;
+  let items = [], act = -1, seq = 0, t = 0;
+  input.setAttribute('role', 'combobox'); input.setAttribute('aria-autocomplete', 'list'); input.setAttribute('aria-expanded', 'false'); input.setAttribute('aria-controls', ul.id);
+  const isOpen = () => !ul.hidden;
+  const close = () => { ul.hidden = true; act = -1; seq++; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); };
+  const mark = () => { [...ul.children].forEach((li, i) => { const on = i === act; li.classList.toggle('act', on); li.setAttribute('aria-selected', String(on)); if (on) { input.setAttribute('aria-activedescendant', li.id); li.scrollIntoView({ block: 'nearest' }); } }); };
+  const choose = (it) => { input.value = it.value; close(); pick(it); };
+  const paint = (res) => {
+    items = res.items || [];
+    ul.replaceChildren(...(items.length
+      ? items.map((it, i) => h('li', { id: `${id}-o${i}`, role: 'option', class: 'pl-dd-i', 'aria-selected': 'false', onmousedown: (e) => e.preventDefault(), onclick: () => choose(it) },
+        h('span', {}, it.value), it.sub ? h('small', {}, it.sub) : null))
+      : [h('li', { class: 'pl-dd-empty', role: 'presentation' }, res.hint || 'Ничего не найдено — введите вручную')]));
+    act = -1;
   };
-  const commit = async () => {
-    const v = mk.value.trim();
-    if (v) { try { const m = (await catalogSearch({ q: v, kind: 'make', limit: 1 })).makes?.[0]; if (m && mk.value.trim() === v) { mk.value = m.name_en; S.form.make = m.name_en; } } catch { /* как набрано */ } }
-    if (mk.value.trim().toLowerCase() !== prev.toLowerCase()) { md.value = ''; S.form.model = ''; mdL.replaceChildren(); }
-    prev = mk.value.trim(); saveSoon();
+  async function open(query) {
+    const my = ++seq; ul.hidden = false; input.setAttribute('aria-expanded', 'true');
+    items = []; act = -1; ul.replaceChildren(h('li', { class: 'pl-dd-empty', role: 'presentation' }, 'Загрузка…'));
+    let res; try { res = await load(query); } catch { res = { items: [], hint: 'Справочник недоступен — введите вручную' }; }
+    if (my !== seq || !isOpen()) return;
+    paint(res); ul.scrollTop = 0;
+    if (!query) { const cur = items.findIndex((it) => it.value.toLowerCase() === input.value.trim().toLowerCase()); if (cur >= 0) { act = cur; mark(); } }
+    ul.scrollIntoView({ block: 'nearest' });
+  }
+  const toggle = () => { if (isOpen()) close(); else open(''); };
+  const btn = h('button', { class: 'pl-dd-btn', type: 'button', tabindex: '-1', 'aria-label': 'Показать список', onmousedown: (e) => e.preventDefault(), onclick: () => { if (!isOpen() && document.activeElement === input) input.blur(); toggle(); } });
+  btn.textContent = '\u25BE';
+  input.addEventListener('focus', () => { if (!isOpen()) open(''); });
+  input.addEventListener('click', () => { if (!isOpen()) open(''); });
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => open(input.value.trim()), 150); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!isOpen()) return void open('');
+      if (!items.length) return; act = e.key === 'ArrowDown' ? (act + 1) % items.length : (act <= 0 ? items.length - 1 : act - 1); mark();
+    } else if (e.key === 'Enter' && isOpen() && act >= 0 && items[act]) { e.preventDefault(); choose(items[act]); }
+    else if (e.key === 'Escape' && isOpen()) { e.preventDefault(); close(); }
+    else if (e.key === 'Tab') close();
+  });
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) close(); }, 120));
+  return h('div', { class: 'pl-combo' }, input, btn, ul);
+}
+// Касание вне поля закрывает открытый список (один обработчик на страницу)
+document.addEventListener('pointerdown', (e) => { document.querySelectorAll('.pl-dd:not([hidden])').forEach((u) => { if (!u.parentElement.contains(e.target)) { u.hidden = true; const i = u.parentElement.querySelector('input'); if (i) i.setAttribute('aria-expanded', 'false'); } }); });
+
+/** Справочник: марки и модели выбранной марки; поиск по первым буквам (рус/англ) — существующим /api/catalog/search. Своё значение вводится вручную. */
+function catalogCombos(mk, md) {
+  let allMakes = null; const modelsOf = new Map();
+  let slug = '', slugFor = '', prev = (S.form.make || '').trim();
+  const mkItem = (m) => ({ value: m.name_en, sub: m.name_ru && m.name_ru !== m.name_en ? m.name_ru : '', slug: m.slug });
+  const same = (m, v) => [m.name_en, m.name_ru].some((x) => x && x.toLowerCase() === v.toLowerCase());
+  async function resolveMake() {                                                                               // слаг марки, только если введённое = марка из справочника
+    const v = mk.value.trim(); if (!v) return '';
+    if (slug && slugFor.toLowerCase() === v.toLowerCase()) return slug;
+    let s = '';
+    try { const m = ((await catalogSearch({ q: v, kind: 'make', limit: 5 })).makes || []).find((x) => same(x, v)); if (m) { s = m.slug; mk.value = m.name_en; S.form.make = m.name_en; } } catch { /* без справочника */ }
+    slug = s; slugFor = s ? mk.value.trim() : ''; return s;
+  }
+  const afterMake = () => {                                                                                    // сменилась марка → модель сбрасывается
+    const v = mk.value.trim(); if (v.toLowerCase() !== prev.toLowerCase()) { md.value = ''; S.form.model = ''; }
+    prev = v; setErr('make', null); saveSoon();
   };
-  mk.addEventListener('input', () => { clearTimeout(tMk); tMk = setTimeout(sugMake, 200); }); mk.addEventListener('focus', sugMake); mk.addEventListener('change', commit);
-  md.addEventListener('input', () => { clearTimeout(tMd); tMd = setTimeout(sugModel, 200); }); md.addEventListener('focus', sugModel);
-  return [mkL, mdL];
+  const mkBox = combo(mk, {
+    load: async (qv) => {
+      if (qv) return { items: ((await catalogSearch({ q: qv, kind: 'make', limit: 20 })).makes || []).map(mkItem), hint: 'Такой марки нет в справочнике — введите вручную' };
+      if (!allMakes) allMakes = ((await getCatalogMakes()).items || []).map(mkItem);
+      return { items: allMakes };
+    },
+    pick: (it) => { slug = it.slug; slugFor = it.value; S.form.make = it.value; afterMake(); },
+  });
+  const mdBox = combo(md, {
+    load: async (qv) => {
+      const sl = await resolveMake();
+      if (!mk.value.trim()) return { items: [], hint: 'Сначала выберите марку или введите модель вручную' };
+      if (!sl) return { items: [], hint: 'Этой марки нет в справочнике — введите модель вручную' };
+      if (qv) return { items: ((await catalogSearch({ q: qv, kind: 'model', make: sl, limit: 20 })).models || []).map((m) => ({ value: m.name_en, sub: m.name_ru && m.name_ru !== m.name_en ? m.name_ru : '' })), hint: 'Такой модели нет в справочнике — введите вручную' };
+      if (!modelsOf.has(sl)) modelsOf.set(sl, ((await getCatalogModels(sl)).items || []).map((m) => ({ value: m.name_en, sub: m.name_ru && m.name_ru !== m.name_en ? m.name_ru : '' })));
+      return { items: modelsOf.get(sl), hint: 'В справочнике нет моделей этой марки — введите вручную' };
+    },
+    pick: (it) => { S.form.model = it.value; setErr('model', null); saveSoon(); },
+  });
+  mk.addEventListener('change', async () => { await resolveMake(); afterMake(); });                              // набрано вручную: нормализуем только точное совпадение
+  return [mkBox, mdBox];
 }
 function stepCar() {
   const mk = textInput('make', { max: 40, attrs: { placeholder: 'Например, Toyota', autocapitalize: 'words' } });
   const md = textInput('model', { max: 40, attrs: { placeholder: 'Например, Camry', autocapitalize: 'words' } });
-  const lists = catalogBind(mk, md);
+  const [mkBox, mdBox] = catalogCombos(mk, md);
   const yr = new Date().getFullYear() + 1;
   const year = h('select', { id: 'f-year', class: 'sel', 'data-f': 'year' }, h('option', { value: '' }, 'Выберите год'), ...Array.from({ length: yr - 1989 }, (_, i) => h('option', { value: String(yr - i) }, String(yr - i))));
   year.value = String(S.form.year || ''); year.addEventListener('change', () => { S.form.year = year.value; setErr('year', null); saveSoon(); });
@@ -266,7 +329,7 @@ function stepCar() {
   const city = h('select', { id: 'f-city', class: 'sel', 'data-f': 'city' }, ...cities.map((c) => h('option', { value: c.slug }, c.name)));
   city.value = S.form.city || 'almaty'; city.addEventListener('change', () => { S.form.city = city.value; saveSoon(); });
   return h('div', { class: 'pl-step' }, h('h2', { id: 'pl-h', tabindex: '-1' }, 'Автомобиль'),
-    field('Марка', 'make', mk), field('Модель', 'model', md), lists,
+    field('Марка', 'make', mkBox), field('Модель', 'model', mdBox),
     h('div', { class: 'pl-row' }, field('Год выпуска', 'year', year), field('Город', 'city', city)),
     h('div', { class: 'pl-f' }, h('span', { class: 'cab-lbl' }, 'Коробка передач'), chips('gearbox', [['auto', 'Автомат'], ['manual', 'Механика']], false), errBox('gearbox')),
     h('div', { class: 'pl-f' }, h('span', { class: 'cab-lbl' }, 'Топливо'), chips('fuel', [['petrol', 'Бензин'], ['gas', 'Газ'], ['hybrid', 'Гибрид'], ['diesel', 'Дизель'], ['electric', 'Электро']], false), errBox('fuel')));

@@ -7,7 +7,7 @@ import { buildServer } from '../src/api/server.js';
 import { createCarListing, createVisit, upsertTelegramUser } from '../src/services/listings.js';
 import { approveListing, blockListing } from '../src/services/moderation.js';
 // @ts-ignore — клиентский ES-модуль сайта (без типов), его же грузит браузер
-import { createContactAction, safeContactUrl, contactErrorMessage } from '../site/assets/js/contact.js';
+import { createContactAction, safeContactUrl, contactErrorMessage, contactNavUrl, WA_TEXT } from '../site/assets/js/contact.js';
 import { car, makeAdmin, resetDb } from './helpers.js';
 
 const PHONE = '+77019990011', DIG = '77019990011', TG = 'owner_priv_tg';
@@ -181,4 +181,12 @@ test('лимит запросов контакта срабатывает (429),
   assert.ok(codes.includes(429), 'после 20 обращений за окно — 429');
   assert.equal(await events(id), codes.filter((c) => c === 200).length);
   assert.ok((await events(id)) <= 20);
+});
+
+test('WhatsApp: готовый текст подставляется в адрес перехода, остальные адреса не меняются', () => {
+  const u = contactNavUrl('https://wa.me/77019990011');
+  assert.equal(u, 'https://wa.me/77019990011?text=' + encodeURIComponent('Здравствуйте! Я пишу с сайта TaxiRent. Ваш автомобиль ещё доступен для аренды?'));
+  assert.equal(new URL(u).searchParams.get('text'), WA_TEXT);
+  assert.equal(contactNavUrl('https://t.me/taxirent_kz'), 'https://t.me/taxirent_kz');
+  assert.equal(contactNavUrl('tel:+77019990011'), 'tel:+77019990011');
 });

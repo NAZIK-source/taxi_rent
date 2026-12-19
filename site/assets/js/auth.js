@@ -1,8 +1,8 @@
 // Вход на сайте через Telegram-бота. Токены живут только в HttpOnly-cookie и недоступны этому коду;
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
-import { clearToasts, h, toast } from './ui.js?v=cb6d59136a';
-import { avatarEl } from './avatar.js?v=98b214116f';
-import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=d7571541f2';
+import { clearToasts, h, toast } from './ui.js?v=2f17479f86';
+import { avatarEl } from './avatar.js?v=268e6a95d3';
+import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=9cfdb3de8d';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };

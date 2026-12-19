@@ -1,6 +1,6 @@
 // Вход, регистрация и привязка почты по одноразовому коду. Общий для окна входа и кабинета. Код и адрес нигде не сохраняются в браузере
 // (ни localStorage, ни sessionStorage); секрет попытки лежит в HttpOnly-cookie. Все тексты из API вставляются через textContent (h()).
-import { h } from './ui.js?v=cb6d59136a';
+import { h } from './ui.js?v=2f17479f86';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json', 'Content-Type': 'application/json' };
 async function post(path, body) {

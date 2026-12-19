@@ -1,7 +1,7 @@
-import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js?v=b6c557f305';
-import { createContactAction } from './contact.js?v=11e187cd0e';
-import { levelBadge } from './level.js?v=d2eee05063';
-import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=cb6d59136a';
+import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js?v=b41041b152';
+import { createContactAction, contactNavUrl } from './contact.js?v=0dce5541bd';
+import { levelBadge } from './level.js?v=f857d293ba';
+import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=2f17479f86';
 
 initChrome();
 const view = document.getElementById('view');
@@ -66,7 +66,7 @@ const LABEL = { call: 'Позвонить', whatsapp: 'WhatsApp', telegram: 'Tel
 const cbtns = () => [...document.querySelectorAll('.cbtn')];
 const contact = createContactAction({
   fetchContact: (kind) => getContact(id, kind),
-  navigate: (url) => location.assign(url),
+  navigate: (url) => location.assign(contactNavUrl(url)),
   onStart: (kind) => {
     document.querySelectorAll('.cerr').forEach((n) => n.remove());
     cbtns().forEach((b) => { b.disabled = true; if (b.dataset.kind === kind) b.textContent = 'Открываем…'; });
