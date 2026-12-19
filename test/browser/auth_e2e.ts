@@ -418,7 +418,7 @@ async function main() {
     ok(`${label}: нет горизонтального скролла, шапка не обрезана и элементы не перекрываются`, o.sw <= o.iw && o.clipped === 0 && o.overlap === 0, JSON.stringify(o));
     ok(`${label}: «Войти»/профиль виден`, o.authVisible, JSON.stringify(o));
     ok(`${label}: «Телеграм-канал» виден без меню, ведёт на https://t.me/TaxiRent_kz`, o.chanVisible && o.chanText === 'Телеграм-канал' && o.chanHref === 'https://t.me/TaxiRent_kz' && o.chanTarget === '_blank' && /noopener/.test(o.chanRel ?? ''), JSON.stringify(o));
-    ok(`${label}: значка бота нет, «Разместить авто» сохранена (${w >= 880 ? 'в шапке' : 'в меню'})`, !o.oldIcon && (w >= 880 ? o.ctaVisible && o.ctaText === 'Разместить авто' && o.ctaHref === 'https://t.me/TaxiRent_kz_bot' : o.mnavCta), JSON.stringify(o));
+    ok(`${label}: значка бота нет, «Разместить авто» сохранена (${w >= 880 ? 'в шапке' : 'в меню'})`, !o.oldIcon && (w >= 880 ? o.ctaVisible && o.ctaText === 'Разместить авто' && o.ctaHref === '/place/' : o.mnavCta), JSON.stringify(o));
     ok(`${label}: ссылка ${w < 560 ? 'на отдельной строке под шапкой' : 'в одной строке с шапкой'}`, w < 560 ? o.chanOwnRow : o.chanSameRow && !o.chanOwnRow, JSON.stringify(o));
   };
   for (const w of [360, 390, 430, 768, 1024, 1366, 1440]) {

@@ -63,7 +63,8 @@ async function main() {
     return { ctx, page, errs, reqs, log };
   };
   const dl = async (page: any, t?: any) => t ? JSON.stringify(t.log) : page.evaluate(() => JSON.stringify(((window as any).dataLayer || []).map((a: any) => Array.from(a))));
-  const evOf = (t: any) => (t.log as any[][]).filter((a) => a[0] === 'event').map((a) => ({ name: a[1], p: a[2] }));
+  // page_view отправляет сам gtag при config (автоматически, с адресом из gtag('set', {page_location})); явного event page_view в коде нет — иначе был бы дубль
+  const evOf = (t: any) => { const out: { name: string; p: any }[] = []; let loc = ''; for (const a of t.log as any[][]) { if (a[0] === 'set' && a[1] && typeof a[1] === 'object' && 'page_location' in a[1]) loc = a[1].page_location; else if (a[0] === 'config') out.push({ name: 'page_view', p: { page_location: loc } }); else if (a[0] === 'event') out.push({ name: a[1], p: a[2] }); } return out; };
 
   console.log('== вне боевого домена и без хука: аналитики нет (тестовый/dev-трафик не собирается)');
   { const t = await mkPage(); await t.page.goto(`${base}/cars/`); await sleep(500);
@@ -95,7 +96,7 @@ async function main() {
   ok('page_view: по одному на каждую загрузку каталога (2 загрузки — 2 события, без дублей)', pv.length === 2, JSON.stringify(pv));
   ok('адрес в page_view без параметров (нет token, priceMax)', pv.length > 1 && pv.every((x) => !/[?]|SECRET|priceMax/.test(x.p.page_location)), JSON.stringify(pv));
   const cfg = t.log.find((a: any[]) => a[0] === 'config');
-  ok('config: send_page_view=false, без рекламных сигналов', !!cfg && cfg[2].send_page_view === false && cfg[2].allow_google_signals === false && cfg[2].allow_ad_personalization_signals === false, JSON.stringify(cfg));
+  ok('config: без рекламных сигналов, page_view не отключён и не дублируется явным event', !!cfg && cfg[2].send_page_view !== false && !JSON.stringify(t.log).includes('"event","page_view"') && cfg[2].allow_google_signals === false && cfg[2].allow_ad_personalization_signals === false, JSON.stringify(cfg));
   const cons = t.log.filter((a: any[]) => a[0] === 'consent');
   ok('consent: реклама отключена по умолчанию', cons[0] && cons[0][2].ad_storage === 'denied' && cons[0][2].ad_user_data === 'denied' && cons[0][2].ad_personalization === 'denied');
   const se = ev.filter((e) => e.name === 'search');

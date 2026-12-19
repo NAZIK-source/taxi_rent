@@ -3,6 +3,8 @@
 #   sudo bash deploy/work/rollback.sh demo   — вернуть прежний (демо) конфиг nginx из бэкапа switch-to-work.sh
 #   sudo bash deploy/work/rollback.sh cache  — очистить кэш фото nginx
 #   sudo bash deploy/work/rollback.sh site   — вернуть предыдущий релиз файлов сайта
+#   sudo bash deploy/work/rollback.sh snapshot — ПЕРЕД обновлением: сохранить текущий образ приложения как taxirent-work-app:prev (+ метка с временем)
+#   sudo bash deploy/work/rollback.sh app    — вернуть приложение на образ :prev (БД не трогает; текущий образ сохраняется как :failed-<время>)
 #   sudo bash deploy/work/rollback.sh stop   — остановить приложение и БД рабочего стека (том с данными сохраняется)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -19,6 +21,20 @@ case "${1:-}" in
     [ -e "$ROOT/previous" ] || { echo "Нет предыдущего релиза"; exit 1; }
     cur="$(readlink -f "$ROOT/current")"; ln -sfn "$(readlink -f "$ROOT/previous")" "$ROOT/current.new" && mv -T "$ROOT/current.new" "$ROOT/current"
     ln -sfn "$cur" "$ROOT/previous"; echo "current -> $(readlink -f "$ROOT/current")";;
+  snapshot)  # перед `up -d --build app`: запоминаем рабочий образ, чтобы можно было вернуться без пересборки
+    IMG="${APP_IMAGE:-taxirent-work-app}"
+    docker image inspect "$IMG:local" >/dev/null 2>&1 || { echo "Нет образа $IMG:local — запоминать нечего"; exit 1; }
+    TS="$(date +%Y%m%d-%H%M%S)"; docker tag "$IMG:local" "$IMG:prev" && docker tag "$IMG:local" "$IMG:prev-$TS"
+    echo "Сохранён образ: $IMG:prev (и $IMG:prev-$TS). Дальше можно обновлять; откат: rollback.sh app";;
+  app)  # откат приложения на сохранённый образ. Базу данных НЕ откатываем (миграция 019 совместима со старым кодом; 019_down.sql стирает данные — не запускать)
+    IMG="${APP_IMAGE:-taxirent-work-app}"
+    docker image inspect "$IMG:prev" >/dev/null 2>&1 || { echo "Нет образа $IMG:prev — перед обновлением не выполнялся «rollback.sh snapshot». Ничего не изменено"; exit 1; }
+    TS="$(date +%Y%m%d-%H%M%S)"
+    docker image inspect "$IMG:local" >/dev/null 2>&1 && docker tag "$IMG:local" "$IMG:failed-$TS"
+    docker tag "$IMG:prev" "$IMG:local"
+    dc up -d --no-build --force-recreate app
+    OKH=0; for i in $(seq 1 20); do sleep 2; [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${HEALTH_URL:-http://127.0.0.1:3200/api/health}")" = 200 ] && { OKH=1; break; }; done
+    [ "$OKH" = 1 ] && echo "Приложение откатено на $IMG:prev, /api/health отвечает 200. Проблемный образ сохранён: $IMG:failed-$TS" || { echo "ВНИМАНИЕ: после отката /api/health не ответил 200 за 40 с — смотрите логи: docker compose … logs app"; exit 1; };;
   stop) dc stop; echo "Рабочий стек остановлен (данные в томе сохранены). Если бот был в режиме webhook, он перестанет отвечать, пока стек не запущен.";;
-  *) echo "Использование: rollback.sh demo|cache|site|stop"; exit 2;;
+  *) echo "Использование: rollback.sh demo|cache|site|snapshot|app|stop"; exit 2;;
 esac

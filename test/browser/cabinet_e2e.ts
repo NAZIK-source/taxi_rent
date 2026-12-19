@@ -114,11 +114,11 @@ async function main() {
   await page.screenshot({ path: `${SHOTS}/desktop-private-cabinet.png`, fullPage: true });
   // кнопки по статусам
   const btns = (id: number) => page.$$eval(`.cab-card[data-id="${id}"] .cab-acts .btn`, (b: any[]) => b.map((x) => x.textContent));
-  ok('свободная: Занята, Пауза, цена, сайт, канал, архив', (await btns(ids.a1)).join('|') === 'Занята|Пауза|Изменить цену|Открыть на сайте|Открыть в канале|В архив', (await btns(ids.a1)).join('|'));
+  ok('свободная: Занята, Пауза, редактирование, цена, сайт, канал, архив', (await btns(ids.a1)).join('|') === 'Занята|Пауза|Редактировать объявление|Изменить цену|Открыть на сайте|Открыть в канале|В архив', (await btns(ids.a1)).join('|'));
   ok('занятая: Свободна, Пауза', (await btns(ids.r1)).slice(0, 2).join('|') === 'Свободна|Пауза');
   ok('на паузе: Возобновить, Занята', (await btns(ids.p1)).slice(0, 2).join('|') === 'Возобновить|Занята');
-  ok('на модерации: цена и архив, без статусов и «на сайте»', (await btns(ids.m1)).join('|') === 'Изменить цену|В архив', (await btns(ids.m1)).join('|'));
-  ok('отклонённая: только архив', (await btns(ids.j1)).join('|') === 'В архив');
+  ok('на модерации: редактирование, цена и архив, без статусов и «на сайте»', (await btns(ids.m1)).join('|') === 'Редактировать объявление|Изменить цену|В архив', (await btns(ids.m1)).join('|'));
+  ok('отклонённая: редактирование и архив (без статусов)', (await btns(ids.j1)).join('|') === 'Редактировать объявление|В архив');
   // фильтры
   await page.click('.cab-chip:has-text("Занятые")'); await settle(page);
   ok('фильтр «Занятые»: одна карточка, счётчики прежние', (await cards(page)).join() === String(ids.r1) && (await counts(page))['Все текущие'] === 7);

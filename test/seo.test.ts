@@ -91,14 +91,14 @@ test('S5: manifest, иконки, og:image, twitter и ссылки на manifes
   }
   for (const f of ['index.html', 'cars/index.html', 'privacy/index.html']) assert.ok(/og:image" content="https:\/\/taxirent\.kz\/assets\/img\/og-default\.jpg"/.test(readFileSync('site/' + f, 'utf8')));
   assert.ok(readFileSync('site/assets/img/og-default.jpg').length > 5000);
-  const ng = readFileSync('deploy/work/nginx/taxirent.kz.conf', 'utf8'); assert.match(ng, /location = \/car\/ \{[\s\S]*?proxy_pass http:\/\/127\.0\.0\.1:3200;[\s\S]*?error_page 502 503 504 = @car_static/); assert.match(ng, /location @car_static \{ rewrite \^ \/car\/index\.html break; \}/);
+  const ng = readFileSync('deploy/work/nginx/taxirent.kz.conf', 'utf8'); assert.match(ng, /location = \/car\/ \{[\s\S]*?proxy_pass http:\/\/127\.0\.0\.1:3200;[\s\S]*?error_page 502 503 504 = @car_down/); assert.match(ng, /location @car_down \{[\s\S]*?Retry-After "120"[\s\S]*?X-Robots-Tag "noindex"[\s\S]*?return 503 /); assert.doesNotMatch(ng, /car_static|rewrite \^ \/car\/index\.html/); assert.match(ng, /location = \/api\/web\/me\/staged-photos \{[\s\S]*?client_max_body_size 11m;[\s\S]*?\}\s*location \/api\/ \{[\s\S]*?client_max_body_size 64k;/); assert.match(ng, /location = \/manifest\.webmanifest \{[\s\S]*?application\/manifest\+json/);
   assert.match(readFileSync('Dockerfile', 'utf8'), /COPY site\/car\/index\.html \.\/site-templates\/car\.html/); assert.match(readFileSync('.dockerignore', 'utf8'), /!site\/car\/index\.html/);
   assert.ok(/ld\+json"\]'\)\) return/.test(readFileSync('site/assets/js/car.js', 'utf8')), 'клиент не дублирует JSON-LD');
 });
 
 test('S6: GA4 — ID, только после согласия, белый список событий, вызовы в нужных местах, без рекламы/Яндекса/innerHTML, политика обновлена', () => {
   const a = readFileSync('site/assets/js/analytics.js', 'utf8');
-  assert.match(a, /G-CHHDME8CWG/); assert.match(a, /send_page_view: false/); assert.match(a, /allow_google_signals: false/); assert.match(a, /allow_ad_personalization_signals: false/); assert.match(a, /ad_storage: 'denied'/);
+  assert.match(a, /G-CHHDME8CWG/); assert.doesNotMatch(a, /send_page_view: false|'event', 'page_view'/); assert.match(a, /gtag\('set', \{ page_location: safeLocation\(\), page_referrer: '' \}\)/); assert.match(a, /allow_google_signals: false/); assert.match(a, /allow_ad_personalization_signals: false/); assert.match(a, /ad_storage: 'denied'/);
   assert.match(a, /consent\(\) !== 'granted'/); assert.match(a, /location\.hostname !== HOST \|\| navigator\.webdriver/); assert.match(a, /globalPrivacyControl/);
   assert.ok(!/innerHTML|insertAdjacentHTML|eval\(|yandex|mc\.yandex|doubleclick|googleadservices/i.test(a));
   for (const ev of ['page_view', 'login', 'sign_up', 'view_item', 'search', 'contact_click', 'listing_created', 'generate_lead']) assert.match(a, new RegExp(`\\b${ev}\\b`));

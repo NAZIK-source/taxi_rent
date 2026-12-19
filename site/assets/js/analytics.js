@@ -36,7 +36,7 @@ const safeLocation = () => {
   return location.origin + location.pathname + (id && /^[0-9]{1,12}$/.test(id) ? `?id=${id}` : '');   // остальные параметры адреса (фильтры, токены) не уходят
 };
 
-let loaded = false, pageSent = false;
+let loaded = false;
 const once = new Set();
 function gtag() { (window.dataLayer = window.dataLayer || []).push(arguments); }
 
@@ -47,18 +47,15 @@ function load() {
   gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
   gtag('consent', 'update', { analytics_storage: 'granted' });
   gtag('set', 'ads_data_redaction', true);
+  gtag('set', { page_location: safeLocation(), page_referrer: '' });          // действует на ВСЕ события, в т.ч. автоматические (page_view, view_search_results): без query, токенов и referrer
   gtag('js', new Date());
   gtag('config', GA_ID, {
-    send_page_view: false, allow_google_signals: false, allow_ad_personalization_signals: false,
+    allow_google_signals: false, allow_ad_personalization_signals: false,
     cookie_flags: 'SameSite=Lax;Secure', page_location: safeLocation(), page_referrer: '',
   });
   const s = document.createElement('script'); s.async = true; s.referrerPolicy = 'no-referrer';
   s.src = TEST && location.hostname !== HOST ? TEST.src : 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(GA_ID);
   document.head.append(s);
-}
-function sendPageView() {
-  if (pageSent) return; pageSent = true;
-  gtag('event', 'page_view', { page_location: safeLocation(), page_title: document.title.slice(0, 80), page_referrer: '' });
 }
 function stop() {
   window['ga-disable-' + GA_ID] = true;
@@ -81,7 +78,7 @@ export function track(name, params = {}, key = '') {
 
 export function setConsent(v) {
   write(v);
-  if (v === 'granted' && allowedEnv()) { load(); sendPageView(); } else stop();
+  if (v === 'granted' && allowedEnv()) { load(); } else stop();
   paint();
 }
 
@@ -120,5 +117,5 @@ const allowedEnvOrShown = () => allowedEnv() || !!document.getElementById('analy
 
 export function initAnalytics() {
   mountControls(); paint();
-  if (allowedEnv() && consent() === 'granted') { load(); sendPageView(); }
+  if (allowedEnv() && consent() === 'granted') { load(); }
 }

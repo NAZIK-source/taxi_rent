@@ -165,9 +165,18 @@ async function main() {
     const dlgText = async () => (await text(page, '.modal-ov .modal')) || '';
     const closeDlg = async () => { await page.click('.modal-ov .btn-line:has-text("Отмена"), .modal-ov .btn-line:has-text("Закрыть")'); await page.waitForSelector('.modal-ov', { state: 'detached' }); };
     ok('у пользователя почты Telegram не подключён', (await q(`SELECT count(*)::int n FROM auth_identities WHERE user_id=$1 AND provider='telegram'`, [uid]))[0].n === 0);
+    // Кнопка в шапке и пункт мобильного меню — обычная ссылка на веб-размещение /place/ (коммит 9eec0a3): переход внутри сайта,
+    // без вкладки бота, без создания пользователей и без диалога. Проверки безопасности прежние: новая вкладка не открыта, пользователей не прибавилось.
+    const navLinks: [string, () => Promise<void>][] = [
+      [mobile ? 'мобильное меню' : 'шапка', async () => { if (mobile) { if (await page.isHidden('#mnav')) await page.click('#burger'); await page.click('#mnav a.btn-y'); } else await page.click('.hdr-cta'); }],
+    ];
+    for (const [name, fn] of navLinks) {
+      const p0 = popups; await fn(); await page.waitForURL(/\/place\//);
+      ok(`${name}: переход на /place/ внутри сайта, вкладка бота не открыта, диалога нет, пользователей не прибавилось`, new URL(page.url()).pathname === '/place/' && popups === p0 && !(await page.$('.modal-ov [data-place-link]')) && (await usersN()) === u0);
+      await page.goBack(); await page.waitForSelector('.acc-empty a.btn-y');
+    }
     const clickers: [string, () => Promise<void>][] = [
       ['пустой кабинет', async () => { await page.click('.acc-empty a.btn-y:has-text("Разместить авто")'); }],
-      [mobile ? 'мобильное меню' : 'шапка', async () => { if (mobile) { if (await page.isHidden('#mnav')) await page.click('#burger'); await page.click('#mnav a.btn-y'); } else await page.click('.hdr-cta'); }],
     ];
     for (const [name, fn] of clickers) {
       const p0 = popups; await fn(); await page.waitForSelector('.modal-ov [data-place-link]');
@@ -207,9 +216,8 @@ async function main() {
     ok('вход по почте: то же объявление, второго владельца нет', JSON.stringify(await cards(page)) === JSON.stringify([String(lid)]) && (await usersN()) === u0);
     console.log('-- гость и связанный пользователь идут по ссылке как раньше');
     await logoutUi(page); await sleep(1000); const pg0 = popups;
-    await page.evaluate(() => { (window as any).__dp = null; document.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('a[href="https://t.me/TaxiRent_kz_bot"]')) (window as any).__dp = e.defaultPrevented; }); });
-    if (mobile) { if (await page.isHidden('#mnav')) await page.click('#burger'); await page.click('#mnav a.btn-y'); } else await page.click('.hdr-cta'); await sleep(1500);
-    ok('гость: ссылка на бота не перехвачена (идёт как раньше), окна подключения нет', (await page.evaluate(() => (window as any).__dp)) === false && !(await page.$('.modal-ov')), `popups=${popups} pg0=${pg0} modal=${!!(await page.$('.modal-ov'))} url=${page.url()}`);
+    if (mobile) { if (await page.isHidden('#mnav')) await page.click('#burger'); await page.click('#mnav a.btn-y'); } else await page.click('.hdr-cta'); await page.waitForURL(/\/place\//); await sleep(800);
+    ok('гость: «Разместить авто» — обычный переход на /place/ (не перехвачен), вкладка бота не открыта, окна подключения Telegram нет', new URL(page.url()).pathname === '/place/' && popups === pg0 && !(await page.$('.modal-ov [data-place-link]')), `popups=${popups} pg0=${pg0} url=${page.url()}`);
     console.log('-- повторный вход с другого устройства');
     await ctx.close(); ({ ctx, page, errs } = await newPage(vp as any, mobile));
     await openLoginUi(page); await emailCode(page, email); await page.fill('#em-code', codeOf(email)); await page.waitForSelector('.acc-prof', { timeout: 15000 });

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Проверка рабочего окружения. Токен бота и адрес чужого webhook не печатаются. На сервере:
+# Проверка рабочего окружения. ВНИМАНИЕ: по умолчанию INDEX=on (домен открыт). Пока индексация закрыта — запускать с INDEX=off. Токен бота и адрес чужого webhook не печатаются. На сервере:
 #   STAGE=api bash deploy/work/smoke.sh   — этап A (без Telegram)      bash deploy/work/smoke.sh   — этап B (полная)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -40,6 +40,22 @@ bash "$HERE/check-bot.sh" | sed 's/^/  /'
 fi
 echo "== Файлы сайта (иконки)"
 for f in favicon.svg favicon.ico favicon-48.png favicon-96.png favicon-192.png apple-touch-icon.png; do [ "$(code "$URL/$f")" = 200 ] && ok "/$f 200" || bad "/$f не отдаётся"; done
+echo "== SEO-файлы, юридические страницы, карточка"
+CT(){ curl -s -o /dev/null -w '%{content_type}' --max-time 15 "$1"; }
+for f in icon-512.png assets/img/og-default.jpg; do [ "$(code "$URL/$f")" = 200 ] && ok "/$f 200" || bad "/$f не отдаётся"; done
+[ "$(code "$URL/manifest.webmanifest")" = 200 ] && [[ "$(CT "$URL/manifest.webmanifest")" == application/manifest+json* ]] && ok "manifest.webmanifest 200, application/manifest+json" || bad "manifest.webmanifest: код/Content-Type ($(CT "$URL/manifest.webmanifest"))"
+for pg in privacy terms delete-account cars; do [ "$(code "$URL/$pg/")" = 200 ] && ok "/$pg/ 200" || bad "/$pg/ не отдаётся"; done
+curl -s --max-time 15 "$URL/privacy/" | grep -q 'id="analytics"' && ok "политика: раздел про аналитику" || bad "в политике нет раздела про аналитику (id=analytics)"
+curl -s --max-time 15 "$URL/" | grep -qi 'googletagmanager.com' && bad "Google-скрипт вшит в HTML (должен грузиться только после согласия)" || ok "в HTML нет прямой загрузки Google (только после согласия, analytics.js)"
+for bad_id in 999999999 abc ""; do
+  H="$(curl -s -o /tmp/.car404.b -D - --max-time 15 "$URL/car/?id=$bad_id" | tr -d '\r')"; C="$(printf '%s' "$H" | head -1 | awk '{print $2}')"
+  { [ "$C" = 404 ] && grep -qi 'name="robots" content="noindex' /tmp/.car404.b; } && ok "/car/?id=$bad_id → настоящий 404 + noindex" || bad "/car/?id=$bad_id → $C (ждали 404 и noindex; при 200 это soft-404, при 503 приложение недоступно)"
+done
+CID="$(printf '%s' "$L" | js 'd["items"][0]["id"] if d.get("items") else ""')"
+if [ -n "${CID:-}" ]; then
+  B="$(curl -s -o /tmp/.car.b -w '%{http_code}' --max-time 15 "$URL/car/?id=$CID")"
+  { [ "$B" = 200 ] && grep -q 'rel="canonical"' /tmp/.car.b && grep -q 'application/ld+json' /tmp/.car.b && grep -q "property=\"og:title\"" /tmp/.car.b; } && ok "/car/?id=$CID: 200, canonical, JSON-LD, og:title на сервере" || bad "/car/?id=$CID: нет серверной разметки (код $B)"
+else echo "  (публичных объявлений нет — проверка живой карточки пропущена)"; fi
 echo "== Индексация (INDEX=on — основной домен открыт, INDEX=off — закрыт; по умолчанию on)"
 XR="$(curl -sI --max-time 10 "$URL/" | tr -d '\r' | grep -i '^x-robots-tag' || true)"; RB="$(curl -s --max-time 10 "$URL/robots.txt")"
 if [ "${INDEX:-on}" = on ]; then
