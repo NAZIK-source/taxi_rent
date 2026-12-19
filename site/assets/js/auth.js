@@ -1,9 +1,10 @@
 // Вход на сайте через Telegram-бота. Токены живут только в HttpOnly-cookie и недоступны этому коду;
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
-import { clearToasts, h, toast } from './ui.js?v=2f17479f86';
-import { avatarEl } from './avatar.js?v=268e6a95d3';
-import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=4408c4635e';
+import { clearToasts, h, toast } from './ui.js?v=5f16326445';
+import { avatarEl } from './avatar.js?v=3929478099';
+import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=c2956cb59c';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
+import { track } from './analytics.js?v=eda2c66e60';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Accept: 'application/json' };
 const hasHint = () => /(?:^|;\s*)tr_s=1(?:;|$)/.test(document.cookie);   // не секрет: «возможно, есть сессия»
@@ -186,7 +187,7 @@ function viewEmail() {
   const box = h('div', { class: 'em-box' }); const t = h('h2', { id: 'login-title' }, 'Вход по электронной почте');
   setView(t, box);
   emailFlow = mountEmailFlow(box, { mode: 'login', startPath: '/api/web/auth/email/start', setTitle: (x) => { t.textContent = x; }, onBack: () => { endEmail(); viewStart(); },
-    onLogin: () => { endEmail(); closeLogin(true); checkSession(true); } });
+    onLogin: () => { endEmail(); closeLogin(true); track('login', { method: 'email' }); checkSession(true); } });
 }
 function endEmail() { if (emailFlow) { const f = emailFlow; emailFlow = null; f.destroy(); } }
 // Устаревшие запросы прежней попытки обрываются: браузер не применит Set-Cookie ответа, который пришёл бы после новой попытки.
@@ -229,7 +230,7 @@ async function pollNow(c) {
   c.busy = false;
   if (c !== current || !modal) return;                 // результат устаревшего или отменённого входа игнорируется
   const st = r.data && r.data.status;
-  if (r.status === 200 && st === 'ok') { endWait(); closeLogin(true); await checkSession(true); return; }
+  if (r.status === 200 && st === 'ok') { endWait(); closeLogin(true); track('login', { method: 'telegram' }); await checkSession(true); return; }
   if (r.status === 200 && st === 'pending') return schedulePoll(c, c.interval);
   if (r.status === 429) return schedulePoll(c, c.interval * 3);
   if (r.net || r.status >= 500) { const n = modal.querySelector('.modal-wait'); if (n) n.firstChild.nextSibling.textContent = 'Нет связи, пробуем снова…'; return schedulePoll(c, c.interval * 2); }
@@ -287,7 +288,7 @@ function contactGate() {
     let r; try { r = await fetch('/api/web/me/registration/contact', { method: 'POST', headers: { ...HDR, 'Content-Type': 'application/json' }, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify({ phone: v }) }); } catch { r = null; }
     go.disabled = false; go.textContent = 'Продолжить';
     if (!r) return say('Нет соединения с сервером. Попробуйте ещё раз.');
-    if (r.status === 200 || r.status === 409) { await checkSession(true); return; }
+    if (r.status === 200 || r.status === 409) { if (r.status === 200) track('sign_up', { method: 'site' }); await checkSession(true); return; }
     let d = null; try { d = await r.json(); } catch { /* пусто */ }
     if (r.status === 401) { await checkSession(true); return; }
     say(r.status === 422 && d && d.message ? d.message : 'Не удалось сохранить номер. Попробуйте ещё раз.');

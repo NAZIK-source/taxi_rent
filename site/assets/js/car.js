@@ -1,8 +1,9 @@
 import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js?v=b41041b152';
-import { reportBlock } from './report.js?v=5b00d94d95';
+import { reportBlock } from './report.js?v=e1c96b46e2';
 import { createContactAction, contactNavUrl } from './contact.js?v=0dce5541bd';
-import { levelBadge } from './level.js?v=f857d293ba';
-import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=2f17479f86';
+import { track } from './analytics.js?v=eda2c66e60';
+import { levelBadge } from './level.js?v=7d075131f9';
+import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=5f16326445';
 
 initChrome();
 const view = document.getElementById('view');
@@ -44,7 +45,7 @@ async function init() {
     return view.replaceChildren(emptyState({ title: 'Не удалось загрузить объявление', text: (e.message || 'Ошибка') + '. Попробуйте ещё раз.', actions: [h('button', { class: 'btn btn-dark', type: 'button', onclick: () => location.reload() }, 'Обновить')] }));
   }
   render(l);
-  if (l.status === 'active') recordView(id);
+  if (l.status === 'active') { recordView(id); track('view_item', { item_id: l.id, item_name: l.title }, String(l.id)); }
 }
 
 function gallery(l, title) {
@@ -79,7 +80,7 @@ function contactButtons(l, cls) {
     ['whatsapp', 'WhatsApp', 'btn btn-wa', l.contacts.whatsapp],
     ['telegram', 'Telegram', 'btn btn-tg', l.contacts.telegram],
   ];
-  return defs.filter((d) => d[3]).map(([kind, label, c]) => h('button', { class: `${c} ${cls}`, type: 'button', 'data-kind': kind, onclick: () => { contact(kind); } }, label));
+  return defs.filter((d) => d[3]).map(([kind, label, c]) => h('button', { class: `${c} ${cls}`, type: 'button', 'data-kind': kind, onclick: () => { track('contact_click', { method: kind, item_id: id }); contact(kind); } }, label));
 }
 
 // Одно нажатие = один запрос контакта и одна навигация в этой вкладке (без window.open: он при noopener возвращает null

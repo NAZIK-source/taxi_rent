@@ -1,6 +1,7 @@
 import { catalogSearch, getListings, getMeta } from './api.js?v=b41041b152';
+import { track } from './analytics.js?v=eda2c66e60';
 import { PAGE_SIZE } from './config.js?v=2e2cbf29eb';
-import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, skeletons } from './ui.js?v=2f17479f86';
+import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, skeletons } from './ui.js?v=5f16326445';
 
 initChrome();
 
@@ -69,6 +70,10 @@ async function load({ append = false } = {}) {
     const r = await getListings({ ...p, limit: PAGE_SIZE, offset });
     if (my !== seq) return;                       // пришёл ответ на устаревший запрос
     total = r.total;
+    if (!append && Object.keys(p).some((k) => k !== 'sort')) {                      // поиск: только выбранные из справочника марка/модель и город; свободный текст и цены не отправляются
+      const term = [p.make, p.model].filter(Boolean).join(' ');
+      track('search', { search_term: term, city: p.city }, term + '|' + (p.city || '') + '|' + JSON.stringify(p));
+    }
     if (!append) grid.replaceChildren();
     if (!r.items.length && !append) {
       countEl.textContent = 'Ничего не найдено';

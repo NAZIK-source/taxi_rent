@@ -95,3 +95,16 @@ test('S5: manifest, иконки, og:image, twitter и ссылки на manifes
   assert.match(readFileSync('Dockerfile', 'utf8'), /COPY site\/car\/index\.html \.\/site-templates\/car\.html/); assert.match(readFileSync('.dockerignore', 'utf8'), /!site\/car\/index\.html/);
   assert.ok(/ld\+json"\]'\)\) return/.test(readFileSync('site/assets/js/car.js', 'utf8')), 'клиент не дублирует JSON-LD');
 });
+
+test('S6: GA4 — ID, только после согласия, белый список событий, вызовы в нужных местах, без рекламы/Яндекса/innerHTML, политика обновлена', () => {
+  const a = readFileSync('site/assets/js/analytics.js', 'utf8');
+  assert.match(a, /G-CHHDME8CWG/); assert.match(a, /send_page_view: false/); assert.match(a, /allow_google_signals: false/); assert.match(a, /allow_ad_personalization_signals: false/); assert.match(a, /ad_storage: 'denied'/);
+  assert.match(a, /consent\(\) !== 'granted'/); assert.match(a, /location\.hostname !== HOST \|\| navigator\.webdriver/); assert.match(a, /globalPrivacyControl/);
+  assert.ok(!/innerHTML|insertAdjacentHTML|eval\(|yandex|mc\.yandex|doubleclick|googleadservices/i.test(a));
+  for (const ev of ['page_view', 'login', 'sign_up', 'view_item', 'search', 'contact_click', 'listing_created', 'generate_lead']) assert.match(a, new RegExp(`\\b${ev}\\b`));
+  const w = (f: string, re: RegExp) => assert.match(readFileSync('site/assets/js/' + f, 'utf8'), re, f);
+  w('auth.js', /track\('login', \{ method: 'telegram' \}\)/); w('auth.js', /track\('login', \{ method: 'email' \}\)/); w('auth.js', /track\('sign_up'/);
+  w('car.js', /track\('view_item'/); w('car.js', /track\('contact_click', \{ method: kind, item_id: id \}\)/); w('cars.js', /track\('search'/); w('place.js', /track\('listing_created'/); w('ui.js', /initAnalytics\(\)/);
+  for (const f of ['index.html', 'cars/index.html', 'car/index.html', 'privacy/index.html']) assert.ok(!/googletagmanager|gtag\(|G-CHHDME8CWG/.test(readFileSync('site/' + f, 'utf8')), `${f}: счётчик подключается только из analytics.js после согласия`);
+  const pr = readFileSync('site/privacy/index.html', 'utf8'); assert.match(pr, /id="analytics"/); assert.match(pr, /id="analytics-settings"/); assert.ok(!/Рекламных и аналитических сторонних cookie нет/.test(pr));
+});

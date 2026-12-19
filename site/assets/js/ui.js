@@ -177,7 +177,9 @@ export function toast(text, kind = 'info') {
 }
 
 /** Мобильное меню и год в подвале — общие для всех страниц. */
+import { initAnalytics } from './analytics.js?v=eda2c66e60';
 export function initChrome() {
+  initAnalytics();
   const b = document.getElementById('burger'), m = document.getElementById('mnav');
   if (b && m) b.addEventListener('click', () => {
     const open = m.hidden; m.hidden = !open; b.setAttribute('aria-expanded', String(open));

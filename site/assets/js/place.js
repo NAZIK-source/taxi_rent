@@ -1,9 +1,10 @@
 // Размещение объявления через сайт (этап B2): пошаговая форма для телефона — фото, автомобиль, условия, телефон, предпросмотр, отправка на модерацию.
 // Токены недоступны этому коду (HttpOnly-cookie); владелец определяется сервером из сессии. Любой текст вставляется через textContent (см. h()).
 // Черновик: поля формы и порядок фото хранятся в localStorage (ключ привязан к аккаунту), сами фото — на сервере (24 часа) под тем же draft_id.
-import { auth, authedGet, checkSession, onAuth, openLogin, refreshOnce } from './auth.js?v=5bf58282e8';
+import { auth, authedGet, checkSession, onAuth, openLogin, refreshOnce } from './auth.js?v=098c95c755';
 import { catalogSearch, getCatalogMakes, getCatalogModels, getMeta } from './api.js?v=b41041b152';
-import { botButton, h, initChrome, money, toast } from './ui.js?v=2f17479f86';
+import { track } from './analytics.js?v=eda2c66e60';
+import { botButton, h, initChrome, money, toast } from './ui.js?v=5f16326445';
 
 initChrome();
 const root = document.getElementById('place');
@@ -512,7 +513,7 @@ async function submit() {
   S.sending = false;
   if (EDIT_ID && r.status === 200) { S.done = { edit: true, changed: !!(r.data && r.data.changed), moderation: (r.data && r.data.moderation) || 'none' }; return drawDone(); }
   if (EDIT_ID && (r.status === 404 || (r.status === 409 && r.data && r.data.error === 'forbidden'))) { drawBar(); return sendErr('Это объявление уже нельзя изменить. Вернитесь в личный кабинет.'); }
-  if (r.status === 201 || r.status === 200) { forget(); S.done = { id: r.data && r.data.listing && r.data.listing.id, again: r.status === 200 }; return drawDone(); }
+  if (r.status === 201 || r.status === 200) { if (r.status === 201) track('listing_created', { item_id: r.data && r.data.listing && r.data.listing.id }, 'new'); forget(); S.done = { id: r.data && r.data.listing && r.data.listing.id, again: r.status === 200 }; return drawDone(); }
   drawBar();
   const d = r.data || {}; const code = d.error;
   if (r.net) return sendErr('Нет связи с сервером. Проверьте интернет и нажмите «Отправить» ещё раз — дубль не создастся.');
