@@ -9,26 +9,34 @@ import { photoStorage } from '../services/photoStorage.js';
 const safeErr = (e: any) => [e?.name, e?.code, e?.error_code].filter(Boolean).join(':') || 'error';
 
 /**
- * Уведомление модераторов о новом объявлении (бот и сайт). Фото из Telegram — по file_id; фото, загруженное через сайт, —
- * байтами с диска (после проверки хэша); нет доступного фото — текстом. Ошибки отправки не прерывают работу.
+ * Уведомление модераторов о новом объявлении (бот и сайт). Модератор должен увидеть ВСЕ фотографии: Telegram-фото — по file_id, фото с сайта —
+ * байтами с диска (после проверки хэша). Одно фото — вместе с подписью и кнопками; несколько — альбомом, затем сообщением с подписью и кнопками.
+ * Недоступное для просмотра фото не скрывается: в подписи указано, сколько фото модератор увидеть не смог (одобрить такое объявление нельзя — approveListing).
  */
 export async function notifyAdmins(api: Api, listingId: number): Promise<void> {
   const l = await getListing(listingId);
   if (!l) return;
-  const photo = (await q<{ tg_file_id: string | null; storage_key: string | null; sha256: string | null; bytes: number | null }>(
-    'SELECT tg_file_id, storage_key, sha256, bytes FROM photos WHERE listing_id=$1 ORDER BY position LIMIT 1', [listingId]))[0];
-  let media: string | InputFile | null = photo?.tg_file_id ?? null;
-  if (!media && photo?.storage_key) {
-    const storage = photoStorage();
+  const rows = await q<{ tg_file_id: string | null; storage_key: string | null; sha256: string | null; bytes: number | null }>(
+    'SELECT tg_file_id, storage_key, sha256, bytes FROM photos WHERE listing_id=$1 ORDER BY position, id', [listingId]);
+  const media: (string | InputFile)[] = [];
+  const storage = photoStorage();
+  for (const r of rows) {
+    if (r.tg_file_id) { media.push(r.tg_file_id); continue; }
     try {
-      const data = storage ? await storage.read(photo.storage_key, 2 * 1024 * 1024) : null;
-      if (data && matchesStored(data, photo.sha256, photo.bytes)) media = new InputFile(data, 'photo.webp');
-    } catch { /* уйдёт текстом */ }
+      const data = storage && r.storage_key ? await storage.read(r.storage_key, 2 * 1024 * 1024) : null;
+      if (data && matchesStored(data, r.sha256, r.bytes)) media.push(new InputFile(data, 'photo.webp'));
+    } catch { /* фото недоступно — будет отмечено в подписи */ }
   }
+  const missing = rows.length - media.length;
   const kb = new InlineKeyboard().text('✅ Одобрить', `mod_ok:${listingId}`).text('❌ Отклонить', `mod_no:${listingId}`);
-  const caption = `🆕 На модерацию #${listingId}\n\n${listingCaption(l)}`;
+  const caption = `🆕 На модерацию #${listingId}\n\n${listingCaption(l)}${rows.length > 1 ? `\n\n📷 Фото: ${rows.length}` : ''}${missing ? `\n⚠️ Не удалось показать фото: ${missing} из ${rows.length}. Одобрить нельзя, пока они недоступны.` : ''}`;
   for (const adminId of await listAdminTelegramIds()) {
-    const send = media ? api.sendPhoto(adminId, media, { caption, reply_markup: kb }) : api.sendMessage(adminId, caption, { reply_markup: kb });
-    await send.catch((e) => console.error('notifyAdmins', safeErr(e)));
+    try {
+      if (media.length >= 2) {
+        await api.sendMediaGroup(adminId, media.map((m) => ({ type: 'photo' as const, media: m })));
+        await api.sendMessage(adminId, caption, { reply_markup: kb });
+      } else if (media.length === 1) await api.sendPhoto(adminId, media[0], { caption, reply_markup: kb });
+      else await api.sendMessage(adminId, caption, { reply_markup: kb });
+    } catch (e) { console.error('notifyAdmins', safeErr(e)); }
   }
 }

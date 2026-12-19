@@ -12,7 +12,7 @@ import { buildServer } from '../src/api/server.js';
 import { setMailTransportForTests } from '../src/services/mailer.js';
 import { approveListing, blockUser } from '../src/services/moderation.js';
 import { runMaintenance } from '../src/services/maintenance.js';
-import { cleanupStaging, STAGING_USER_MAX, UPLOADS_PER_HOUR, uploadStaged, StagingError } from '../src/services/photoStaging.js';
+import { cleanupStaging, STAGING_USER_MAX, UPLOADS_PER_HOUR, uploadStaged, deleteStaged, StagingError } from '../src/services/photoStaging.js';
 import { createWebListing, CREATES_PER_HOUR, WebListingError } from '../src/services/webListing.js';
 import { makeAdmin, resetDb } from './helpers.js';
 
@@ -101,10 +101,10 @@ test('W2: загрузка: аккаунт без Telegram; обработка W
   const thumb = await u.br.call('GET', p1.url); assert.equal(thumb.statusCode, 200); assert.equal(thumb.headers['content-type'], 'image/webp'); assert.match(String(thumb.headers['cache-control']), /no-store/);
   const other = await emailUser('+7 701 000 00 11');
   assert.equal((await other.br.call('GET', p1.url)).statusCode, 404, 'чужой предпросмотр недоступен');
-  assert.equal((await other.br.call('DELETE', p1.url)).statusCode, 404, 'чужую загрузку удалить нельзя');
+  assert.equal((await other.br.call('DELETE', p1.url + '?draft=' + d)).statusCode, 404, 'чужую загрузку удалить нельзя');
   assert.equal((await new Browser().call('GET', p1.url)).statusCode, 401);
   const lst = (await u.br.call('GET', `/api/web/me/staged-photos?draft=${d}`)).json(); assert.equal(lst.photos.length, 3);
-  assert.equal((await u.br.call('DELETE', p1.url)).statusCode, 200); assert.equal(files().length, 4); assert.equal((await q('SELECT count(*)::int n FROM photo_staging'))[0].n, 2);
+  assert.equal((await u.br.call('DELETE', p1.url + '?draft=' + d)).statusCode, 200); assert.equal(files().length, 4); assert.equal((await q('SELECT count(*)::int n FROM photo_staging'))[0].n, 2);
   assert.equal((await u.br.upload(d, await img(222))).statusCode, 201, 'после удаления место освободилось');
 });
 
@@ -145,7 +145,8 @@ test('W4: создание объявления: pending, владелец из 
   assert.equal((await q('SELECT count(*)::int n FROM photo_staging WHERE claimed_listing_id=$1 AND claimed_at IS NOT NULL', [l.id]))[0].n, 2);
   // модерация: админу ушло уведомление с фото (байты с диска), кнопки одобрить/отклонить
   await new Promise((res) => setTimeout(res, 50));
-  const n = sent.find((c) => c.method === 'sendPhoto'); assert.ok(n, 'уведомление модератору'); assert.ok(n!.args[1] && typeof n!.args[1] === 'object', 'фото передано байтами'); assert.match(n!.args[2].caption, new RegExp(`#${l.id}`));
+  const mg = sent.find((c) => c.method === 'sendMediaGroup'); assert.ok(mg, 'модератору ушли ВСЕ фото (альбом)'); assert.equal(mg!.args[1].length, 2, 'оба фото в альбоме'); assert.ok(mg!.args[1].every((m: any) => m.type === 'photo' && m.media && typeof m.media === 'object'), 'фото переданы байтами');
+  const n = sent.find((c) => c.method === 'sendMessage' && /Одобрить|✅/.test(JSON.stringify(c.args))); assert.ok(n, 'сообщение с кнопками модерации'); assert.match(String(n!.args[1]), new RegExp(`#${l.id}`));
   // pending: публично недоступно, владельцу — доступно; после одобрения — публично WebP с диска
   assert.equal((await app.inject({ method: 'GET', url: `/api/photos/${ph[0].id}` })).statusCode, 404);
   const mine = await u.br.call('GET', `/api/web/me/photos/${ph[0].id}`); assert.equal(mine.statusCode, 200); assert.equal(mine.headers['content-type'], 'image/webp');
@@ -214,9 +215,10 @@ test('W7: сбой при привязке откатывает всё: объя
 
 test('W8: лимиты: загрузок в час, неиспользованных на пользователя, объявлений в час и в ожидании', async () => {
   const u = await emailUser(); const one = await img(77);
-  for (let i = 0; i < UPLOADS_PER_HOUR; i++) assert.equal((await uploadStaged(u.uid, uuid(20), one)).photo.draft_id, uuid(20));
-  await assert.rejects(() => uploadStaged(u.uid, uuid(20), one), (e: any) => e instanceof StagingError && e.code === 'rate');
-  assert.equal((await u.br.upload(uuid(20), one)).statusCode, 429);
+  for (let i = 0; i < UPLOADS_PER_HOUR; i++) { const r = await uploadStaged(u.uid, uuid(20), await img(300 + i * 7)); assert.equal(r.photo.draft_id, uuid(20)); await deleteStaged(u.uid, uuid(20), r.photo.id); }
+  const next = await img(777);
+  await assert.rejects(() => uploadStaged(u.uid, uuid(20), next), (e: any) => e instanceof StagingError && e.code === 'rate');
+  assert.equal((await u.br.upload(uuid(20), next)).statusCode, 429);
   await q('DELETE FROM auth_throttle'); await q('DELETE FROM photo_staging');
   const w = await emailUser('+7 702 111 22 33');
   for (let d = 0; d < 3; d++) for (let i = 0; i < 3; i++) await uploadStaged(w.uid, uuid(30 + d), await img(10 + d * 50 + i * 15));

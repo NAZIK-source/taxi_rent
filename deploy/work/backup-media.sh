@@ -10,10 +10,11 @@ set -euo pipefail
 MEDIA_DIR="${MEDIA_DIR:-/opt/taxirent-work/media}"
 BACKUP_DIR="${BACKUP_DIR:-/opt/taxirent-work/backups}"
 KEEP="${KEEP:-14}"
+OUT_DIR="${OUT_DIR:-$BACKUP_DIR}"          # комплект БД+медиа (backup-set.sh) кладёт файлы в свой каталог с именем OUT_NAME=media
 [[ "$KEEP" =~ ^[0-9]+$ ]] && [ "$KEEP" -ge 2 ] || { echo "KEEP: целое ≥ 2"; exit 2; }
 [ -d "$MEDIA_DIR" ] || { echo "Нет каталога медиа: $MEDIA_DIR"; exit 1; }
-mkdir -p "$BACKUP_DIR"; umask 077
-NAME="media-$(date +%Y%m%d-%H%M%S)"; OUT="$BACKUP_DIR/$NAME"
+mkdir -p "$OUT_DIR"; umask 077
+NAME="${OUT_NAME:-media-$(date +%Y%m%d-%H%M%S)}"; OUT="$OUT_DIR/$NAME"
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 cd "$MEDIA_DIR"
@@ -24,7 +25,7 @@ xargs -0 -r sha256sum -- < "$T/list" > "$T/manifest"
 [ "$(wc -l < "$T/manifest")" -eq "$N" ] || { echo "Ошибка: манифест не совпал со списком файлов"; exit 1; }
 tar --null -T "$T/list" -czf "$OUT.tar.gz.part" && mv "$OUT.tar.gz.part" "$OUT.tar.gz"
 cp "$T/manifest" "$OUT.manifest"; echo "$STARTED" > "$OUT.meta"
-( cd "$BACKUP_DIR" && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256" )
+( cd "$OUT_DIR" && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256" )
 # самопроверка архива: целый gzip, число файлов совпало с манифестом
 gzip -t "$OUT.tar.gz"
 [ "$(tar -tzf "$OUT.tar.gz" | wc -l)" -eq "$N" ] || { echo "Ошибка: в архиве не $N файлов"; exit 1; }
@@ -34,6 +35,6 @@ if [ -n "${MEDIA_BACKUP_RSYNC:-}" ]; then
 else
   echo "ВНИМАНИЕ: независимая копия не настроена (MEDIA_BACKUP_RSYNC пуст). Скачайте $NAME.* на свой компьютер."
 fi
-# ротация: хранится KEEP последних наборов
-ls -1t "$BACKUP_DIR"/media-*.tar.gz 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r f; do b="${f%.tar.gz}"; rm -f "$f" "$f.sha256" "$b.manifest" "$b.meta"; done
+# ротация одиночных копий: хранится KEEP последних наборов (комплекты ротирует backup-set.sh)
+[ -n "${OUT_NAME:-}" ] || ls -1t "$BACKUP_DIR"/media-*.tar.gz 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r f; do b="${f%.tar.gz}"; rm -f "$f" "$f.sha256" "$b.manifest" "$b.meta"; done
 exit 0

@@ -6,6 +6,8 @@ import { photoLimit, PhotoLimitError } from './photoLimit.js';
 import { contactPhoneOf, registrationPending } from './registration.js';
 import { createCarListingEx, TAXI_APPS, UserBlockedError, NewCarListing } from './listings.js';
 import { attachStaged, DRAFT_ID_RE, removeWritten, StagingError } from './photoStaging.js';
+import { isDefiniteDbFailure } from './photoMirror.js';
+import type { Tx } from '../db.js';
 import { throttleHit } from './throttle.js';
 
 /**
@@ -19,7 +21,7 @@ export const MAX_PENDING_PER_USER = 10;
 
 export type WebListingErrorCode =
   | 'disabled' | 'invalid' | 'registration_pending' | 'contact_required' | 'blocked' | 'rate' | 'too_many_pending'
-  | 'photos_required' | 'photos_gone' | 'storage';
+  | 'photos_required' | 'photos_gone' | 'storage' | 'unknown';
 export class WebListingError extends Error {
   constructor(public readonly code: WebListingErrorCode, message: string, public readonly field?: string) { super(message); this.name = 'WebListingError'; }
 }
@@ -58,10 +60,17 @@ export async function createWebListing(userId: number, raw: unknown): Promise<We
   const phone = await contactPhoneOf(userId);
   if (!phone) throw new WebListingError('contact_required', 'Укажите контактный телефон в профиле');
   if ((await throttleHit(`web-create:${userId}`, 3_600_000)) > CREATES_PER_HOUR) throw new WebListingError('rate', 'Слишком много объявлений за час. Попробуйте позже');
-  const pending = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM listings WHERE owner_id=$1 AND status='pending'`, [userId]))[0].n;
-  if (pending >= MAX_PENDING_PER_USER) throw new WebListingError('too_many_pending', 'Слишком много объявлений ожидают модерации');
-
   const written: string[] = [];
+  let attached = false;                                                            // true — вся работа в транзакции сделана, остался только COMMIT
+  // Лимит «в ожидании модерации» проверяется В ТРАНЗАКЦИИ под блокировкой пользователя: параллельные создания разных объявлений не обходят его.
+  // Повтор уже созданного объявления (тот же draft_id) лимитом не блокируется — вернётся прежнее.
+  const claim = async (tx: Tx) => {
+    await tx.query('SELECT pg_advisory_xact_lock(727278, $1::int)', [userId % 2147483647]);
+    if ((await tx.query('SELECT 1 FROM listings WHERE owner_id=$1 AND idempotency_key=$2', [userId, key])).rowCount) return true;
+    const n = Number((await tx.query(`SELECT count(*)::int AS n FROM listings WHERE owner_id=$1 AND status='pending'`, [userId])).rows[0].n);
+    if (n >= MAX_PENDING_PER_USER) throw new WebListingError('too_many_pending', 'Слишком много объявлений ожидают модерации');
+    return true;
+  };
   try {
     return await createCarListingEx(userId, {
       make: b.make, model: b.model, year: b.year, citySlug: b.city ?? 'almaty',
@@ -70,11 +79,21 @@ export async function createWebListing(userId: number, raw: unknown): Promise<We
       delivery: b.delivery ?? false, fleetTerms: b.fleet_terms, description: b.description, contactPhone: phone,
       makeId: b.make_id, modelId: b.model_id,
     } as any, {
-      source: 'web', idempotencyKey: key, attachCount: b.photo_ids.length,
-      attach: (tx, id) => attachStaged(tx, userId, id, b.photo_ids, written),
+      source: 'web', idempotencyKey: key, attachCount: b.photo_ids.length, claim,
+      attach: async (tx, id) => { await attachStaged(tx, userId, b.draft_id, id, b.photo_ids, written); attached = true; },
     });
   } catch (e) {
-    await removeWritten(written);                                                  // откат транзакции: окончательные файлы этой попытки не нужны
+    if (attached && !isDefiniteDbFailure(e)) {
+      // Исход COMMIT неизвестен (обрыв/таймаут): транзакция могла зафиксироваться. Файлы НЕ удаляем — на них могут ссылаться записи photos.
+      // Выясняем: если запись есть — объявление создано (успех), иначе просим повторить (тот же draft_id безопасен: повтор вернёт созданное либо создаст заново).
+      try {
+        const mine = written.length ? await q<{ listing_id: number }>('SELECT DISTINCT listing_id FROM photos WHERE storage_key = ANY($1::text[])', [written]) : [];
+        if (mine.length) return { id: mine[0].listing_id, created: true };
+      } catch { /* состояние неизвестно */ }
+      throw new WebListingError('unknown', 'Не удалось подтвердить сохранение. Повторите отправку — дубль не создастся');
+    }
+    await removeWritten(written);                                                  // откат гарантирован: окончательные файлы этой попытки не нужны
+    if (e instanceof WebListingError) throw e;
     if (e instanceof ZodError) { const i = e.issues[0]; throw new WebListingError('invalid', i?.message || 'Проверьте поля объявления', String(i?.path?.[0] ?? '')); }
     if (e instanceof UserBlockedError) throw new WebListingError('blocked', 'Аккаунт заблокирован');
     if (e instanceof PhotoLimitError) throw new WebListingError('invalid', e.message, 'photo_ids');

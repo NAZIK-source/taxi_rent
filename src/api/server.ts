@@ -10,7 +10,7 @@ import { pool } from '../db.js';
 import {
   createVisit, getContactLink, getListing, getMeta, getPhoto, PUBLIC_STATUSES, recordView, searchListings, toPublic,
 } from '../services/listings.js';
-import { approveListing, blockListing, blockUser, getStats, listAudit, listPending, rejectListing, retryChannelJob, unblockUser } from '../services/moderation.js';
+import { approveListing, PhotosUnavailableError, blockListing, blockUser, getStats, listAudit, listPending, rejectListing, retryChannelJob, unblockUser } from '../services/moderation.js';
 import { listJobs } from '../services/channelQueue.js';
 import { approveCatalogRequest, listCatalogRequests, listMakes, listModels, rejectCatalogRequest, searchCatalog } from '../services/carCatalog.js';
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
@@ -213,8 +213,13 @@ export function buildServer(bot?: Bot) {
     });
     admin.post('/api/admin/catalog/requests/:id/reject', STAFF, async (req, reply) =>
       (await rejectCatalogRequest(idOf(req), adminId(req), reason(req))) ? { ok: true } : notFound(reply, 'Заявка не найдена или уже обработана'));
-    admin.post('/api/admin/listings/:id/approve', STAFF, async (req, reply) =>
-      (await approveListing(idOf(req), adminId(req), bot?.api)) ? { ok: true } : notFound(reply, 'Не на модерации'));
+    admin.post('/api/admin/listings/:id/approve', STAFF, async (req, reply) => {
+      try { return (await approveListing(idOf(req), adminId(req), bot?.api)) ? { ok: true } : notFound(reply, 'Не на модерации'); }
+      catch (e) {
+        if (e instanceof PhotosUnavailableError) return reply.code(409).send({ error: 'photos_unavailable', bad: e.bad, message: 'Часть фото не открывается — одобрить нельзя' });
+        throw e;
+      }
+    });
     admin.post('/api/admin/listings/:id/reject', STAFF, async (req, reply) =>
       (await rejectListing(idOf(req), adminId(req), reason(req), bot?.api)) ? { ok: true } : notFound(reply, 'Не на модерации'));
     admin.post('/api/admin/listings/:id/block', STAFF, async (req, reply) =>

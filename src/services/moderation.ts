@@ -2,6 +2,8 @@ import type { Api } from 'grammy';
 import { q, withTx, type Tx } from '../db.js';
 import { getTelegramIdOfUser } from './listings.js';
 import { enqueueChannelSync, queueStats } from './channelQueue.js';
+import { inspectStored } from './photoIntegrity.js';
+import { photoStorage } from './photoStorage.js';
 
 /**
  * Все действия модерации принимают actorId: number — идентификатор администратора обязателен
@@ -13,7 +15,8 @@ const audit = (tx: Tx, actorId: number, action: string, entity: string, entityId
 export async function listPending(limit = 50) {
   return q(
     `SELECT l.id, l.title, l.price_day, l.price_week, l.deposit, l.contact_phone, l.created_at,
-            (SELECT count(*)::int FROM photos p WHERE p.listing_id=l.id) AS photos
+            (SELECT count(*)::int FROM photos p WHERE p.listing_id=l.id) AS photos,
+            COALESCE((SELECT json_agg(p.id ORDER BY p.position, p.id) FROM photos p WHERE p.listing_id=l.id), '[]') AS photo_ids
      FROM listings l WHERE l.status='pending' ORDER BY l.created_at LIMIT $1`, [limit]);
 }
 
@@ -24,7 +27,21 @@ async function notifyUser(api: Api | undefined, userId: number, text: string) {
 }
 
 /** Одобрение: pending → active, задача публикации в канал ставится в очередь в той же транзакции. */
+export class PhotosUnavailableError extends Error {
+  constructor(public readonly bad: number) { super(`Недоступно фото: ${bad}`); this.name = 'PhotosUnavailableError'; }
+}
+/** Фото, загруженные через сайт (только на диске), перед одобрением должны читаться и совпадать с хэшем: объявление нельзя одобрить, если модератор (или посетитель) не увидит все фото. */
+async function assertPhotosViewable(listingId: number) {
+  const rows = await q<any>('SELECT storage_key, thumb_key, sha256, bytes, thumb_sha256, thumb_bytes FROM photos WHERE listing_id=$1 AND tg_file_id IS NULL', [listingId]);
+  if (!rows.length) return;
+  const storage = photoStorage();
+  let bad = 0;
+  for (const r of rows) if (!storage || (await inspectStored(storage, r)).state !== 'ok') bad++;
+  if (bad) throw new PhotosUnavailableError(bad);
+}
+
 export async function approveListing(id: number, actorId: number, api?: Api): Promise<boolean> {
+  await assertPhotosViewable(id);
   const owner = await withTx(async (tx) => {
     const r = (await tx.query(
       `UPDATE listings SET status='active', moderated_by=$2, moderated_at=now(), published_at=now(), updated_at=now(), reject_reason=NULL

@@ -29,7 +29,8 @@ import { contactPhoneOf, registrationPending } from '../services/registration.js
 import { maskEmail } from '../services/emailLogin.js';
 import { hasPassword } from '../services/password.js';
 import { createWebListing, WebListingError } from '../services/webListing.js';
-import { deleteStaged, DRAFT_ID_RE, listDraftPhotos, readStagedThumb, StagingError, uploadStaged, type StagedPhoto } from '../services/photoStaging.js';
+import { acquireUploadSlot, deleteStaged, DRAFT_ID_RE, listDraftPhotos, readStagedThumb, StagingError, uploadStaged, type StagedPhoto } from '../services/photoStaging.js';
+import { photoStorage } from '../services/photoStorage.js';
 import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
 import { notifyAdmins } from '../bot/moderationNotice.js';
 
@@ -343,10 +344,20 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (code === 'busy') reply.header('Retry-After', '5');
     return reply.code(status).send({ error: code, message });
   };
-  // До чтения тела (до 10 МБ): CSRF и сессия, чтобы чужой запрос не заставлял сервер принимать большие данные
+  // ДО чтения тела (до 10 МБ): CSRF, сессия, включённость функции и свободный слот загрузки (один на пользователя, три на сервер).
+  // Отказ уходит сразу с «Connection: close» — сервер не принимает и не буферизует тело; слот освобождается по закрытию ответа/соединения.
   const uploadAuth = async (req: FastifyRequest, reply: FastifyReply) => {
+    const early = (code: number, error: string, message: string, retry?: number) => {
+      reply.header('Connection', 'close'); if (retry) reply.header('Retry-After', String(retry));
+      return reply.code(code).send({ error, message });
+    };
     if (!csrfOk(req)) return forbidden(reply);
     if (!(await cookieUser(req))) return reply.code(401).send(UNAUTH);
+    if (!config.webListingsEnabled || !photoStorage()) return early(503, 'disabled', 'Загрузка фото через сайт сейчас недоступна');
+    const p = await cookieUser(req);
+    const slot = p ? acquireUploadSlot(p.userId) : 'busy';
+    if (typeof slot !== 'function') return early(429, slot === 'user_busy' ? 'upload_in_progress' : 'busy', 'Дождитесь окончания предыдущей загрузки', 3);
+    reply.raw.once('close', slot);
   };
   app.post('/api/web/me/staged-photos', { ...lim(30, '1 minute'), bodyLimit: PHOTO_MAX_INPUT_BYTES + 1024, onRequest: uploadAuth }, async (req, reply) => {
     const p = await cookieUser(req);
@@ -384,14 +395,16 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);
     const id = idOf(req);
-    try { if (id === null || !(await deleteStaged(p.userId, id))) return reply.code(404).send({ error: 'not_found' }); }
+    const draft = draftOf(req);
+    if (!draft) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
+    try { if (id === null || !(await deleteStaged(p.userId, draft, id))) return reply.code(404).send({ error: 'not_found' }); }
     catch (e) { if (e instanceof StagingError) return stagingFail(reply, e.code); throw e; }
     return { ok: true };
   });
 
   const LISTING_HTTP: Record<string, number> = {
     disabled: 503, invalid: 422, registration_pending: 409, contact_required: 409, blocked: 403, rate: 429, too_many_pending: 429,
-    photos_required: 422, photos_gone: 409, storage: 503,
+    photos_required: 422, photos_gone: 409, storage: 503, unknown: 503,
   };
   app.post('/api/web/me/listings', { ...lim(20, '1 minute'), bodyLimit: 16 * 1024 }, async (req, reply) => {
     if (!csrfOk(req)) return forbidden(reply);

@@ -71,3 +71,79 @@ test('M4: файл не в формате WebP внутри копии обна�
   assert.equal(run(BK, f.env).status, 0);
   const v = run(VR, f.env); assert.equal(v.status, 1); assert.match(v.stdout, /не WebP: ph\/1\/2-ffffffff-full\.webp/); assert.match(v.stdout, /файлов не WebP: 1/);
 });
+
+// ───────── Комплект БД + медиа (backup-set.sh / verify-backup-set.sh): реальный pg_dump и восстановление во временную БД, без Docker ─────────
+const BS = new URL('../deploy/work/backup-set.sh', import.meta.url).pathname;
+const VS = new URL('../deploy/work/verify-backup-set.sh', import.meta.url).pathname;
+const PGENV = { PGPASSWORD: 'renthub', PGHOST: 'localhost', PGUSER: 'renthub' };
+const psql = (db: string, sql: string) => spawnSync('psql', ['-q', '-At', '-d', db, '-c', sql], { env: { PATH: process.env.PATH!, ...PGENV }, encoding: 'utf8' });
+const dbExists = (n: string) => psql('postgres', `SELECT 1 FROM pg_database WHERE datname='${n}'`).stdout.trim() === '1';
+
+async function setFixture() {
+  const f = await fixture(); const src = `bkset_src_${process.pid}_test`;
+  spawnSync('dropdb', ['--if-exists', src], { env: { PATH: process.env.PATH!, ...PGENV } });
+  assert.equal(spawnSync('createdb', [src], { env: { PATH: process.env.PATH!, ...PGENV } }).status, 0);
+  assert.equal(psql(src, 'CREATE TABLE listings(id int primary key); CREATE TABLE photos(id int primary key, listing_id int references listings(id), storage_key text, sha256 text, thumb_key text, thumb_sha256 text)').status, 0);
+  psql(src, 'INSERT INTO listings VALUES (1),(2),(3)');
+  const lines = f.rows; // [full, thumb] × 3
+  for (let i = 0; i < 3; i++) { const [fk, fs] = lines[i * 2].split(' '), [tk, ts] = lines[i * 2 + 1].split(' '); psql(src, `INSERT INTO photos VALUES (${i + 1}, ${i + 1}, '${fk}', '${fs}', '${tk}', '${ts}')`); }
+  const out = mkdtempSync(join(tmpdir(), 'sets-'));
+  const env = { ...PGENV, MEDIA_DIR: f.media, BACKUP_DIR: out, DB_DUMP_CMD: `pg_dump -U renthub ${src}`, DB_EXEC: '', DB_USER: 'renthub' };
+  const done = () => { spawnSync('dropdb', ['--if-exists', src], { env: { PATH: process.env.PATH!, ...PGENV } }); rmSync(f.media, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); };
+  return { ...f, src, out, env, done };
+}
+const setDir = (out: string) => join(out, readdirSync(out).filter((x) => x.startsWith('set-')).sort().pop()!);
+
+test('M5: комплект: один каталог (БД+медиа), проверка из ОДНОГО комплекта: восстановление во временную БД, она удалена, рабочая БД не тронута', async () => {
+  const s = await setFixture();
+  try {
+    const b = run(BS, s.env); assert.equal(b.status, 0, b.stdout + b.stderr);
+    const d = setDir(s.out); const names = readdirSync(d).sort();
+    assert.deepEqual(names, ['SET.info', 'SET.sha256', 'db.sql.gz', 'media.manifest', 'media.meta', 'media.tar.gz', 'media.tar.gz.sha256']);
+    assert.equal(readdirSync(s.out).filter((x) => !x.startsWith('set-')).length, 0, 'ничего вне каталога комплекта');
+    const info = readFileSync(join(d, 'SET.info'), 'utf8'); assert.match(info, /db_dump_started=/); assert.match(info, /media_archive_started=/);
+    const scratch = `restore_check_m5_${process.pid}`;
+    const v = run(VS, { ...s.env, SCRATCH_DB: scratch }, [d]); assert.equal(v.status, 0, v.stdout + v.stderr);
+    assert.match(v.stdout, /хэши всех файлов комплекта: ок/); assert.match(v.stdout, /дамп восстановлен/); assert.match(v.stdout, /объявлений\|фото\): 3\|3/); assert.match(v.stdout, /ВОССТАНОВЛЕНИЕ ПРОВЕРЕНО/);
+    assert.equal(dbExists(scratch), false, 'временная БД удалена');
+    assert.equal(psql(s.src, 'SELECT count(*) FROM photos').stdout.trim(), '3', 'исходная БД не тронута');
+    assert.equal(run(VS, { ...s.env, SCRATCH_DB: scratch }).status, 0, 'без аргумента берётся самый свежий комплект');
+  } finally { s.done(); }
+});
+
+test('M6: комплект: порча любого файла комплекта, пропавшее фото, дамп без таблицы — обнаруживаются; неполный комплект не остаётся', async () => {
+  const s = await setFixture();
+  try {
+    assert.equal(run(BS, s.env).status, 0); const d = setDir(s.out);
+    const scratch = `restore_check_m6_${process.pid}`; const env = { ...s.env, SCRATCH_DB: scratch };
+    appendFileSync(join(d, 'media.tar.gz'), 'x');
+    let v = run(VS, env, [d]); assert.equal(v.status, 1); assert.match(v.stdout, /комплект повреждён/); assert.equal(dbExists(scratch), false);
+    // фото есть в дампе, но файла нет в медиа на момент копирования
+    rmSync(s.out, { recursive: true, force: true }); mkdirSync(s.out);
+    rmSync(join(s.media, 'ph/2'), { recursive: true });
+    assert.equal(run(BS, s.env).status, 0, 'копия создаётся (она не знает о потере)');
+    v = run(VS, env, [setDir(s.out)]); assert.equal(v.status, 1, 'но проверка из того же комплекта обнаруживает потерю'); assert.match(v.stdout, /нет в копии: ph\/2\//); assert.equal(dbExists(scratch), false);
+    // дамп без таблицы photos → комплект не создаётся и каталог не остаётся
+    const out2 = mkdtempSync(join(tmpdir(), 'sets2-')); const bad = run(BS, { ...s.env, BACKUP_DIR: out2, DB_DUMP_CMD: 'echo -- empty' });
+    assert.equal(bad.status, 1); assert.equal(readdirSync(out2).length, 0, 'неполный комплект удалён'); rmSync(out2, { recursive: true, force: true });
+    const bad2 = run(BS, { ...s.env, BACKUP_DIR: out2, DB_DUMP_CMD: 'exit 3' }); assert.notEqual(bad2.status, 0); assert.equal(readdirSync(out2).length, 0); rmSync(out2, { recursive: true, force: true });
+    // защита имени временной БД
+    assert.equal(run(VS, { ...s.env, SCRATCH_DB: 'taxirent_work' }, [setDir(s.out)]).status, 2);
+  } finally { s.done(); }
+});
+
+test('M7: согласованность: фото, добавленное ПОСЛЕ дампа, но до архива, не ломает проверку; ротация хранит KEEP комплектов', async () => {
+  const s = await setFixture();
+  try {
+    // «гонка»: после снятия дампа (команда дампа сама подкладывает новый файл — как загрузка во время копирования) медиа получает лишний файл
+    const extra = join(s.media, 'ph/7'); mkdirSync(extra, { recursive: true });
+    const dump = `pg_dump -U renthub ${s.src}; echo X > ${extra}/7-cafebabe-full.webp`;
+    assert.equal(run(BS, { ...s.env, DB_DUMP_CMD: dump }).status, 0);
+    const v = run(VS, { ...s.env, SCRATCH_DB: `restore_check_m7_${process.pid}` }, [setDir(s.out)]);
+    assert.equal(v.status, 1, 'файл не WebP в медиа ловится, но НЕ как отсутствие фото из БД'); assert.doesNotMatch(v.stdout, /нет в копии/);
+    rmSync(join(extra, '7-cafebabe-full.webp')); await new Promise((r) => setTimeout(r, 1100));
+    for (let i = 0; i < 3; i++) { const rr = run(BS, { ...s.env, KEEP: '2' }); assert.equal(rr.status, 0, rr.stdout + rr.stderr); await new Promise((r) => setTimeout(r, 1100)); }
+    assert.equal(readdirSync(s.out).filter((x) => x.startsWith('set-')).length, 2);
+    assert.equal(run(BS, { ...s.env, KEEP: '1' }).status, 2);
+  } finally { s.done(); }
+});

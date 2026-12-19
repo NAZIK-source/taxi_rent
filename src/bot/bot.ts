@@ -7,7 +7,7 @@ import {
   upsertTelegramUser,
 } from '../services/listings.js';
 import { channelPostUrl, fmt, listingCaption, listingUrl } from '../services/channel.js';
-import { approveListing, rejectListing } from '../services/moderation.js';
+import { approveListing, PhotosUnavailableError, rejectListing } from '../services/moderation.js';
 import { listAdminTelegramIds } from '../services/adminAuth.js';
 import { confirmPhoneViaTelegramContact, findUserByIdentity } from '../services/authIdentities.js';
 import { IdentityConflictError, InvalidIdentityError } from '../services/authErrors.js';
@@ -288,7 +288,13 @@ export function createBot(token: string) {
     const id = Number(ctx.match[2]);
     const admin = await me(ctx);
     if (ctx.match[1] === 'ok') {
-      const ok = await approveListing(id, admin.id, bot.api);
+      let ok: boolean;
+      try { ok = await approveListing(id, admin.id, bot.api); }
+      catch (e) {
+        if (!(e instanceof PhotosUnavailableError)) throw e;
+        await ctx.answerCallbackQuery({ text: 'Часть фото недоступна — одобрить нельзя', show_alert: true });
+        return void (await ctx.reply(`#${id}: ${e.bad} фото не открываются (повреждены или отсутствуют). Одобрение невозможно — отклоните или попросите владельца загрузить заново.`));
+      }
       await ctx.answerCallbackQuery({ text: ok ? 'Одобрено' : 'Уже обработано' });
       return void (await ctx.reply(ok ? `✅ #${id} одобрено и опубликовано` : `#${id}: уже обработано`));
     }
