@@ -31,7 +31,8 @@ gzip -t "$OUT.tar.gz"
 [ "$(tar -tzf "$OUT.tar.gz" | wc -l)" -eq "$N" ] || { echo "Ошибка: в архиве не $N файлов"; exit 1; }
 echo "Копия медиа: $OUT.tar.gz ($(du -h "$OUT.tar.gz" | cut -f1), файлов: $N)"
 if [ -n "${MEDIA_BACKUP_RSYNC:-}" ]; then
-  rsync -a --partial -- "$OUT.tar.gz" "$OUT.tar.gz.sha256" "$OUT.manifest" "$OUT.meta" "$MEDIA_BACKUP_RSYNC" && echo "Отправлено на $MEDIA_BACKUP_RSYNC"
+  if rsync -a --partial -- "$OUT.tar.gz" "$OUT.tar.gz.sha256" "$OUT.manifest" "$OUT.meta" "$MEDIA_BACKUP_RSYNC"; then echo "Отправлено на $MEDIA_BACKUP_RSYNC"
+  else echo "ОШИБКА: rsync на $MEDIA_BACKUP_RSYNC не удался. Локальная копия $OUT.* ЦЕЛА и сохранена, ротация пропущена."; exit 3; fi
 else
   echo "ВНИМАНИЕ: независимая копия не настроена (MEDIA_BACKUP_RSYNC пуст). Скачайте $NAME.* на свой компьютер."
 fi

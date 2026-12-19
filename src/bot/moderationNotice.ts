@@ -1,10 +1,10 @@
-import { InlineKeyboard, InputFile, type Api } from 'grammy';
+import { InlineKeyboard, type InputFile, type Api } from 'grammy';
 import { q } from '../db.js';
 import { getListing } from '../services/listings.js';
 import { listAdminTelegramIds } from '../services/adminAuth.js';
 import { listingCaption } from '../services/channel.js';
-import { matchesStored } from '../services/photoIntegrity.js';
 import { photoStorage } from '../services/photoStorage.js';
+import { storedPhotoForTelegram } from '../services/telegramPhoto.js';
 
 const safeErr = (e: any) => [e?.name, e?.code, e?.error_code].filter(Boolean).join(':') || 'error';
 
@@ -22,10 +22,8 @@ export async function notifyAdmins(api: Api, listingId: number): Promise<void> {
   const storage = photoStorage();
   for (const r of rows) {
     if (r.tg_file_id) { media.push(r.tg_file_id); continue; }
-    try {
-      const data = storage && r.storage_key ? await storage.read(r.storage_key, 2 * 1024 * 1024) : null;
-      if (data && matchesStored(data, r.sha256, r.bytes)) media.push(new InputFile(data, 'photo.webp'));
-    } catch { /* фото недоступно — будет отмечено в подписи */ }
+    const f = await storedPhotoForTelegram(storage, r);                       // JPEG из проверенного файла; null — фото недоступно (будет отмечено в подписи)
+    if (f) media.push(f);
   }
   const missing = rows.length - media.length;
   const kb = new InlineKeyboard().text('✅ Одобрить', `mod_ok:${listingId}`).text('❌ Отклонить', `mod_no:${listingId}`);

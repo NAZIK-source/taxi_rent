@@ -38,8 +38,9 @@ export async function listDraftPhotos(userId: number, draftId: string): Promise<
   return q<StagedPhoto>(`SELECT ${COLS} FROM photo_staging WHERE user_id=$1 AND draft_id=$2 AND claimed_at IS NULL AND expires_at > now() ORDER BY created_at, id`, [userId, draftId]);
 }
 
-/** Одновременные загрузки: слот занимается ДО чтения тела запроса (один на пользователя, три на сервер) и освобождается по закрытию ответа. */
-export const MAX_UPLOADS_INFLIGHT = 3;
+/** Одновременные загрузки: слот занимается ДО чтения тела запроса (один на пользователя, ОДИН на весь сервер, пока не проверена нагрузка на VPS).
+ *  Слот держится до конца обработки фото (см. uploadAuth): обрыв соединения клиентом не освобождает его, пока sharp ещё работает. */
+export const MAX_UPLOADS_INFLIGHT = 1;
 const inflight = new Map<number, number>();
 let inflightTotal = 0;
 export function acquireUploadSlot(userId: number): (() => void) | 'busy' | 'user_busy' {

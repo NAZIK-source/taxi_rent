@@ -239,7 +239,7 @@ function listingCard(l) {
 
 function emptyView() {
   const total = S.counts ? S.counts.all + S.counts.archived : 0;
-  if (total === 0) return h('div', { class: 'acc-empty' }, h('p', {}, 'У вас пока нет объявлений. Разместить авто можно в Telegram-боте.'), botButton('Разместить авто'));
+  if (total === 0) return h('div', { class: 'acc-empty' }, h('p', {}, S.profile && S.profile.web_listings ? 'У вас пока нет объявлений. Разместить авто можно на сайте или в Telegram-боте.' : 'У вас пока нет объявлений. Разместить авто можно в Telegram-боте.'), ...(S.profile && S.profile.web_listings ? [h('a', { class: 'btn btn-y', href: '/place/' }, 'Разместить на сайте'), botButton('Разместить в Telegram', 'btn btn-line')] : [botButton('Разместить авто')]));
   const f = FILTERS.find((x) => x[0] === S.filter);
   return h('div', { class: 'acc-empty' }, h('p', {}, S.filter === 'all' ? 'Нет текущих объявлений. Архивные — в разделе «Архив».' : `В разделе «${f[1]}» пока пусто.`),
     S.filter !== 'all' ? h('button', { class: 'btn btn-line', type: 'button', onclick: () => setFilter('all') }, 'Показать все текущие') : null);
@@ -269,7 +269,7 @@ function drawProfile() {
 function drawList() {
   if (auth.status !== 'auth' || !S.profile) return;
   const keep = window.scrollY;
-  ensureShell().list.replaceChildren(h('div', { class: 'cab-head' }, h('h2', {}, 'Мои объявления'), botButton('Разместить авто', 'btn btn-y btn-sm')), filterBar(), listView());
+  ensureShell().list.replaceChildren(h('div', { class: 'cab-head' }, h('h2', {}, 'Мои объявления'), ...(S.profile && S.profile.web_listings ? [h('a', { class: 'btn btn-y btn-sm', href: '/place/' }, 'Разместить на сайте'), botButton('Через Telegram', 'btn btn-line btn-sm')] : [botButton('Разместить авто', 'btn btn-y btn-sm')])), filterBar(), listView());
   window.scrollTo(0, keep);
 }
 function draw() { drawProfile(); drawList(); }

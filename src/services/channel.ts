@@ -1,6 +1,8 @@
-import { InlineKeyboard, type Api } from 'grammy';
+import { InlineKeyboard, type Api, type InputFile } from 'grammy';
 import { pool, q } from '../db.js';
 import { config, isPublicHttps } from '../config.js';
+import { photoStorage } from './photoStorage.js';
+import { storedPhotoForTelegram } from './telegramPhoto.js';
 import { brandDisplay, getListing, PUBLIC_STATUSES, TAXI_APP_LABEL, TAXI_APPS } from './listings.js';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -142,14 +144,23 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
     }
   }
 
-  const photo = (await q<{ tg_file_id: string }>('SELECT tg_file_id FROM photos WHERE listing_id=$1 AND tg_file_id IS NOT NULL ORDER BY position LIMIT 1', [listingId]))[0];
-  const msg = photo
-    ? await api.sendPhoto(config.channelId, photo.tg_file_id, { caption, reply_markup })
+  // Главное фото — первое по позиции. Telegram-фото (бот) — по file_id; фото, загруженное через сайт, — байтами с диска (JPEG), после проверки хэша.
+  const photos = await q<{ tg_file_id: string | null; storage_key: string | null; sha256: string | null; bytes: number | null }>(
+    'SELECT tg_file_id, storage_key, sha256, bytes FROM photos WHERE listing_id=$1 ORDER BY position, id', [listingId]);
+  const main = photos.find((p) => p.tg_file_id) ?? photos[0];
+  let input: string | InputFile | null = main?.tg_file_id ?? null;
+  if (!input && main?.storage_key) {
+    input = await storedPhotoForTelegram(photoStorage(), main);
+    // Фото есть, но прочитать его нельзя: НЕ публикуем текстом без фото (после этого пост остался бы без фото навсегда), а повторяем позже.
+    if (!input) throw new Error('main photo is not readable');
+  }
+  const msg = input
+    ? await api.sendPhoto(config.channelId, input, { caption, reply_markup })
     : await api.sendMessage(config.channelId, caption, { reply_markup });
   await q(
     `INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1,$2,$3,$4)
      ON CONFLICT (listing_id) DO UPDATE SET chat_id=$2, message_id=$3, has_photo=$4, posted_at=now()`,
-    [listingId, msg.chat.id, msg.message_id, !!photo],
+    [listingId, msg.chat.id, msg.message_id, !!input],
   );
   return 'posted';
 }

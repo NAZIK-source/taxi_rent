@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import { q } from '../db.js';
 import { photoStorage } from './photoStorage.js';
 import { photoLimit, PhotoLimitError } from './photoLimit.js';
-import { contactPhoneOf, registrationPending } from './registration.js';
+import { contactPhoneOf, registrationPending, samePhone } from './registration.js';
 import { createCarListingEx, TAXI_APPS, UserBlockedError, NewCarListing } from './listings.js';
 import { attachStaged, DRAFT_ID_RE, removeWritten, StagingError } from './photoStaging.js';
 import { isDefiniteDbFailure } from './photoMirror.js';
@@ -20,7 +20,7 @@ export const CREATES_PER_HOUR = 10;
 export const MAX_PENDING_PER_USER = 10;
 
 export type WebListingErrorCode =
-  | 'disabled' | 'invalid' | 'registration_pending' | 'contact_required' | 'blocked' | 'rate' | 'too_many_pending'
+  | 'disabled' | 'invalid' | 'registration_pending' | 'contact_required' | 'phone_mismatch' | 'blocked' | 'rate' | 'too_many_pending'
   | 'photos_required' | 'photos_gone' | 'storage' | 'unknown';
 export class WebListingError extends Error {
   constructor(public readonly code: WebListingErrorCode, message: string, public readonly field?: string) { super(message); this.name = 'WebListingError'; }
@@ -40,6 +40,7 @@ const Body = z.object({
   fleet_terms: z.string().optional(), description: z.string().optional(),
   make_id: int.optional(), model_id: int.optional(),
   photo_ids: z.array(int.positive()).min(0).max(10),
+  contact_phone: z.string().min(5).max(40),       // номер, который пользователь увидел и подтвердил в форме: должен совпасть с контактом аккаунта
 }).strict();                                    // лишние поля (owner_id, status, contact_*…) не принимаются
 
 export type WebListingResult = { id: number; created: boolean };
@@ -59,6 +60,7 @@ export async function createWebListing(userId: number, raw: unknown): Promise<We
   if (await registrationPending(userId)) throw new WebListingError('registration_pending', 'Сначала укажите контактный телефон');
   const phone = await contactPhoneOf(userId);
   if (!phone) throw new WebListingError('contact_required', 'Укажите контактный телефон в профиле');
+  if (!samePhone(b.contact_phone, phone)) throw new WebListingError('phone_mismatch', 'Контактный номер изменился. Проверьте номер и подтвердите его снова', 'contact_phone');
   if ((await throttleHit(`web-create:${userId}`, 3_600_000)) > CREATES_PER_HOUR) throw new WebListingError('rate', 'Слишком много объявлений за час. Попробуйте позже');
   const written: string[] = [];
   let attached = false;                                                            // true — вся работа в транзакции сделана, остался только COMMIT

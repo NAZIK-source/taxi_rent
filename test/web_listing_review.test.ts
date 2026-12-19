@@ -11,7 +11,8 @@ import { config } from '../src/config.js';
 import { buildServer } from '../src/api/server.js';
 import { setMailTransportForTests } from '../src/services/mailer.js';
 import { approveListing, listPending, PhotosUnavailableError } from '../src/services/moderation.js';
-import { cleanupStaging, deleteStaged, uploadStaged, StagingError, acquireUploadSlot, uploadSlotsState, MAX_UPLOADS_INFLIGHT, STAGING_USER_MAX } from '../src/services/photoStaging.js';
+import { LocalPhotoStorage } from '../src/services/photoStorage.js';
+import { cleanupStaging, deleteStaged, listDraftPhotos, uploadStaged, StagingError, acquireUploadSlot, uploadSlotsState, MAX_UPLOADS_INFLIGHT, STAGING_USER_MAX } from '../src/services/photoStaging.js';
 import { createWebListing, WebListingError, MAX_PENDING_PER_USER } from '../src/services/webListing.js';
 import { notifyAdmins } from '../src/bot/moderationNotice.js';
 import { PhotoError } from '../src/services/photoProcess.js';
@@ -35,7 +36,7 @@ const stFiles = () => files().filter((f) => f.includes('/st/'));
 const clean = () => { for (const e of readdirSync(root)) rmSync(join(root, e), { recursive: true, force: true }); };
 const img = (c: number, w = 400, h = 300) => sharp({ create: { width: w, height: h, channels: 3, background: { r: c % 256, g: (c * 7) % 256, b: (c * 13) % 256 } } }).jpeg().toBuffer();
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, photo_ids: ids, ...o });
+const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, photo_ids: ids, contact_phone: '+7 700 123 45 67', ...o });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 class Browser {
@@ -213,7 +214,7 @@ test('R8: флаг выключен — загрузка отклоняется 
   process.env.WEB_LISTINGS_ENABLED = '1';
 });
 
-test('R9: второй параллельный запрос того же пользователя — 429 до чтения тела; слот освобождается при обрыве; глобально не более 3', async () => {
+test('R9: второй параллельный запрос того же пользователя — 429 до чтения тела; слот освобождается при обрыве до тела; глобально не более 1', async () => {
   const u = await emailUser(); const port = (app.server.address() as any).port; const ck = u.br.cookieHeader();
   const first = await rawPost(port, ck, uuid(60), { length: 5 * 1024 * 1024, send: Buffer.alloc(100) });   // держит слот: тело не дослано
   await sleep(150); assert.equal(uploadSlotsState().total, 1);
@@ -237,13 +238,34 @@ test('R9: второй параллельный запрос того же по�
   assert.equal(uploadSlotsState().total, 0);
 });
 
-test('R10: acquireUploadSlot: один слот на пользователя, три на сервер, release идемпотентен', () => {
-  const a = acquireUploadSlot(1), b = acquireUploadSlot(2), c = acquireUploadSlot(3);
-  assert.ok(typeof a === 'function' && typeof b === 'function' && typeof c === 'function');
-  assert.equal(acquireUploadSlot(1), 'user_busy'); assert.equal(acquireUploadSlot(4), 'busy');
-  (a as any)(); (a as any)(); assert.equal(uploadSlotsState().total, 2);
-  const d = acquireUploadSlot(4); assert.equal(typeof d, 'function');
-  (b as any)(); (c as any)(); (d as any)(); assert.equal(uploadSlotsState().total, 0);
+test('R10: acquireUploadSlot: один слот на пользователя и ОДИН на сервер, release идемпотентен', () => {
+  assert.equal(MAX_UPLOADS_INFLIGHT, 1);
+  const a = acquireUploadSlot(1);
+  assert.ok(typeof a === 'function');
+  assert.equal(acquireUploadSlot(1), 'user_busy'); assert.equal(acquireUploadSlot(2), 'busy');
+  (a as any)(); (a as any)(); assert.equal(uploadSlotsState().total, 0);
+  const d = acquireUploadSlot(2); assert.equal(typeof d, 'function');
+  (d as any)(); assert.equal(uploadSlotsState().total, 0);
+});
+
+test('R18: клиент оборвал соединение ПОСЛЕ отправки тела — слот держится до конца обработки, фото при этом сохраняется', async () => {
+  const u = await emailUser(); const port = (app.server.address() as any).port; const d = uuid(90);
+  const proto = LocalPhotoStorage.prototype as any; const origPut = proto.put;
+  proto.put = async function (...a: any[]) { await sleep(500); return origPut.apply(this, a); };      // медленное хранилище: обработка идёт ≥ 1 с
+  try {
+    const data = await img(201);
+    const h = await rawPost(port, u.br.cookieHeader(), d, { length: data.length, send: data, end: true });
+    for (let i = 0; i < 40 && !uploadSlotsState().total; i++) await sleep(25);
+    assert.equal(uploadSlotsState().total, 1, 'слот занят обработкой');
+    h.req.destroy();                                                    // клиент ушёл, ответ уже некому читать
+    await sleep(300);
+    assert.equal(uploadSlotsState().total, 1, 'после обрыва слот ещё держится: обработка не закончена');
+    const other = await emailUser(); const o = await rawPost(port, other.br.cookieHeader(), uuid(91), { length: 10, send: Buffer.alloc(10) });
+    const ro = await o.res; o.req.destroy(); assert.equal(ro.status, 429); assert.equal(ro.json.error, 'busy', 'другой пользователь не может начать параллельную загрузку');
+    for (let i = 0; i < 80 && uploadSlotsState().total; i++) await sleep(50);
+    assert.equal(uploadSlotsState().total, 0, 'слот освобождён после завершения обработки');
+    assert.equal((await listDraftPhotos(u.uid, d)).length, 1, 'фото сохранено, несмотря на обрыв');
+  } finally { proto.put = origPut; }
 });
 
 // ───────── Замечание 5: квоты при параллельности, идемпотентность при заполненном черновике ─────────

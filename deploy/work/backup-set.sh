@@ -5,6 +5,7 @@
 # удаляется (окончательные ph/… не удаляются никаким кодом), поэтому медиа из архива ⊇ файлов, на которые ссылается дамп: каждое фото из БД есть в копии.
 # Фото, добавленные между дампом и архивом, попадут в архив без строки в дампе — это безвредный «лишний» файл.
 # Независимая копия: MEDIA_BACKUP_RSYNC=user@host:/путь/ — каталог комплекта отправляется целиком (rsync), иначе скачайте set-… на свой компьютер.
+# Сбой rsync: код возврата 3, локальный комплект остаётся, ротация не выполняется (не теряем старые копии, пока новая не ушла).
 # Затем ОБЯЗАТЕЛЬНО: bash deploy/work/verify-backup-set.sh  (восстанавливает дамп во временную БД и сверяет с медиа из ТОГО ЖЕ комплекта).
 # Переменные: BACKUP_DIR, MEDIA_DIR, KEEP, DB_DUMP_CMD (команда, пишущая дамп в stdout; по умолчанию docker compose + pg_dump).
 set -euo pipefail
@@ -24,6 +25,10 @@ OUT_DIR="$D" OUT_NAME=media BACKUP_DIR="$BACKUP_DIR" MEDIA_DIR="${MEDIA_DIR:-/op
 printf 'db_dump_started=%s\nmedia_archive_started=%s\nhost=%s\n' "$DB_AT" "$MEDIA_AT" "$(hostname)" > "$D/SET.info"
 ( cd "$D" && sha256sum db.sql.gz media.tar.gz media.tar.gz.sha256 media.manifest media.meta SET.info > SET.sha256 )
 echo "Комплект: $D"
-if [ -n "${MEDIA_BACKUP_RSYNC:-}" ]; then rsync -a --partial -- "$D" "$MEDIA_BACKUP_RSYNC" && echo "Отправлено на $MEDIA_BACKUP_RSYNC"
+# С этого места локальный комплект ЦЕЛ и готов: что бы ни случилось с отправкой, его нельзя удалять (снимаем очистку неполного каталога).
+trap - EXIT
+if [ -n "${MEDIA_BACKUP_RSYNC:-}" ]; then
+  if rsync -a --partial -- "$D" "$MEDIA_BACKUP_RSYNC"; then echo "Отправлено на $MEDIA_BACKUP_RSYNC"
+  else echo "ОШИБКА: rsync на $MEDIA_BACKUP_RSYNC не удался. Локальный комплект $D ЦЕЛ и сохранён (не удалён), старые комплекты не тронуты. Повторите отправку: rsync -a $D <назначение>"; exit 3; fi
 else echo "ВНИМАНИЕ: независимая копия не настроена (MEDIA_BACKUP_RSYNC пуст). Скачайте каталог $SET на свой компьютер и проверьте там verify-backup-set.sh."; fi
 ls -1d "$BACKUP_DIR"/set-* 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm -rf

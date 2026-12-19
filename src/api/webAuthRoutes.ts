@@ -25,12 +25,13 @@ import { ipKey, throttleCount, throttleHit } from '../services/throttle.js';
 import { sendTelegramPhoto } from './server.js';
 import { registerEmailRoutes } from './emailAuthRoutes.js';
 import { emailLoginEnabled } from '../services/mailer.js';
-import { contactPhoneOf, registrationPending } from '../services/registration.js';
+import { ContactError, contactPhoneOf, NotPendingError, PhoneFromBotError, registrationPending, setContactPhone } from '../services/registration.js';
 import { maskEmail } from '../services/emailLogin.js';
 import { hasPassword } from '../services/password.js';
-import { createWebListing, WebListingError } from '../services/webListing.js';
+import { createWebListing, WebListingError, WEB_MIN_PHOTOS } from '../services/webListing.js';
 import { acquireUploadSlot, deleteStaged, DRAFT_ID_RE, listDraftPhotos, readStagedThumb, StagingError, uploadStaged, type StagedPhoto } from '../services/photoStaging.js';
 import { photoStorage } from '../services/photoStorage.js';
+import { photoLimit } from '../services/photoLimit.js';
 import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
 import { notifyAdmins } from '../bot/moderationNotice.js';
 
@@ -223,13 +224,14 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     return ownListingsPage(p.userId, req.query, '/api/web/me/photos');
   });
   // ───── профиль ─────
+  const webListingsOn = () => !!config.webListingsEnabled && !!photoStorage();
   const profileJson = async (userId: number) => {
     const [pr, u] = await Promise.all([getProfile(userId), q<{ phone: string | null }>('SELECT phone FROM users WHERE id=$1', [userId])]);
     const ids = await listIdentities(userId);
     const ver = ids.filter((i) => i.verified_at); const mail = ver.find((i) => i.provider === 'email');
     return { ...pr, initials: initialsOf(pr?.company_name ?? pr?.name), phone: u[0]?.phone ?? null, providers: ver.map((i) => i.provider),
       contact_phone: await contactPhoneOf(userId), email_masked: mail ? maskEmail(mail.provider_uid) : null, has_password: await hasPassword(userId),
-      can_link: { email: emailLoginEnabled() && !mail, telegram: linkable() && !ver.some((i) => i.provider === 'telegram') }, level: await levelForOwner(userId), avatar_v: await avatarVersion(userId) };
+      can_link: { email: emailLoginEnabled() && !mail, telegram: linkable() && !ver.some((i) => i.provider === 'telegram') }, level: await levelForOwner(userId), avatar_v: await avatarVersion(userId), web_listings: webListingsOn() };
   };
   app.get('/api/web/me/profile', lim(120, '1 minute'), async (req, reply) => {
     const p = await cookieUser(req);
@@ -346,6 +348,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   };
   // ДО чтения тела (до 10 МБ): CSRF, сессия, включённость функции и свободный слот загрузки (один на пользователя, три на сервер).
   // Отказ уходит сразу с «Connection: close» — сервер не принимает и не буферизует тело; слот освобождается по закрытию ответа/соединения.
+  const uploadSlots = new WeakMap<FastifyRequest, { processing: boolean; release: () => void }>();
   const uploadAuth = async (req: FastifyRequest, reply: FastifyReply) => {
     const early = (code: number, error: string, message: string, retry?: number) => {
       reply.header('Connection', 'close'); if (retry) reply.header('Retry-After', String(retry));
@@ -357,23 +360,31 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const p = await cookieUser(req);
     const slot = p ? acquireUploadSlot(p.userId) : 'busy';
     if (typeof slot !== 'function') return early(429, slot === 'user_busy' ? 'upload_in_progress' : 'busy', 'Дождитесь окончания предыдущей загрузки', 3);
-    reply.raw.once('close', slot);
+    // Слот держится до КОНЦА ОБРАБОТКИ: пока обработчик работает (sharp, запись, БД), обрыв соединения его не освобождает.
+    // Пока обработчик не начался (тело ещё читается, отказ парсера/лимита) — освобождаем по закрытию соединения.
+    const st = { processing: false, release: slot };
+    uploadSlots.set(req, st);
+    reply.raw.once('close', () => { if (!st.processing) slot(); });
   };
   app.post('/api/web/me/staged-photos', { ...lim(30, '1 minute'), bodyLimit: PHOTO_MAX_INPUT_BYTES + 1024, onRequest: uploadAuth }, async (req, reply) => {
-    const p = await cookieUser(req);
-    if (!p) return reply.code(401).send(UNAUTH);
-    const draft = draftOf(req);
-    if (!draft) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
-    if (!Buffer.isBuffer(req.body)) return stagingFail(reply, 'format');
+    const st = uploadSlots.get(req);
+    if (st) st.processing = true;                                          // с этого момента слот освобождает только finally ниже
     try {
-      const r = await uploadStaged(p.userId, draft, req.body);
-      const photos = await listDraftPhotos(p.userId, draft);
-      return reply.code(r.duplicate ? 200 : 201).send({ photo: stagedDto(r.photo), duplicate: r.duplicate, photos: photos.map(stagedDto) });
-    } catch (e) {
-      if (e instanceof StagingError) return stagingFail(reply, e.code);
-      if (e instanceof PhotoError) return stagingFail(reply, e.code);
-      throw e;
-    }
+      const p = await cookieUser(req);
+      if (!p) return reply.code(401).send(UNAUTH);
+      const draft = draftOf(req);
+      if (!draft) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
+      if (!Buffer.isBuffer(req.body)) return stagingFail(reply, 'format');
+      try {
+        const r = await uploadStaged(p.userId, draft, req.body);
+        const photos = await listDraftPhotos(p.userId, draft);
+        return reply.code(r.duplicate ? 200 : 201).send({ photo: stagedDto(r.photo), duplicate: r.duplicate, photos: photos.map(stagedDto) });
+      } catch (e) {
+        if (e instanceof StagingError) return stagingFail(reply, e.code);
+        if (e instanceof PhotoError) return stagingFail(reply, e.code);
+        throw e;
+      }
+    } finally { st?.release(); }
   });
   app.get('/api/web/me/staged-photos', lim(120, '1 minute'), async (req, reply) => {
     const p = await cookieUser(req);
@@ -402,8 +413,30 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     return { ok: true };
   });
 
+  // Данные для формы размещения: включена ли функция, лимиты, контактный номер аккаунта (его пользователь подтверждает перед отправкой).
+  app.get('/api/web/me/listing-form', lim(120, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const phone = await contactPhoneOf(p.userId);
+    const botPhone = (await q<{ phone: string | null }>('SELECT phone FROM users WHERE id=$1', [p.userId]))[0]?.phone ?? null;
+    return { enabled: webListingsOn(), min_photos: WEB_MIN_PHOTOS, max_photos: photoLimit({ ownerId: p.userId }), contact_phone: phone, phone_editable: !botPhone, registration_pending: await registrationPending(p.userId),
+      draft_key: createHash('sha256').update('place-draft:' + p.userId).digest('hex').slice(0, 16) };   // ключ локального черновика в браузере: у разных аккаунтов на одном устройстве черновики не смешиваются
+  });
+  app.put('/api/web/me/contact-phone', lim(20, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    try { return { ok: true, contact_phone: await setContactPhone(p.userId, (req.body as any)?.phone) }; }
+    catch (e) {
+      if (e instanceof ContactError) return reply.code(422).send({ error: 'invalid', field: 'phone', message: e.message });
+      if (e instanceof PhoneFromBotError) return reply.code(409).send({ error: 'phone_from_telegram', message: e.message });
+      if (e instanceof NotPendingError) return reply.code(409).send({ error: 'registration_pending', message: 'Сначала завершите регистрацию: укажите контактный телефон' });
+      throw e;
+    }
+  });
+
   const LISTING_HTTP: Record<string, number> = {
-    disabled: 503, invalid: 422, registration_pending: 409, contact_required: 409, blocked: 403, rate: 429, too_many_pending: 429,
+    disabled: 503, invalid: 422, registration_pending: 409, contact_required: 409, phone_mismatch: 409, blocked: 403, rate: 429, too_many_pending: 429,
     photos_required: 422, photos_gone: 409, storage: 503, unknown: 503,
   };
   app.post('/api/web/me/listings', { ...lim(20, '1 minute'), bodyLimit: 16 * 1024 }, async (req, reply) => {

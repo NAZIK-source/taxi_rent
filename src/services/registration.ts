@@ -43,3 +43,23 @@ export async function contactPhoneOf(userId: number): Promise<string | null> {
   const r = (await q<{ p: string | null }>(`SELECT COALESCE(u.phone, c.phone) AS p FROM users u LEFT JOIN user_contacts c ON c.user_id=u.id WHERE u.id=$1`, [userId]))[0];
   return r?.p ?? null;
 }
+
+export class PhoneFromBotError extends Error { constructor() { super('Номер получен из Telegram и здесь не меняется'); this.name = 'PhoneFromBotError'; } }
+/** Смена контактного номера аккаунта (форма размещения): только если номер не получен из Telegram (users.phone) и регистрация завершена. Номер вводится вручную, владение им не подтверждается. */
+export async function setContactPhone(userId: number, rawPhone: unknown): Promise<string> {
+  const phone = normalizeContactPhone(rawPhone);
+  await withTx(async (tx) => {
+    const u = (await tx.query('SELECT u.phone, (SELECT 1 FROM web_registrations w WHERE w.user_id=u.id AND w.completed_at IS NULL) AS pending FROM users u WHERE u.id=$1 FOR UPDATE OF u', [userId])).rows[0];
+    if (!u) throw new NotPendingError();
+    if (u.phone) throw new PhoneFromBotError();
+    if (u.pending) throw new NotPendingError();                                      // сначала обязательный контакт при регистрации (completeRegistration)
+    await tx.query(`INSERT INTO user_contacts (user_id, phone) VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET phone=EXCLUDED.phone`, [userId, phone]);
+    await writeAudit(tx, userId, 'contact.update', 'user', userId, {});              // номер в журнал не пишется
+  });
+  return phone;
+}
+/** Сравнение подтверждённого пользователем номера с контактом аккаунта: оба приводятся к виду проекта (8 700… = +7 700…), сравниваются цифры. */
+export function samePhone(input: string | null | undefined, current: string | null | undefined): boolean {
+  if (!input || !current) return false;
+  try { return normalizeContactPhone(input).replace(/\D/g, '') === normalizeContactPhone(current).replace(/\D/g, ''); } catch { return false; }
+}

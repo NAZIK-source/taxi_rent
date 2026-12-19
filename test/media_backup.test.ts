@@ -147,3 +147,34 @@ test('M7: согласованность: фото, добавленное ПО�
     assert.equal(run(BS, { ...s.env, KEEP: '1' }).status, 2);
   } finally { s.done(); }
 });
+
+// ───────── Сбой rsync не должен стоить исправной локальной копии ─────────
+const stubRsync = (code: number) => { const d = mkdtempSync(join(tmpdir(), 'rs-')); writeFileSync(join(d, 'rsync'), `#!/bin/sh\necho "rsync: connection unexpectedly closed" >&2\nexit ${code}\n`, { mode: 0o755 }); return d; };
+const withStub = (env: Record<string, string>, d: string) => ({ ...env, PATH: `${d}:${process.env.PATH}` });
+
+test('M8: комплект: rsync не удался — код 3, локальный комплект ЦЕЛ, проверка восстановления проходит, ротация не удаляет старые', async () => {
+  const s = await setFixture(); const stub = stubRsync(23);
+  try {
+    assert.equal(run(BS, s.env).status, 0); await new Promise((r) => setTimeout(r, 1100));          // исправный старый комплект
+    const before = readdirSync(s.out).filter((x) => x.startsWith('set-'));
+    const r = run(BS, withStub({ ...s.env, MEDIA_BACKUP_RSYNC: 'user@host:/b/', KEEP: '2' }, stub));
+    assert.equal(r.status, 3, r.stdout + r.stderr); assert.match(r.stdout, /ЦЕЛ и сохранён/);
+    const sets = readdirSync(s.out).filter((x) => x.startsWith('set-')).sort();
+    assert.equal(sets.length, before.length + 1, 'новый комплект на месте, старый не удалён');
+    const v = run(VS, { ...s.env, SCRATCH_DB: `restore_check_m8_${process.pid}` }, [setDir(s.out)]);
+    assert.equal(v.status, 0, v.stdout + v.stderr);
+  } finally { s.done(); rmSync(stub, { recursive: true, force: true }); }
+});
+
+test('M9: копия медиа: rsync не удался — код 3, архив и служебные файлы остались, старые копии не ротируются; без сбоя ротация работает', async () => {
+  const f = await fixture(); const stub = stubRsync(12);
+  try {
+    for (let i = 0; i < 3; i++) { assert.equal(run(BK, { ...f.env, KEEP: '2' }).status, 0); await new Promise((r) => setTimeout(r, 1100)); }
+    assert.equal(readdirSync(f.backups).filter((x) => x.endsWith('.tar.gz')).length, 2);
+    const r = run(BK, withStub({ ...f.env, MEDIA_BACKUP_RSYNC: 'user@host:/b/', KEEP: '2' }, stub));
+    assert.equal(r.status, 3, r.stdout + r.stderr); assert.match(r.stdout, /ЦЕЛА и сохранена/);
+    const arch = readdirSync(f.backups).filter((x) => x.endsWith('.tar.gz'));
+    assert.equal(arch.length, 3, 'новая копия сохранена, ротация пропущена');
+    for (const a of arch) { const b = a.slice(0, -7); for (const ext of ['.tar.gz', '.tar.gz.sha256', '.manifest', '.meta']) assert.ok(existsSync(join(f.backups, b + ext)), b + ext); }
+  } finally { rmSync(f.media, { recursive: true, force: true }); rmSync(f.backups, { recursive: true, force: true }); rmSync(stub, { recursive: true, force: true }); }
+});

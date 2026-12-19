@@ -59,7 +59,7 @@ async function emailUser(phone: string | null = '+7 700 123 45 67') {
   const uid = (await q(`SELECT user_id FROM auth_identities WHERE provider='email' AND provider_uid=$1`, [email]))[0].user_id as number;
   return { br, uid };
 }
-const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, photo_ids: ids, ...o });
+const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, photo_ids: ids, contact_phone: '+7 700 123 45 67', ...o });
 const stage = async (u: { br: Browser }, draft: string, n: number, seed = 0) => {
   const ids: number[] = [];
   for (let i = 0; i < n; i++) { const r = await u.br.upload(draft, await img(seed + i * 40 + 10)); assert.equal(r.statusCode, 201, r.body); ids.push(r.json().photo.id); }
@@ -231,7 +231,7 @@ test('W8: лимиты: загрузок в час, неиспользованн
   for (let i = 0; i < CREATES_PER_HOUR + 1; i++) {
     const d = uuid(100 + i);
     const p = (await uploadStaged(x.uid, d, await img(i * 20 + 5))).photo.id;
-    try { await createWebListing(x.uid, body(d, [p])); made++; } catch (e) { assert.ok(e instanceof WebListingError); assert.ok(['rate', 'too_many_pending'].includes(e.code), e.code); }
+    try { await createWebListing(x.uid, body(d, [p], { contact_phone: '+7 703 111 22 33' })); made++; } catch (e) { assert.ok(e instanceof WebListingError); assert.ok(['rate', 'too_many_pending'].includes(e.code), e.code); }
     await q(`DELETE FROM auth_throttle WHERE key LIKE 'stg-up:%'`);
   }
   assert.equal(made, CREATES_PER_HOUR, 'не более 10 объявлений в час и в ожидании');
@@ -240,7 +240,7 @@ test('W8: лимиты: загрузок в час, неиспользованн
 test('W9: очистка: просроченные и потраченные загрузки удаляются вместе с файлами; окончательные фото не затрагиваются', async () => {
   clean(); await q('DELETE FROM photo_staging'); await q('DELETE FROM auth_throttle');
   const u = await emailUser('+7 704 111 22 33'); const keep = await stage(u, uuid(50), 1, 5); const old = await stage(u, uuid(51), 2, 80); const used = await stage(u, uuid(52), 1, 150);
-  const lr = await u.br.call('POST', '/api/web/me/listings', { payload: body(uuid(52), used) }); assert.equal(lr.statusCode, 201, lr.body);
+  const lr = await u.br.call('POST', '/api/web/me/listings', { payload: body(uuid(52), used, { contact_phone: '+7 704 111 22 33' }) }); assert.equal(lr.statusCode, 201, lr.body);
   await q(`UPDATE photo_staging SET expires_at = now() - interval '1 second' WHERE id = ANY($1::bigint[])`, [old]);
   await q(`UPDATE photo_staging SET claimed_at = now() - interval '2 hours' WHERE id = ANY($1::bigint[])`, [used]);
   const before = files().length; assert.equal(before, 4 * 2 + 2);
