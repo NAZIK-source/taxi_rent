@@ -79,3 +79,14 @@ test('site: hero-фото подключено, файлы существуют 
     assert.ok(statSync(f).size <= 350 * 1024, `${m![1]} ≤ 350 КБ`);
   }
 });
+
+test('навигация: «Разместить авто» в шапке и мобильном меню ведёт на /place/; явные ссылки на бота сохранены', () => {
+  for (const f of ['', 'cars/', 'car/', 'account/', 'place/']) {
+    const html = readFileSync(join('site', f, 'index.html'), 'utf8');
+    assert.equal((html.match(/<a class="btn btn-y btn-sm hdr-cta" href="\/place\/">Разместить авто<\/a>/g) ?? []).length, 1, `${f}: кнопка в шапке`);
+    assert.equal((html.match(/<a class="btn btn-y" href="\/place\/">Разместить авто<\/a>/g) ?? []).length, 1, `${f}: кнопка в мобильном меню`);
+    assert.ok(!/>Разместить авто<\/a>/.test(html.replace(/<a class="btn btn-y(?: btn-sm hdr-cta)?" href="\/place\/">Разместить авто<\/a>/g, '')), `${f}: других кнопок на бота под этим текстом нет`);
+    assert.match(html, /data-bot-href="https:\/\/t\.me\/TaxiRent_kz_bot"[^>]*>Telegram-бот<\/a>/, `${f}: ссылка на бота в подвале осталась`);
+  }
+  assert.match(readFileSync('site/assets/js/cabinet.js', 'utf8'), /'Редактировать объявление'/);
+});

@@ -151,10 +151,10 @@ test('список: фильтры и счётчики считаются по �
     }
     assert.equal((await br.call('GET', '/api/web/me/listings?status=bogus')).json().filter, 'all', 'неизвестный фильтр = все текущие');
     const rej = (await br.call('GET', '/api/web/me/listings?status=rejected')).json().items[0];
-    assert.equal(rej.reject_reason, 'Нечёткое фото'); assert.deepEqual(rej.actions, ['archive']); assert.equal(rej.public_url, null); assert.equal(rej.channel_url, null);
+    assert.equal(rej.reject_reason, 'Нечёткое фото'); assert.deepEqual(rej.actions, ['edit', 'archive']); assert.equal(rej.public_url, null); assert.equal(rej.channel_url, null);
     const first = (await br.call('GET', '/api/web/me/listings?status=active&limit=50')).json().items.find((x: any) => x.id === ids.active[0]);
     assert.equal(first.views, 42); assert.equal(first.channel_url, 'https://t.me/TaxiRent_kz/777');
-    assert.deepEqual(first.actions, ['to_rented', 'to_paused', 'price', 'archive']);
+    assert.deepEqual(first.actions, ['to_rented', 'to_paused', 'price', 'edit', 'archive']);
     const other = (await br.call('GET', '/api/web/me/listings?status=active&limit=50')).json().items.find((x: any) => x.id === ids.active[1]);
     assert.equal(other.channel_url, null, 'нет поста — нет ссылки');
     const arch = (await br.call('GET', '/api/web/me/listings?status=archived')).json().items[0]; assert.deepEqual(arch.actions, []);

@@ -161,7 +161,7 @@ export async function readStagedThumb(userId: number, id: number): Promise<Buffe
  * Файлы копируются в ph/… (проверяя хэш), затем вставляются строки photos. Любая ошибка → откат всей транзакции (объявление не создаётся).
  * Возвращает записанные ключи: при откате вызывающий удаляет их через removeWritten.
  */
-export async function attachStaged(tx: Tx, userId: number, draftId: string, listingId: number, ids: number[], written: string[]): Promise<void> {
+export async function attachStaged(tx: Tx, userId: number, draftId: string, listingId: number, ids: number[], written: string[]): Promise<number[]> {   // возвращает id созданных фото в порядке ids
   const storage = photoStorage();
   if (!storage) throw new StagingError('disabled');
   if (new Set(ids).size !== ids.length) throw new StagingError('gone', 'duplicate ids');
@@ -171,6 +171,7 @@ export async function attachStaged(tx: Tx, userId: number, draftId: string, list
       WHERE id = ANY($1::bigint[]) AND user_id=$2 AND draft_id=$3 AND claimed_at IS NULL AND expires_at > now() ORDER BY id FOR UPDATE`, [ids, userId, draftId])).rows;
   if (rows.length !== ids.length) throw new StagingError('gone');
   const byId = new Map(rows.map((r: any) => [Number(r.id), r]));
+  const created: number[] = [];
   for (const [pos, sid] of ids.entries()) {
     const r: any = byId.get(sid);
     const full = await storage.read(r.storage_key, 2 * 1024 * 1024).catch(() => null);
@@ -186,7 +187,9 @@ export async function attachStaged(tx: Tx, userId: number, draftId: string, list
       [photoId, listingId, fk, tk, r.bytes, r.width, r.height, r.sha256, r.thumb_sha256, r.thumb_bytes, pos]);
     const up = await tx.query(`UPDATE photo_staging SET claimed_at=now(), claimed_listing_id=$2 WHERE id=$1 AND user_id=$3 AND draft_id=$4 AND claimed_at IS NULL`, [sid, listingId, userId, draftId]);
     if (up.rowCount !== 1) throw new StagingError('gone');
+    created.push(photoId);
   }
+  return created;
 }
 
 /** Удаляет файлы, записанные откатившейся транзакцией (best effort; повторный ключ безопасен — файлы с тем же именем содержат те же байты). */

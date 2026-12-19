@@ -7,7 +7,11 @@ import { botButton, h, initChrome, money, toast } from './ui.js?v=2f17479f86';
 
 initChrome();
 const root = document.getElementById('place');
-const STEPS = [['photos', 'Фото'], ['car', 'Автомобиль'], ['terms', 'Условия'], ['phone', 'Телефон'], ['preview', 'Проверка']];
+// Режим редактирования: /place/?edit=<id> — та же форма с данными существующего объявления, без шага телефона, сохранение в это же объявление (PATCH).
+const EDIT_ID = (() => { const v = new URLSearchParams(location.search).get('edit'); return v && /^\d{1,12}$/.test(v) ? Number(v) : 0; })();
+const STEPS = EDIT_ID ? [['photos', 'Фото'], ['car', 'Автомобиль'], ['terms', 'Условия'], ['preview', 'Проверка']]
+  : [['photos', 'Фото'], ['car', 'Автомобиль'], ['terms', 'Условия'], ['phone', 'Телефон'], ['preview', 'Проверка']];
+const TITLE = EDIT_ID ? 'Редактировать объявление' : 'Разместить авто';
 const FIELD_STEP = { photo_ids: 'photos', make: 'car', model: 'car', year: 'car', city: 'car', gearbox: 'car', fuel: 'car',
   price_day: 'terms', price_week: 'terms', price_month: 'terms', deposit: 'terms', mileage_limit_km: 'terms', mileage_unlimited: 'terms', taxi_apps: 'terms', fleet_terms: 'terms', description: 'terms', contact_phone: 'phone' };
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -53,7 +57,7 @@ async function call(method, path, o = {}) {
 // ───── черновик в браузере ─────
 const storeKey = () => 'tr_place_v1:' + (S.info && S.info.draft_key || '');
 function save() {
-  if (!S.info || !S.draft || S.done) return;                                                                  // пока аккаунт не определён и черновик не загружен, ничего не пишем
+  if (EDIT_ID || !S.info || !S.draft || S.done) return;                                                       // в режиме редактирования локальный черновик не ведётся                                                                  // пока аккаунт не определён и черновик не загружен, ничего не пишем
   try {
     localStorage.setItem(storeKey(), JSON.stringify({ v: 1, draft: S.draft, step: S.step, form: S.form, order: photoIds(), at: Date.now() }));
     S.saved = Date.now(); drawSaved();
@@ -124,7 +128,9 @@ function check(name, text) {
 }
 
 // ───── шаг 1: фото ─────
-const photoIds = () => S.photos.filter((p) => p.state === 'ok' && !p.removing).map((p) => p.id);
+const okPhotos = () => S.photos.filter((p) => p.state === 'ok' && !p.removing);
+const photoIds = () => okPhotos().map((p) => p.id);
+const photoSrc = (p) => (p.existing ? p.url : `/api/web/me/staged-photos/${p.id}`);                          // existing — уже сохранённое фото объявления
 const photoBusy = () => S.photos.some((p) => p.state === 'up' || p.state === 'queued' || p.removing);
 const maxPhotos = () => (S.info && S.info.max_photos) || 3;
 let photosBox = null, addBtn = null, fileIn = null;
@@ -186,7 +192,7 @@ function addFiles(list) {
 async function removePhoto(p) {
   if (S.sending || p.removing) return;
   const gen = S.gen;
-  if (p.state === 'ok') {
+  if (p.state === 'ok' && !p.existing) {
     p.removing = true; drawPhotos();
     const r = await call('DELETE', `/api/web/me/staged-photos/${p.id}?draft=${S.draft}`);
     if (gen !== S.gen) return;
@@ -199,7 +205,7 @@ async function removePhoto(p) {
 function makeMain(p) { S.photos = [p, ...S.photos.filter((x) => x !== p)]; saveSoon(); drawPhotos(); }
 
 function photoCard(p, i) {
-  const src = p.state === 'ok' ? `/api/web/me/staged-photos/${p.id}` : p.preview;
+  const src = p.state === 'ok' ? photoSrc(p) : p.preview;
   const media = h('div', { class: 'pl-pimg' }, src ? h('img', { src, alt: `Фото ${i + 1}`, decoding: 'async' }) : null,
     i === 0 && p.state === 'ok' && !p.removing ? h('span', { class: 'pl-main' }, 'Главное') : null,
     p.state === 'up' || p.state === 'queued' ? h('span', { class: 'pl-wait' }, h('i', { class: 'spin', 'aria-hidden': 'true' }), p.msg || (p.state === 'queued' ? 'В очереди…' : 'Загружаем…')) : null,
@@ -405,13 +411,13 @@ function stepPhone() {
 
 // ───── шаг 5: предпросмотр ─────
 function stepPreview() {
-  const f = S.form; const ids = photoIds(); const prices = [['сутки', f.price_day], ['неделя', f.price_week], ['месяц', f.price_month]].filter(([, v]) => toInt(v));
+  const f = S.form; const ids = okPhotos(); const prices = [['сутки', f.price_day], ['неделя', f.price_week], ['месяц', f.price_month]].filter(([, v]) => toInt(v));
   const city = (((S.meta && S.meta.cities) || []).find((c) => c.slug === f.city) || {}).name || '';
   const apps = ((S.meta && S.meta.taxiApps) || []).filter((a) => f.taxi_apps.includes(a.id)).map((a) => a.name);
   const GEAR = { auto: 'Автомат', manual: 'Механика' }, FUEL = { petrol: 'Бензин', gas: 'Газ', hybrid: 'Гибрид', diesel: 'Дизель', electric: 'Электро' };
   const badges = [f.no_downpayment && 'Без первого взноса', f.buyout && 'С выкупом', f.delivery && 'Доставка', ...apps, GEAR[f.gearbox], FUEL[f.fuel]].filter(Boolean);
   const card = h('article', { class: 'pl-prev', 'aria-label': 'Так объявление увидят арендаторы' },
-    ids.length ? h('div', { class: 'pl-prev-img' }, h('img', { src: `/api/web/me/staged-photos/${ids[0]}`, alt: 'Главное фото' }), ids.length > 1 ? h('span', { class: 'pl-prev-n' }, `1 / ${ids.length}`) : null) : null,
+    ids.length ? h('div', { class: 'pl-prev-img' }, h('img', { src: photoSrc(ids[0]), alt: 'Главное фото' }), ids.length > 1 ? h('span', { class: 'pl-prev-n' }, `1 / ${ids.length}`) : null) : null,
     h('div', { class: 'pl-prev-b' },
       h('h3', {}, `${titleCase(f.make)} ${titleCase(f.model)}, ${f.year}`), h('p', { class: 'cab-help' }, city),
       h('p', { class: 'pl-prices' }, prices.map(([u, v]) => h('span', {}, h('b', {}, money(toInt(v))), ' / ' + u))),
@@ -420,9 +426,11 @@ function stepPreview() {
       badges.length ? h('div', { class: 'pl-badges' }, badges.map((b) => h('span', { class: 'chip' }, b))) : null,
       f.fleet_terms.trim() ? h('p', {}, f.fleet_terms.trim()) : null, f.description.trim() ? h('p', { class: 'pl-desc' }, f.description.trim()) : null,
       h('p', {}, 'Телефон: ', h('b', {}, fmtPhone(S.info.contact_phone)))));
-  const strip = ids.length > 1 ? h('div', { class: 'pl-strip' }, ids.slice(1).map((id, i) => h('img', { src: `/api/web/me/staged-photos/${id}`, alt: `Фото ${i + 2}` }))) : null;
-  return h('div', { class: 'pl-step' }, h('h2', { id: 'pl-h', tabindex: '-1' }, 'Проверьте объявление'), card, strip,
-    h('p', { class: 'cab-help' }, 'После отправки объявление проверит модератор. Когда его одобрят, оно появится на сайте и в канале @TaxiRent_kz. Статус виден в личном кабинете.'),
+  const strip = ids.length > 1 ? h('div', { class: 'pl-strip' }, ids.slice(1).map((ph, i) => h('img', { src: photoSrc(ph), alt: `Фото ${i + 2}` }))) : null;
+  return h('div', { class: 'pl-step' }, h('h2', { id: 'pl-h', tabindex: '-1' }, EDIT_ID ? 'Проверьте изменения' : 'Проверьте объявление'), card, strip,
+    h('p', { class: 'cab-help' }, EDIT_ID
+      ? 'Цена, залог, пробег и условия аренды сохраняются сразу. Если вы меняете марку, модель, год, город, описание или фото, активное объявление скрывается до проверки модератором; занятое или на паузе остаётся как есть, а правка проверяется. Статус «Свободна / Занята / Пауза» эта форма не меняет.'
+      : 'После отправки объявление проверит модератор. Когда его одобрят, оно появится на сайте и в канале @TaxiRent_kz. Статус виден в личном кабинете.'),
     h('p', { class: 'modal-err pl-send-err', role: 'alert', hidden: true }));
 }
 
@@ -450,6 +458,12 @@ function showErrors(list) {
   clearErrs(); for (const [n, m] of list) setErr(n, m);
   const first = root.querySelector('[data-err]:not([hidden])'); if (first) { const c = first.parentElement.querySelector('input,select,textarea,button'); (c || first).scrollIntoView({ block: 'center', behavior: 'smooth' }); if (c && c.focus) c.focus({ preventScroll: true }); }
 }
+function editPayload() {
+  const f = S.form; const n = (v) => { const x = toInt(v); return x && x > 0 ? x : null; };                       // null — убрать этот тариф
+  return { draft_id: S.draft, make: f.make.trim(), model: f.model.trim(), year: Number(f.year), city: f.city || undefined, price_day: n(f.price_day), price_week: n(f.price_week), price_month: n(f.price_month),
+    deposit: toInt(f.deposit) || 0, ...(f.mileage === 'limit' ? { mileage_limit_km: toInt(f.mileage_km) } : { mileage_unlimited: true }), gearbox: f.gearbox || null, fuel: f.fuel || null, taxi_apps: f.taxi_apps, no_downpayment: f.no_downpayment, buyout: f.buyout, delivery: f.delivery,
+    fleet_terms: f.fleet_terms.trim(), description: f.description.trim(), photos: okPhotos().map((p) => ({ id: p.id, new: !p.existing })) };
+}
 function payload() {
   const f = S.form; const n = (v) => { const x = toInt(v); return x && x > 0 ? x : undefined; };
   return { draft_id: S.draft, make: f.make.trim(), model: f.model.trim(), year: Number(f.year), city: f.city || undefined, price_day: n(f.price_day), price_week: n(f.price_week), price_month: n(f.price_month),
@@ -462,9 +476,11 @@ async function submit() {
   for (const [i, [name]] of STEPS.entries()) { const bad = validate(name); if (bad.length) { go(i); return showErrors(bad); } }
   S.sending = true; drawBar(); sendErr('');
   const gen = S.gen;
-  const r = await call('POST', '/api/web/me/listings', { json: payload() });
+  const r = EDIT_ID ? await call('PATCH', `/api/web/me/listings/${EDIT_ID}`, { json: editPayload() }) : await call('POST', '/api/web/me/listings', { json: payload() });
   if (gen !== S.gen) return;                                                                                  // за время отправки сменился аккаунт: результат чужой, интерфейс не трогаем
   S.sending = false;
+  if (EDIT_ID && r.status === 200) { S.done = { edit: true, changed: !!(r.data && r.data.changed), moderation: (r.data && r.data.moderation) || 'none' }; return drawDone(); }
+  if (EDIT_ID && (r.status === 404 || (r.status === 409 && r.data && r.data.error === 'forbidden'))) { drawBar(); return sendErr('Это объявление уже нельзя изменить. Вернитесь в личный кабинет.'); }
   if (r.status === 201 || r.status === 200) { forget(); S.done = { id: r.data && r.data.listing && r.data.listing.id, again: r.status === 200 }; return drawDone(); }
   drawBar();
   const d = r.data || {}; const code = d.error;
@@ -508,18 +524,26 @@ function drawBar() {
   const bar = document.getElementById('pl-bar'); if (!bar) return;
   const last = S.step === STEPS.length - 1; const busy = photoBusy();
   const nx = last
-    ? h('button', { class: 'btn btn-y pl-next', type: 'button', disabled: S.sending ? '' : null, onclick: submit }, S.sending ? 'Отправляем…' : 'Отправить на модерацию')
+    ? h('button', { class: 'btn btn-y pl-next', type: 'button', disabled: S.sending ? '' : null, onclick: submit }, S.sending ? (EDIT_ID ? 'Сохраняем…' : 'Отправляем…') : EDIT_ID ? 'Сохранить изменения' : 'Отправить на модерацию')
     : h('button', { class: 'btn btn-y pl-next', type: 'button', disabled: S.step === 0 && busy ? '' : null, onclick: next }, S.step === 0 && busy ? 'Загружаем фото…' : 'Далее');
   bar.replaceChildren(S.step > 0 ? h('button', { class: 'btn btn-line pl-back', type: 'button', disabled: S.sending ? '' : null, onclick: () => go(S.step - 1) }, 'Назад') : null, nx);
 }
 function drawForm() {
   stepBox = h('div', { class: 'pl-body' });
   root.replaceChildren(h('div', { class: 'pl-wrap' },
-    h('div', { class: 'pl-head' }, h('h1', {}, 'Разместить авто'), h('span', { class: 'pl-saved', id: 'pl-saved', 'aria-live': 'polite' })),
+    h('div', { class: 'pl-head' }, h('h1', {}, TITLE), h('span', { class: 'pl-saved', id: 'pl-saved', 'aria-live': 'polite' })),
     h('div', { id: 'pl-prog', class: 'pl-prog' }), stepBox, h('div', { id: 'pl-bar', class: 'pl-bar' })));
   drawSaved(); go(S.step);
 }
+const EDIT_DONE = { none: ['Изменения сохранены', 'Цена и условия обновлены на сайте, в боте и в канале.'],
+  pending: ['Изменения отправлены на модерацию', 'Объявление будет скрыто до проверки. После одобрения оно снова появится на сайте и в канале. Статус виден в личном кабинете.'],
+  review: ['Изменения сохранены и отправлены на проверку', 'Статус автомобиля (занята или пауза) не изменился. Модератор проверит правку.'] };
 function drawDone() {
+  if (S.done.edit) {
+    const [t, d] = S.done.changed ? EDIT_DONE[S.done.moderation] || EDIT_DONE.none : ['Изменений нет', 'Вы ничего не поменяли — объявление осталось прежним.'];
+    root.replaceChildren(h('div', { class: 'pl-wrap pl-done' }, h('h1', {}, t), h('p', {}, d), h('div', { class: 'pl-pacts' }, h('a', { class: 'btn btn-y', href: '/account/' }, 'В личный кабинет'))));
+    return window.scrollTo({ top: 0 });
+  }
   root.replaceChildren(h('div', { class: 'pl-wrap pl-done' },
     h('h1', {}, S.done.again ? 'Объявление уже отправлено' : 'Объявление отправлено на модерацию'),
     h('p', {}, 'Модератор проверит фотографии и данные. После одобрения объявление появится на сайте и в канале @TaxiRent_kz. Следить за статусом можно в личном кабинете.'),
@@ -544,6 +568,14 @@ async function restore(my) {
   if (S.step > 0 && !S.photos.length && (d.order || []).length) S.step = 0;                          // фото просрочились — начинаем с загрузки
   toast('Черновик восстановлен');
 }
+function fillFromListing(l) {
+  const sv = (v) => (v == null ? '' : String(v));
+  S.form = { ...blank(), make: l.make, model: l.model, year: sv(l.year), city: l.city || 'almaty', gearbox: l.gearbox || '', fuel: l.fuel || '',
+    price_day: sv(l.price_day), price_week: sv(l.price_week), price_month: sv(l.price_month), deposit: l.deposit ? sv(l.deposit) : '',
+    mileage: l.mileage_limit_km ? 'limit' : 'unlimited', mileage_km: sv(l.mileage_limit_km), taxi_apps: Array.isArray(l.taxi_apps) ? l.taxi_apps : [],
+    no_downpayment: !!l.no_downpayment, buyout: !!l.buyout, delivery: !!l.delivery, fleet_terms: l.fleet_terms || '', description: l.description || '' };
+  S.photos = (l.photos || []).map((p) => ({ tmp: uuid(), state: 'ok', id: p.id, existing: true, url: p.url, name: '', preview: '', msg: '' }));
+}
 function resetState() {
   clearTimeout(saveT);                                                                                        // отложенное сохранение прежнего аккаунта не должно записаться под ключ нового
   for (const p of S.photos) { p.gone = true; if (p.preview) URL.revokeObjectURL(p.preview); }
@@ -562,7 +594,14 @@ async function start() {
   if (fi.status !== 200) return fail('Не удалось загрузить форму размещения.', start);
   if (!fi.data.enabled) return unavailable();
   S.info = fi.data; S.meta = meta;
-  await restore(my);
+  if (EDIT_ID) {
+    const er = await authedGet(`/api/web/me/listings/${EDIT_ID}/edit`);
+    if (my !== S.gen) return;
+    if (auth.status !== 'auth') return loginPrompt();
+    if (er.status === 404) return root.replaceChildren(h('div', { class: 'acc-empty' }, h('h1', {}, TITLE), h('p', {}, 'Объявление не найдено или его уже нельзя изменить.'), h('a', { class: 'btn btn-y', href: '/account/' }, 'В личный кабинет')));
+    if (er.status !== 200) return fail('Не удалось загрузить объявление.', start);
+    fillFromListing(er.data.listing); S.draft = uuid();
+  } else await restore(my);
   if (my !== S.gen) return;
   drawForm();
 }

@@ -17,7 +17,7 @@ export async function listPending(limit = 50) {
     `SELECT l.id, l.title, l.price_day, l.price_week, l.deposit, l.contact_phone, l.created_at,
             (SELECT count(*)::int FROM photos p WHERE p.listing_id=l.id) AS photos,
             COALESCE((SELECT json_agg(p.id ORDER BY p.position, p.id) FROM photos p WHERE p.listing_id=l.id), '[]') AS photo_ids
-     FROM listings l WHERE l.status='pending' ORDER BY l.created_at LIMIT $1`, [limit]);
+     FROM listings l WHERE l.status='pending' OR (l.status IN ('rented','paused') AND EXISTS (SELECT 1 FROM listing_edit_review er WHERE er.listing_id=l.id)) ORDER BY l.created_at LIMIT $1`, [limit]);
 }
 
 async function notifyUser(api: Api | undefined, userId: number, text: string) {
@@ -44,9 +44,11 @@ export async function approveListing(id: number, actorId: number, api?: Api): Pr
   await assertPhotosViewable(id);
   const owner = await withTx(async (tx) => {
     const r = (await tx.query(
-      `UPDATE listings SET status='active', moderated_by=$2, moderated_at=now(), published_at=now(), updated_at=now(), reject_reason=NULL
-       WHERE id=$1 AND status='pending' RETURNING owner_id`, [id, actorId])).rows[0];
+      `UPDATE listings SET status=CASE WHEN status='pending' THEN 'active'::listing_status ELSE status END, moderated_by=$2, moderated_at=now(),
+              published_at=CASE WHEN status='pending' THEN now() ELSE published_at END, updated_at=now(), reject_reason=NULL
+       WHERE id=$1 AND (status='pending' OR (status IN ('rented','paused') AND EXISTS (SELECT 1 FROM listing_edit_review er WHERE er.listing_id=listings.id))) RETURNING owner_id`, [id, actorId])).rows[0];
     if (!r) return null;
+    await tx.query('DELETE FROM listing_edit_review WHERE listing_id=$1', [id]);
     await audit(tx, actorId, 'approve', 'listing', id);
     await enqueueChannelSync(id, tx);
     return r.owner_id as number;
@@ -60,10 +62,13 @@ export async function approveListing(id: number, actorId: number, api?: Api): Pr
 
 export async function rejectListing(id: number, actorId: number, reason: string, api?: Api): Promise<boolean> {
   const owner = await withTx(async (tx) => {
+    const flagged = ((await tx.query('SELECT 1 FROM listing_edit_review WHERE listing_id=$1', [id])).rowCount ?? 0) > 0;     // отклонение правки занятой/приостановленной машины: пост канала надо снять
     const r = (await tx.query(
       `UPDATE listings SET status='rejected', moderated_by=$2, moderated_at=now(), reject_reason=$3, updated_at=now()
-       WHERE id=$1 AND status='pending' RETURNING owner_id`, [id, actorId, reason.slice(0, 500)])).rows[0];
+       WHERE id=$1 AND (status='pending' OR (status IN ('rented','paused') AND EXISTS (SELECT 1 FROM listing_edit_review er WHERE er.listing_id=listings.id))) RETURNING owner_id`, [id, actorId, reason.slice(0, 500)])).rows[0];
     if (!r) return null;
+    await tx.query('DELETE FROM listing_edit_review WHERE listing_id=$1', [id]);
+    if (flagged) await enqueueChannelSync(id, tx);
     await audit(tx, actorId, 'reject', 'listing', id, { reason });
     return r.owner_id as number;
   });

@@ -279,7 +279,7 @@ export async function archiveListing(listingId: number, ownerId: number): Promis
 const SELECT_LISTING = `
   SELECT l.id, l.slug, l.title, l.description, l.price_day, l.price_week, l.price_month, l.deposit, l.mileage_limit_km,
          l.delivery, l.taxi_apps, l.no_downpayment, l.buyout, l.fleet_terms,
-         l.contact_phone, l.contact_telegram, l.status, l.reject_reason, l.views, l.created_at, l.updated_at, l.published_at, l.owner_id,
+         l.contact_phone, l.contact_telegram, l.status, EXISTS(SELECT 1 FROM listing_edit_review er WHERE er.listing_id=l.id) AS needs_review, l.reject_reason, l.views, l.created_at, l.updated_at, l.published_at, l.owner_id,
          COALESCE(u.fleet_name, NULLIF(split_part(u.name, ' ', 1), '')) AS owner_name,
          c.slug AS city_slug, c.name AS city,
          a.make, a.model, a.year, a.gearbox, a.fuel, a.car_class,

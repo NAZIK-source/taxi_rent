@@ -34,6 +34,7 @@ import { photoStorage } from '../services/photoStorage.js';
 import { photoLimit } from '../services/photoLimit.js';
 import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
 import { notifyAdmins } from '../bot/moderationNotice.js';
+import { editWebListing, EditError, getEditForm } from '../services/listingEdit.js';
 
 const PRICE_STATUSES = ['pending', 'active', 'paused', 'rented'] as const;
 const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
@@ -47,11 +48,12 @@ export const STATUS_LABEL: Record<string, string> = {
 /** Действия, допустимые владельцу в данном статусе (ровно те, что разрешает бот): to_<статус> — смена статуса, price, archive. Модерацию это не обходит. */
 export function ownerActions(status: string): string[] {
   switch (status) {
-    case 'active': return ['to_rented', 'to_paused', 'price', 'archive'];
-    case 'rented': return ['to_active', 'to_paused', 'price', 'archive'];
-    case 'paused': return ['to_active', 'to_rented', 'price', 'archive'];
-    case 'pending': return ['price', 'archive'];
-    case 'rejected': case 'blocked': case 'draft': return ['archive'];
+    case 'active': return ['to_rented', 'to_paused', 'price', 'edit', 'archive'];
+    case 'rented': return ['to_active', 'to_paused', 'price', 'edit', 'archive'];
+    case 'paused': return ['to_active', 'to_rented', 'price', 'edit', 'archive'];
+    case 'pending': return ['price', 'edit', 'archive'];
+    case 'rejected': return ['edit', 'archive'];
+    case 'blocked': case 'draft': return ['archive'];
     default: return [];                                                    // archived: действий нет, восстановления нет
   }
 }
@@ -67,6 +69,7 @@ export function ownListingDto(l: any, photoBase: string) {
     price_day: l.price_day ?? null, price_week: l.price_week ?? null, price_month: l.price_month ?? null,
     status: String(l.status), status_label: STATUS_LABEL[l.status] ?? 'На модерации',
     views: Number(l.views ?? 0),
+    needs_review: l.needs_review === true,                   // правка занятой/приостановленной машины на проверке (статус сохранён)
     reject_reason: l.status === 'rejected' && l.reject_reason ? String(l.reject_reason).slice(0, 500) : null,
     actions: ownerActions(String(l.status)),
     version: String(l.version ?? ''),                        // точная версия карточки (строка) для проверки актуальности при опасных действиях
@@ -318,6 +321,32 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (r === 'notfound') return reply.code(404).send({ error: 'not_found' });
     if (r === 'stale') return listingReply(reply, 409, p.userId, id, { error: 'stale', message: 'Объявление изменилось (например, в боте). Проверьте данные и подтвердите архив заново.' });
     return listingReply(reply, 200, p.userId, id, { ok: true, changed: r === 'archived' });      // повтор — тоже 200 (идемпотентно)
+  });
+
+  // ───── редактирование своего объявления ─────
+  app.get('/api/web/me/listings/:id/edit', lim(120, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req); if (id === null) return reply.code(404).send({ error: 'not_found' });
+    const f = await getEditForm(p.userId, id);
+    if (!f || !ownerActions(f.status).includes('edit')) return reply.code(404).send({ error: 'not_found' });
+    return { listing: { ...f, photos: f.photos.map((pid: number) => ({ id: pid, url: `/api/web/me/photos/${pid}` })) } };
+  });
+  const EDIT_HTTP: Record<string, number> = { invalid: 422, notfound: 404, forbidden: 409, blocked: 403, rate: 429, photos_required: 422, photos_gone: 409, storage: 503, unknown: 503 };
+  app.patch('/api/web/me/listings/:id', { ...lim(20, '1 minute'), bodyLimit: 16 * 1024 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);                                        // владелец — только пользователь из сессии; owner_id из тела не принимается
+    if (!p) return reply.code(401).send(UNAUTH);
+    if (wrongAccount(req, p.userId)) return accountChanged(reply);
+    const id = idOf(req); if (id === null) return reply.code(404).send({ error: 'not_found' });
+    try {
+      const r = await editWebListing(p.userId, id, req.body);
+      if (r.changed && r.moderation !== 'none' && opts.bot) notifyAdmins(opts.bot.api, id, true).catch((e) => console.error('web.notifyAdmins', e?.name ?? 'error'));
+      return listingReply(reply, 200, p.userId, id, { ok: true, changed: r.changed, moderation: r.moderation });
+    } catch (e) {
+      if (e instanceof EditError) return reply.code(EDIT_HTTP[e.code] ?? 500).send({ error: e.code, field: e.field, message: e.message });
+      throw e;
+    }
   });
 
   app.get('/api/web/me/photos/:id', lim(120, '1 minute'), async (req, reply) => {

@@ -220,6 +220,7 @@ function listingCard(l) {
   for (const a of l.actions) {
     if (a.startsWith('to_')) acts.append(btn(a === 'to_active' && l.status === 'paused' ? 'Возобновить' : ACTION_TEXT[a], 'btn-line', () => changeStatus(l, a.slice(3)), busy));
   }
+  if (l.actions.includes('edit')) acts.append(h('a', { class: 'btn btn-sm btn-y', href: '/place/?edit=' + l.id }, 'Редактировать объявление'));
   if (l.actions.includes('price')) acts.append(btn('Изменить цену', 'btn-line', () => priceDialog(l), busy));
   if (l.public_url) acts.append(h('a', { class: 'btn btn-sm btn-line', href: l.public_url }, 'Открыть на сайте'));
   if (l.channel_url) acts.append(h('a', { class: 'btn btn-sm btn-line', href: l.channel_url, target: '_blank', rel: 'noopener' }, 'Открыть в канале'));
@@ -232,6 +233,7 @@ function listingCard(l) {
         p ? h('div', { class: 'price' }, h('b', {}, money(p.value)), h('small', {}, p.unit)) : null,
         h('div', { class: 'cab-line' }, h('span', { class: 'st st-' + l.status }, l.status_label), h('span', { class: 'cab-views' }, 'Просмотры: ' + l.views)))),
     l.reject_reason ? h('p', { class: 'cab-reject' }, 'Причина отказа: ' + l.reject_reason) : null,
+    l.needs_review ? h('p', { class: 'cab-note' }, 'Изменения проверяются модератором. Статус автомобиля сохранён.') : null,
     l.status === 'pending' ? h('p', { class: 'cab-note' }, 'Объявление проверяется модератором. Опубликуем после проверки.') : null,
     acts.childNodes.length ? acts : null,
     l.id && S.cardErr && S.cardErr[l.id] ? h('p', { class: 'cab-err', role: 'alert' }, S.cardErr[l.id]) : null);
