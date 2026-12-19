@@ -21,7 +21,7 @@ function seo(l, title) {
   put('meta[property="og:description"]', 'meta', ['property', 'og:description', 'content'], desc);
   const pid = Array.isArray(l.photo_ids) && l.photo_ids[0];
   if (pid) put('meta[property="og:image"]', 'meta', ['property', 'og:image', 'content'], location.origin + photoUrl(pid));
-  if (l.status !== 'active') put('meta[name="robots"]', 'meta', ['name', 'robots', 'content'], 'noindex, follow');
+  if (l.status !== 'active' || l.seo_noindex === true) put('meta[name="robots"]', 'meta', ['name', 'robots', 'content'], 'noindex, follow');
   const price = l.price_day || l.price_week || l.price_month;
   const ld = { '@context': 'https://schema.org', '@type': 'Product', name: title, description: desc, url, ...(pid ? { image: location.origin + photoUrl(pid) } : {}), ...(l.make ? { brand: { '@type': 'Brand', name: l.make } } : {}),
     ...(price ? { offers: { '@type': 'Offer', url, priceCurrency: 'KZT', price: String(price), availability: l.status === 'active' ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock' } } : {}) };

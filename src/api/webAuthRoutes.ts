@@ -34,7 +34,7 @@ import { photoStorage } from '../services/photoStorage.js';
 import { photoLimit } from '../services/photoLimit.js';
 import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
 import { notifyAdmins } from '../bot/moderationNotice.js';
-import { createReport, DeletionError, notifyReport, ReportError, requestAccountDeletion } from '../services/compliance.js';
+import { checkDeletionConfirmation, createReport, DeletionError, issueDeletionConfirmation, notifyReport, ReportError, requestAccountDeletion } from '../services/compliance.js';
 import { BlockError, blockOwnerOfListing, listBlockedOwners, unblockOwner } from '../services/userBlocks.js';
 import { editWebListing, EditError, getEditForm } from '../services/listingEdit.js';
 
@@ -536,11 +536,22 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     return (await unblockOwner(p.userId, id)) ? { ok: true } : reply.code(404).send({ error: 'not_found' });
   });
 
+  // окно подтверждения запрашивает одноразовую метку, привязанную к ТЕКУЩЕМУ аккаунту и сессии
+  app.post('/api/web/me/delete-account/prepare', { ...lim(20, '10 minutes'), bodyLimit: 1024 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    reply.header('cache-control', 'no-store');
+    return issueDeletionConfirmation(p.userId, p.sessionId);
+  });
   app.post('/api/web/me/delete-account', { ...lim(5, '10 minutes'), bodyLimit: 1024 }, async (req, reply) => {
     if (!csrfOk(req)) return forbidden(reply);
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);
-    if ((req.body as any)?.confirm !== true) return reply.code(422).send({ error: 'invalid', message: 'Подтвердите удаление аккаунта' });
+    const b = (req.body ?? {}) as any;
+    if (b.confirm !== true) return reply.code(422).send({ error: 'invalid', message: 'Подтвердите удаление аккаунта' });
+    if (!checkDeletionConfirmation(b.token, p.userId, p.sessionId))   // метка чужого аккаунта/сессии или просроченная — ничего не удаляем
+      return reply.code(409).send({ error: 'confirmation_expired', message: 'Подтверждение устарело или относится к другому входу. Закройте окно, обновите страницу и повторите.' });
     try {
       const r = await requestAccountDeletion(p.userId);
       clearSessionCookies(reply);

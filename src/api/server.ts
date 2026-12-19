@@ -93,7 +93,7 @@ export async function sendTelegramPhoto(
 }
 
 export function buildServer(bot?: Bot) {
-  const app = Fastify({ logger: false, trustProxy: config.trustProxy, bodyLimit: 64 * 1024 });
+  const app = Fastify({ logger: false, trustProxy: config.trustProxy as any, bodyLimit: 64 * 1024 });
 
   app.setErrorHandler((err: any, _req, reply) => {
     if (err instanceof ZodError) return reply.code(400).send({ error: 'Некорректные параметры', details: err.issues });
@@ -157,7 +157,7 @@ export function buildServer(bot?: Bot) {
       if (viewer) { reply.header('cache-control', 'private, no-store'); if (await isOwnerHidden(viewer, Number(l.owner_id))) return reply.code(404).send({ error: 'Не найдено' }); }
       // уровень арендодателя — из тех же фактов и правил, что в кабинете; наружу только уровень, без внутренних данных владельца
       const lvl = publicLevel((await ownerFacts([l.owner_id])).get(Number(l.owner_id)));
-      return { ...toPublic(l), owner_level: lvl };
+      return { ...toPublic(l), owner_level: lvl, ...(config.seoExcludeListingIds.includes(Number(l.id)) ? { seo_noindex: true } : {}) };   // тестовые объявления: сама карточка не индексируется
     });
 
     // Просмотр считается отдельным запросом клиента (не GET карточки): боты и превью ссылок не накручивают счётчик.

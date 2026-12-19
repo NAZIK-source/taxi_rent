@@ -16,6 +16,10 @@ DB_DUMP_CMD="${DB_DUMP_CMD:-docker compose --env-file '$HERE/.env.work' -f '$HER
 mkdir -p "$BACKUP_DIR"; umask 077
 SET="set-$(date +%Y%m%d-%H%M%S)"; D="$BACKUP_DIR/$SET"; mkdir "$D"
 trap 'rc=$?; [ "$rc" -eq 0 ] || { echo "Комплект НЕ создан, удаляю неполный каталог $D"; rm -rf "$D"; }' EXIT
+# метка «идёт копирование» в корне медиа: приложение в это время не удаляет файлы фото (стирание аккаунтов откладывается и повторяется само)
+MEDIA_LOCK="${MEDIA_DIR:-/opt/taxirent-work/media}/.backup-in-progress"
+[ -d "$(dirname "$MEDIA_LOCK")" ] && touch "$MEDIA_LOCK"
+trap 'rc=$?; rm -f "$MEDIA_LOCK"; [ "$rc" -eq 0 ] || { echo "Комплект НЕ создан, удаляю неполный каталог $D"; rm -rf "$D"; }' EXIT
 DB_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 bash -c "$DB_DUMP_CMD" | gzip > "$D/db.sql.gz"
 [ -s "$D/db.sql.gz" ] && gzip -t "$D/db.sql.gz" || { echo "Дамп БД пуст или повреждён"; exit 1; }
@@ -24,9 +28,10 @@ MEDIA_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 OUT_DIR="$D" OUT_NAME=media BACKUP_DIR="$BACKUP_DIR" MEDIA_DIR="${MEDIA_DIR:-/opt/taxirent-work/media}" MEDIA_BACKUP_RSYNC= bash "$HERE/backup-media.sh" | grep -v '^ВНИМАНИЕ'
 printf 'db_dump_started=%s\nmedia_archive_started=%s\nhost=%s\n' "$DB_AT" "$MEDIA_AT" "$(hostname)" > "$D/SET.info"
 ( cd "$D" && sha256sum db.sql.gz media.tar.gz media.tar.gz.sha256 media.manifest media.meta SET.info > SET.sha256 )
+rm -f "$MEDIA_LOCK"
 echo "Комплект: $D"
 # С этого места локальный комплект ЦЕЛ и готов: что бы ни случилось с отправкой, его нельзя удалять (снимаем очистку неполного каталога).
-trap - EXIT
+trap - EXIT; rm -f "$MEDIA_LOCK"
 if [ -n "${MEDIA_BACKUP_RSYNC:-}" ]; then
   if rsync -a --partial -- "$D" "$MEDIA_BACKUP_RSYNC"; then echo "Отправлено на $MEDIA_BACKUP_RSYNC"
   else echo "ОШИБКА: rsync на $MEDIA_BACKUP_RSYNC не удался. Локальный комплект $D ЦЕЛ и сохранён (не удалён), старые комплекты не тронуты. Повторите отправку: rsync -a $D <назначение>"; exit 3; fi

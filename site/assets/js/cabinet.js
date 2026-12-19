@@ -410,7 +410,9 @@ function archiveDialog(l) {
   });
 }
 
-function deleteDialog() {
+async function deleteDialog() {
+  const prep = await send('POST', '/api/web/me/delete-account/prepare', {});          // метка подтверждения привязана к этому аккаунту и этой сессии
+  if (prep.status !== 200 || !prep.data || !prep.data.token) return toast(prep.net ? 'Нет связи с сервером. Повторите позже.' : 'Не удалось открыть подтверждение. Обновите страницу.', 'error');
   const agree = h('input', { type: 'checkbox', id: 'del-agree' });
   const err = h('p', { class: 'modal-err', role: 'alert', hidden: true });
   modal({
@@ -423,7 +425,7 @@ function deleteDialog() {
         if (ok.disabled) return;
         if (!agree.checked) { err.hidden = false; err.textContent = 'Подтвердите, что понимаете последствия'; return; }
         ok.disabled = true; err.hidden = true; ok.textContent = 'Удаляем…';
-        const r = await send('POST', '/api/web/me/delete-account', { confirm: true });
+        const r = await send('POST', '/api/web/me/delete-account', { confirm: true, token: prep.data.token });
         if (r.status === 200) { close(); location.assign('/delete-account/?done=1'); return; }
         ok.disabled = false; ok.textContent = 'Удалить аккаунт'; err.hidden = false;
         err.textContent = r.net ? 'Нет связи с сервером. Повторите позже.' : (r.data && r.data.message) || 'Не удалось удалить аккаунт. Попробуйте позже.';

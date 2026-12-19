@@ -128,7 +128,7 @@ public class MainActivity extends Activity {
         s.setSupportMultipleWindows(false);
         s.setSafeBrowsingEnabled(true);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.2.5" + (debuggable() ? " TaxiRentDiag" : ""));
+        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.2.6" + (debuggable() ? " TaxiRentDiag" : ""));
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);                      // сессия сайта (cookie) хранится в WebView и переживает перезапуск приложения
         cm.setAcceptThirdPartyCookies(web, false);
@@ -240,14 +240,29 @@ public class MainActivity extends Activity {
     }
 
     /** Собирает URI из результата сами: и из ClipData (может быть непустым при data == null), и из getData(). Дубли отбрасываются. */
-    static java.util.List<Uri> collectUris(Intent data) {
+    static java.util.List<Uri> collectUris(Intent data, String ownPackage) {
         java.util.LinkedHashSet<Uri> out = new java.util.LinkedHashSet<>();
         if (data == null) return new java.util.ArrayList<>();
         android.content.ClipData cd = data.getClipData();
         if (cd != null) for (int k = 0; k < cd.getItemCount(); k++) { Uri u = cd.getItemAt(k).getUri(); if (u != null) out.add(u); }
         Uri one = data.getData();
         if (one != null) out.add(one);
-        return new java.util.ArrayList<>(out);
+        return safeUris(out, ownPackage);
+    }
+
+    /** Только content:// и не больше MAX_FILES штук: file://, http(s)://, intent:// и прочее от стороннего «выбора файла» WebView не получает
+     *  (иначе приложение могло бы отдать странице свои закрытые файлы). ClipData при этом разбирается как раньше. */
+    static final int MAX_FILES = 10;
+    static java.util.List<Uri> safeUris(java.util.Collection<Uri> in, String ownPackage) {
+        java.util.ArrayList<Uri> r = new java.util.ArrayList<>();
+        for (Uri u : in) {
+            if (u == null || !"content".equals(u.getScheme())) continue;
+            String a = u.getAuthority();
+            if (a == null || a.isEmpty() || (ownPackage != null && a.startsWith(ownPackage))) continue;     // провайдеры самого приложения (его закрытые файлы) не отдаём
+            r.add(u);
+            if (r.size() >= MAX_FILES) break;
+        }
+        return r;
     }
 
     @Override
@@ -255,10 +270,10 @@ public class MainActivity extends Activity {
         if (req != REQ_FILE) { super.onActivityResult(req, res, data); return; }
         android.content.ClipData cd = data == null ? null : data.getClipData();
         diag("результат: code=" + res + ", data=" + (data == null ? "null" : (data.getData() != null ? "uri" : "нет uri")) + ", clip=" + (cd == null ? "null" : cd.getItemCount()) + (data != null && data.getExtras() != null ? ", extras=" + data.getExtras().size() : ""));
-        java.util.List<Uri> found = res == RESULT_OK ? collectUris(data) : new java.util.ArrayList<>();
+        java.util.List<Uri> found = res == RESULT_OK ? collectUris(data, getPackageName()) : new java.util.ArrayList<>();
         if (res == RESULT_OK && found.isEmpty()) {                       // запасной путь: штатный разбор WebView
             Uri[] pr = WebChromeClient.FileChooserParams.parseResult(res, data);
-            if (pr != null) found = new java.util.ArrayList<>(java.util.Arrays.asList(pr));
+            if (pr != null) found = safeUris(java.util.Arrays.asList(pr), getPackageName());
             diag("разбор своим кодом: 0, parseResult: " + (pr == null ? "null" : pr.length));
         }
         if (res == RESULT_OK && found.isEmpty() && !retriedPicker && Build.VERSION.SDK_INT >= 33 && fileCallback != null) {   // выбор «успешен», но фото нет — один раз пробуем системный Photo Picker

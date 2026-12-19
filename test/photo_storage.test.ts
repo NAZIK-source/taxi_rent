@@ -295,7 +295,7 @@ test('перенос: сбой записи на диск и сбой БД не 
   clean(); await q('DELETE FROM photos');
   const id = await addPhoto(activeId, 'D', 0);
   const real = new LocalPhotoStorage(root);
-  const failThumb: PhotoStorage = { ...real, put: async (k, d) => { if (k.endsWith('-thumb.webp')) throw new StorageError('io'); return real.put(k, d); },
+  const failThumb: PhotoStorage = { ...real, backupInProgress: async () => false, put: async (k, d) => { if (k.endsWith('-thumb.webp')) throw new StorageError('io'); return real.put(k, d); },
     read: (k, m) => real.read(k, m), delete: (k) => real.delete(k), exists: (k) => real.exists(k), freeBytes: () => real.freeBytes() };
   const img = await jpeg(500, 400);
   const s1 = await mirrorPending({ apply: true, fetchFile: fetcherOf({ D: img }), storage: failThumb });

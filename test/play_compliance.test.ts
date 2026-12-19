@@ -1,7 +1,7 @@
 import './env.js';
 import test, { after, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
@@ -34,6 +34,7 @@ const clean = () => { for (const e of readdirSync(root)) rmSync(join(root, e), {
 const img = (c: number, w = 400, h = 300) => sharp({ create: { width: w, height: h, channels: 3, background: { r: c % 256, g: (c * 7) % 256, b: (c * 13) % 256 } } }).jpeg().toBuffer();
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, accept_terms: true, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, mileage_unlimited: true, photo_ids: ids, contact_phone: '+7 700 123 45 67', ...o });
+const delTok = async (br: Browser) => (await br.call('POST', '/api/web/me/delete-account/prepare')).json().token as string;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 class Browser {
@@ -122,7 +123,7 @@ test('P4: удаление аккаунта — запрос закрывает 
   await q('DELETE FROM channel_jobs');
   assert.equal((await u.br.call('POST', '/api/web/me/delete-account', { payload: {} })).statusCode, 422, 'без подтверждения нельзя');
   assert.equal((await new Browser().call('POST', '/api/web/me/delete-account', { payload: { confirm: true } })).statusCode, 401);
-  const r = await u.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true } }); assert.equal(r.statusCode, 200, r.body); assert.equal(r.json().already, false);
+  const r = await u.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true, token: await delTok(u.br) } }); assert.equal(r.statusCode, 200, r.body); assert.equal(r.json().already, false);
   assert.equal((await u.br.call('GET', '/api/web/me')).statusCode, 401, 'сессия больше не действует');
   assert.deepEqual((await q(`SELECT status FROM listings WHERE owner_id=$1`, [u.uid])).map((x: any) => x.status), ['archived', 'archived']);
   assert.equal((await q(`SELECT status FROM listings WHERE id=$1`, [other]))[0].status, 'active', 'чужие объявления не затронуты');
@@ -217,7 +218,7 @@ test('P4c: скрыть арендодателя — только для себ�
 
 test('P5: администратор не может удалить аккаунт через кабинет', async () => {
   const u = await emailUser(); await q(`INSERT INTO user_roles (user_id, role) VALUES ($1,'admin') ON CONFLICT DO NOTHING`, [u.uid]);
-  const r = await u.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true } }); assert.equal(r.statusCode, 409, r.body);
+  const r = await u.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true, token: await delTok(u.br) } }); assert.equal(r.statusCode, 409, r.body);
   assert.equal((await q('SELECT is_blocked FROM users WHERE id=$1', [u.uid]))[0].is_blocked, false);
 });
 
@@ -233,4 +234,115 @@ test('P6: юридические страницы на месте, ссылки 
   const place = readFileSync('site/assets/js/place.js', 'utf8'); assert.ok(place.includes('accept_terms: true') && place.includes('!S.agree'));
   assert.ok(readFileSync('site/assets/js/car.js', 'utf8').includes('reportBlock('));
   assert.ok(readFileSync('site/assets/js/cabinet.js', 'utf8').includes('/api/web/me/delete-account'));
+});
+
+
+// ───── блокеры аудита a4fffd4 ─────
+test('P7: подтверждение удаления привязано к аккаунту и сессии; без метки, чужая, просроченная, после смены сессии — не удаляет', async () => {
+  const a = await emailUser(); const b = await emailUser('+7 701 555 66 77');
+  const tokA = await delTok(a.br);
+  assert.equal((await a.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true } })).statusCode, 409, 'без метки');
+  assert.equal((await a.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true, token: 'x.y' } })).statusCode, 409, 'мусор');
+  assert.equal((await b.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true, token: tokA } })).statusCode, 409, 'метка другого аккаунта');
+  assert.equal((await new Browser().call('POST', '/api/web/me/delete-account/prepare')).statusCode, 401);
+  // смена сессии в той же «вкладке»: новый вход другим аккаунтом, старая метка
+  const cookiesA = new Map(a.br.jar); a.br.jar = new Map(b.br.jar);                 // вкладка теперь под аккаунтом B
+  assert.equal((await a.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true, token: tokA } })).statusCode, 409, 'метка A не удаляет B после смены сессии');
+  assert.equal((await q('SELECT count(*)::int n FROM account_deletion_requests WHERE user_id=ANY($1)', [[a.uid, b.uid]]))[0].n, 0);
+  a.br.jar = cookiesA;
+  // просроченная
+  const { issueDeletionConfirmation, checkDeletionConfirmation } = await import('../src/services/compliance.js');
+  const old = issueDeletionConfirmation(a.uid, 'sess', Date.now() - 11 * 60_000).token;
+  assert.equal(checkDeletionConfirmation(old, a.uid, 'sess'), false); assert.equal(checkDeletionConfirmation(issueDeletionConfirmation(a.uid, 'sess').token, a.uid, 'sess'), true);
+  assert.equal(checkDeletionConfirmation(issueDeletionConfirmation(a.uid, 'sess').token, a.uid, 'other'), false);
+  assert.equal((await a.br.call('POST', '/api/web/me/delete-account', { payload: { confirm: true, token: tokA } })).statusCode, 200, 'своя метка в своей сессии работает');
+});
+
+test('P8: запрос удаления отзывает сессии и токены явно (держится и без is_blocked — откат на прежний сервер)', async () => {
+  const u = await emailUser();
+  assert.ok((await q('SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1 AND revoked_at IS NULL', [u.uid]))[0].n >= 1);
+  await requestAccountDeletion(u.uid);
+  assert.equal((await q('SELECT count(*)::int n FROM auth_sessions WHERE user_id=$1 AND revoked_at IS NULL', [u.uid]))[0].n, 0);
+  await q('UPDATE users SET is_blocked=false WHERE id=$1', [u.uid]);                 // даже случайная разблокировка не оживляет старую сессию
+  assert.equal((await u.br.call('GET', '/api/web/me')).statusCode, 401);
+});
+
+test('P9: ошибка удаления файла — erased_at не ставится, данные и ключи остаются, повтор добивает', async () => {
+  const u = await emailUser(); const a = lid(await mk(u));
+  await q(`UPDATE listings SET status='active' WHERE id=$1`, [a]); await q('DELETE FROM channel_jobs');
+  await requestAccountDeletion(u.uid); await q('DELETE FROM channel_jobs');
+  const adm = (await makeAdmin()).user.id;
+  const keys = (await q('SELECT storage_key FROM photos WHERE listing_id=$1', [a])).map((x: any) => x.storage_key as string);
+  assert.ok(keys.length >= 1);
+  const { photoStorage } = await import('../src/services/photoStorage.js');
+  const st: any = photoStorage(); const realDelete = st.delete.bind(st);
+  st.delete = async () => { throw new Error('io'); };
+  try {
+    assert.equal(await eraseUser(u.uid, adm), 'files_failed');
+    assert.equal((await q('SELECT erased_at FROM account_deletion_requests WHERE user_id=$1', [u.uid]))[0].erased_at, null, 'erased_at не выставлен');
+    assert.equal((await q('SELECT count(*)::int n FROM photos WHERE listing_id=$1', [a]))[0].n, keys.length, 'строки с ключами сохранены для повтора');
+    assert.deepEqual(await processDeletionRequests(), { erased: 0, deferred: 0, failed: 0 }, 'льготный период ещё идёт');
+  } finally { st.delete = realDelete; }
+  assert.equal(await eraseUser(u.uid, adm), 'erased', 'после починки хранилища повтор завершает очистку');
+  assert.ok(!files().some((f) => keys.some((k) => f.endsWith(k))), 'файлов не осталось');
+  assert.ok((await q('SELECT erased_at FROM account_deletion_requests WHERE user_id=$1', [u.uid]))[0].erased_at);
+});
+
+test('P10: принудительное стирание не теряет ссылку на пост канала: запись остаётся, пост ставится в очередь снятия, админ уведомлён', async () => {
+  const u = await emailUser(); const a = lid(await mk(u));
+  await q(`UPDATE listings SET status='active' WHERE id=$1`, [a]);
+  await requestAccountDeletion(u.uid); await q('DELETE FROM channel_jobs');
+  await q(`INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1, -100, 7, true)`, [a]);
+  await q(`UPDATE account_deletion_requests SET requested_at = now() - interval '15 days' WHERE user_id=$1`, [u.uid]);
+  await makeAdmin(700777);
+  sent.length = 0;
+  assert.equal((await processDeletionRequests(20, fakeApi)).erased, 1);
+  assert.equal((await q('SELECT count(*)::int n FROM channel_posts WHERE listing_id=$1', [a]))[0].n, 1, 'ссылка на пост сохранена');
+  assert.equal((await q('SELECT count(*)::int n FROM channel_jobs WHERE listing_id=$1', [a]))[0].n, 1, 'снятие поста в очереди');
+  assert.deepEqual((await q(`SELECT details FROM audit_log WHERE action='erase_user' AND entity_id=$1`, [u.uid]))[0].details.channel_posts_pending, [a]);
+  assert.equal((await q('SELECT description, contact_phone FROM listings WHERE id=$1', [a]))[0].description, null, 'объявление обезличено');
+  assert.ok(sent.some((m) => m.method === 'sendMessage' && m.args[0] === 700777 && /Пост канала остался/.test(String(m.args[1]))), 'администратору отправлено уведомление');
+});
+
+test('P11: пока идёт резервное копирование (метка в корне медиа), файлы не удаляются; устаревшая метка не блокирует', async () => {
+  const u = await emailUser(); const a = lid(await mk(u));
+  await q(`UPDATE listings SET status='active' WHERE id=$1`, [a]); await requestAccountDeletion(u.uid); await q('DELETE FROM channel_jobs');
+  const adm = (await makeAdmin()).user.id; const lock = join(root, '.backup-in-progress');
+  const { writeFileSync, utimesSync, unlinkSync } = await import('node:fs');
+  writeFileSync(lock, ''); const before = files().length;
+  assert.equal(await eraseUser(u.uid, adm), 'deferred', 'идёт бэкап — откладываем');
+  assert.equal(files().length, before, 'ни один файл не тронут');
+  const old = new Date(Date.now() - 4 * 3600_000); utimesSync(lock, old, old);
+  assert.equal(await eraseUser(u.uid, adm), 'erased', 'метка старше 3 часов — оборванный бэкап не блокирует навсегда');
+  try { unlinkSync(lock); } catch { /* уже нет */ }
+  const sh = readFileSync('deploy/work/backup-set.sh', 'utf8'); assert.match(sh, /\.backup-in-progress/); assert.match(sh, /rm -f "\$MEDIA_LOCK"/);
+});
+
+test('P12: тестовое объявление (SEO_EXCLUDE_LISTING_IDS) — сама карточка помечена noindex, остальные нет; страница ставит meta robots', async () => {
+  const u = await emailUser(); const a = lid(await mk(u)); const b = lid(await mk(u));
+  await q(`UPDATE listings SET status='active', published_at=now() WHERE id=ANY($1)`, [[a, b]]);
+  const prev = config.seoExcludeListingIds;
+  try {
+    (config as any).seoExcludeListingIds = [a];
+    const ra = await app.inject({ method: 'GET', url: `/api/listings/${a}` }); const rb = await app.inject({ method: 'GET', url: `/api/listings/${b}` });
+    assert.equal(ra.json().seo_noindex, true); assert.equal(rb.json().seo_noindex, undefined);
+  } finally { (config as any).seoExcludeListingIds = prev; }
+  assert.match(readFileSync('site/assets/js/car.js', 'utf8'), /seo_noindex === true/);
+});
+
+test('P13: trustProxy — один прыжок: IP берётся из последней записи X-Forwarded-For (дописанной nginx), подделка клиента не действует', async () => {
+  const { default: Fastify } = await import('fastify');
+  const mk1 = (tp: any) => { const f = Fastify({ trustProxy: tp }); f.get('/ip', async (r) => ({ ip: r.ip })); return f; };
+  const one = mk1('loopback,linklocal,uniquelocal');
+  const r = await one.inject({ method: 'GET', url: '/ip', remoteAddress: '172.18.0.1', headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.9' } });   // клиент прислал 6.6.6.6, nginx дописал настоящий 203.0.113.9
+  assert.equal(r.json().ip, '203.0.113.9');
+  const all = mk1(true); assert.equal((await all.inject({ method: 'GET', url: '/ip', remoteAddress: '172.18.0.1', headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.9' } })).json().ip, '6.6.6.6', 'прежняя настройка (true) принимала подделку — это и исправлено');
+  const src = readFileSync('src/config.ts', 'utf8'); assert.match(src, /TRUST_PROXY === 'true' \? 'loopback,linklocal,uniquelocal'/);
+  const cfgTp = (await import('../src/config.js')).config.trustProxy; assert.ok(cfgTp === false || cfgTp !== true, 'в конфигурации нет «доверять всем»');
+});
+
+test('P14: Android — валидация URI файлового диалога: только content://, лимит, ClipData сохранён', async () => {
+  const j = readFileSync('android/app/src/main/java/kz/taxirent/app/MainActivity.java', 'utf8');
+  assert.match(j, /"content"\.equals\(u\.getScheme\(\)\)/); assert.match(j, /MAX_FILES = 10/);
+  assert.match(j, /getClipData\(\)[\s\S]{0,200}getItemAt/); assert.match(j, /safeUris\(out, ownPackage\)/); assert.match(j, /safeUris\(java\.util\.Arrays\.asList\(pr\), getPackageName\(\)\)/);
 });

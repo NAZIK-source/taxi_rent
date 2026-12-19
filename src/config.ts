@@ -90,7 +90,9 @@ export const config = {
   bootstrapAdminTgIds: (env.ADMIN_TG_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean),
   seoExcludeListingIds: (env.SEO_EXCLUDE_LISTING_IDS || '').split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0),
   corsOrigins: (env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
-  trustProxy: env.TRUST_PROXY === 'true',   // true, если API стоит за nginx/Caddy
+  // За nginx доверяем ТОЛЬКО внутренним адресам (loopback и частные сети docker): адрес клиента — последняя запись X-Forwarded-For, которую дописал nginx.
+  // Доверие «всем» (true) брало первую запись, а её клиент пишет сам: подмена IP обходила бы лимиты запросов. TRUST_PROXY=<список адресов/сетей через запятую> — свой список.
+  trustProxy: (env.TRUST_PROXY === 'true' ? 'loopback,linklocal,uniquelocal' : env.TRUST_PROXY && env.TRUST_PROXY !== 'false' ? env.TRUST_PROXY : false) as string | boolean,
   channelShowPhone: env.CHANNEL_SHOW_PHONE === 'true', // по умолчанию номер текстом в канале НЕ показываем
   channelMinIntervalMs: Number(env.CHANNEL_MIN_INTERVAL_MS ?? 3100), // ~19 сообщений/мин, лимит Telegram — 20
   authJwtKeys: jwtSpec ? parseJwtKeys(jwtSpec) : [],

@@ -25,7 +25,7 @@ const app = buildServer(bot);
 await app.listen({ port: config.port, host: '0.0.0.0' });
 console.log(`API: http://localhost:${config.port} (${config.nodeEnv})`);
 
-const maintenance = startMaintenance();
+const maintenance = startMaintenance(undefined, bot?.api);
 let worker: { stop(): Promise<void> } | undefined;
 
 if (bot) {

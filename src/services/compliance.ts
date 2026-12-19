@@ -1,3 +1,5 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { config } from '../config.js';
 import { q, withTx, type Tx } from '../db.js';
 import { enqueueChannelSync } from './channelQueue.js';
 import { listAdminTelegramIds } from './adminAuth.js';
@@ -75,6 +77,21 @@ export async function closeReport(id: number, actorId: number, status: 'resolved
 }
 
 // ───── удаление аккаунта ─────
+/** Подтверждение удаления привязано к пользователю И к текущей сессии (HMAC, 10 минут): окно, открытое под одним аккаунтом, не удалит другой после смены сессии. */
+const CONFIRM_TTL_MS = 10 * 60_000;
+const confirmMac = (userId: number, sessionId: string, exp: number) => createHmac('sha256', config.authRefreshKey).update(`delete-account:${userId}:${sessionId}:${exp}`).digest('base64url');
+export function issueDeletionConfirmation(userId: number, sessionId: string, now = Date.now()): { token: string; expires_in: number } {
+  const exp = now + CONFIRM_TTL_MS;
+  return { token: `${exp}.${confirmMac(userId, sessionId, exp)}`, expires_in: CONFIRM_TTL_MS / 1000 };
+}
+export function checkDeletionConfirmation(token: unknown, userId: number, sessionId: string, now = Date.now()): boolean {
+  if (typeof token !== 'string' || token.length > 200) return false;
+  const [e, mac] = token.split('.'); const exp = Number(e);
+  if (!Number.isSafeInteger(exp) || !mac || exp < now) return false;
+  const want = Buffer.from(confirmMac(userId, sessionId, exp)), got = Buffer.from(mac);
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
 export class DeletionError extends Error {
   constructor(public readonly code: 'admin' | 'not_found' | 'not_requested', message: string) { super(message); this.name = 'DeletionError'; }
 }
@@ -88,7 +105,10 @@ export async function requestAccountDeletion(userId: number): Promise<{ already:
       throw new DeletionError('admin', 'Аккаунт администратора удаляется через поддержку');
     const ins = await tx.query('INSERT INTO account_deletion_requests (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [userId]);
     if (!ins.rowCount) return { already: true };
-    await tx.query('UPDATE users SET is_blocked=true WHERE id=$1', [userId]);                 // сессии перестают действовать сразу (проверка is_blocked на каждом запросе)
+    await tx.query('UPDATE users SET is_blocked=true WHERE id=$1', [userId]);                 // вход закрыт сразу (проверка is_blocked на каждом запросе)
+    // сессии отзываются явно, а не только через is_blocked: так закрытие держится и при откате на прежнюю версию сервера, и при случайной разблокировке
+    await tx.query('UPDATE auth_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [userId]);
+    for (const t of ['api_tokens', 'push_tokens']) await tx.query(`DELETE FROM ${t} WHERE user_id=$1`, [userId]);
     const ls = (await tx.query(`UPDATE listings SET status='archived', updated_at=now() WHERE owner_id=$1 AND status<>'archived' RETURNING id`, [userId])).rows;
     for (const l of ls) {
       await tx.query('DELETE FROM listing_edit_review WHERE listing_id=$1', [l.id]);
@@ -111,10 +131,12 @@ export async function requestAccountDeletion(userId: number): Promise<{ already:
  */
 export const ERASE_GRACE_MINUTES = 60;
 export const FORCE_AFTER_DAYS = 14;
-export type EraseResult = 'erased' | 'already' | 'deferred';
+export type EraseResult = 'erased' | 'already' | 'deferred' | 'files_failed';
 
 export async function eraseUser(userId: number, actorId: number | null, o: { force?: boolean } = {}): Promise<EraseResult> {
   const storage = photoStorage();
+  // файлы не удаляем, пока идёт резервное копирование (backup-set.sh ставит метку в каталоге медиа): иначе копия и дамп БД разойдутся
+  if (storage && await storage.backupInProgress()) return 'deferred';
   return withTx(async (tx) => {
     const r = (await tx.query('SELECT erased_at FROM account_deletion_requests WHERE user_id=$1 FOR UPDATE', [userId])).rows[0];
     if (!r) throw new DeletionError('not_requested', 'Запрос на удаление не найден');
@@ -144,9 +166,18 @@ export async function eraseUser(userId: number, actorId: number | null, o: { for
       if (!mine || shared || !storage) { kept++; continue; }
       try { await storage.delete(k); removed++; } catch { failed++; }
     }
+    // не все файлы удалены: ничего не стираем и НЕ ставим erased_at — ключи файлов остаются в БД, следующий проход повторит очистку
+    if (failed > 0) {
+      await tx.query('INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,$2,$3,$4,$5)',
+        [actorId, 'erase_user_files_failed', 'user', userId, { files_removed: removed, files_failed: failed }]);
+      return 'files_failed';
+    }
     // 2) строки БД
     await tx.query('DELETE FROM photos WHERE listing_id = ANY($1)', [ids]);
-    await tx.query('DELETE FROM channel_posts WHERE listing_id = ANY($1)', [ids]);
+    // ссылки на посты канала сохраняем, пока пост не снят: без chat_id/message_id его потом не найти и не удалить (в строке нет персональных данных);
+    // объявление уже обезличено ниже, а очередь повторно снимет пост (рабочий процесс канала удалит строку после deleteMessage)
+    const live = (await tx.query('SELECT listing_id FROM channel_posts WHERE listing_id = ANY($1)', [ids])).rows.map((x) => Number(x.listing_id));
+    for (const lid of live) await enqueueChannelSync(lid, tx);
     for (const t of ['auth_identities', 'auth_sessions', 'auth_passwords', 'user_contacts', 'web_registrations', 'user_avatars', 'telegram_accounts', 'favorites', 'saved_filters', 'notifications', 'push_tokens', 'api_tokens', 'photo_staging'])
       await tx.query(`DELETE FROM ${t} WHERE user_id=$1`, [userId]);
     await tx.query('DELETE FROM user_blocks WHERE blocker_id=$1 OR blocked_id=$1', [userId]);
@@ -158,22 +189,35 @@ export async function eraseUser(userId: number, actorId: number | null, o: { for
     await tx.query('UPDATE car_catalog_requests SET user_id=NULL WHERE user_id=$1', [userId]);
     await tx.query('UPDATE account_deletion_requests SET erased_at=now(), erased_by=$2 WHERE user_id=$1', [userId, actorId]);
     await tx.query('INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,$2,$3,$4,$5)',
-      [actorId, 'erase_user', 'user', userId, { files_removed: removed, files_kept: kept, files_failed: failed, forced: !!o.force }]);
+      [actorId, 'erase_user', 'user', userId, { files_removed: removed, files_kept: kept, files_failed: failed, forced: !!o.force, channel_posts_pending: live }]);
     return 'erased';
   });
 }
 
-/** Автоисполнение запросов (вызывается из обслуживания каждые 10 минут). Отложенные из-за поста в канале повторяются; старше FORCE_AFTER_DAYS — принудительно. */
-export async function processDeletionRequests(limit = 20): Promise<{ erased: number; deferred: number; failed: number }> {
+/** Администраторам — о том, что требует ручного внимания при стирании (без персональных данных: только номера). */
+export async function notifyDeletionAttention(api: Api, text: string): Promise<void> {
+  for (const tg of await listAdminTelegramIds()) await api.sendMessage(tg, text).catch((e) => console.error('notifyDeletion', e?.name ?? 'error'));
+}
+
+/** Автоисполнение запросов (вызывается из обслуживания каждые 10 минут). Отложенные из-за поста в канале или резервного копирования повторяются; старше FORCE_AFTER_DAYS — принудительно. */
+export async function processDeletionRequests(limit = 20, api?: Api): Promise<{ erased: number; deferred: number; failed: number }> {
   const rows = await q<{ user_id: number; old: boolean }>(
     `SELECT user_id, requested_at < now() - make_interval(days => $2) AS old FROM account_deletion_requests
      WHERE erased_at IS NULL AND requested_at < now() - make_interval(mins => $3) ORDER BY requested_at LIMIT $1`, [limit, FORCE_AFTER_DAYS, ERASE_GRACE_MINUTES]);
   const out = { erased: 0, deferred: 0, failed: 0 };
+  const attention: string[] = [];
   for (const r of rows) {
+    const uid = Number(r.user_id);
     try {
-      const res = await eraseUser(Number(r.user_id), null, { force: r.old });
-      if (res === 'erased') out.erased++; else if (res === 'deferred') out.deferred++;
+      const res = await eraseUser(uid, null, { force: r.old });
+      if (res === 'erased') {
+        out.erased++;
+        const pend = (await q<{ details: any }>(`SELECT details FROM audit_log WHERE action='erase_user' AND entity='user' AND entity_id=$1 ORDER BY id DESC LIMIT 1`, [uid]))[0]?.details?.channel_posts_pending ?? [];
+        if (pend.length) attention.push(`Пост канала остался после удаления аккаунта #${uid}: объявления ${pend.join(', ')}. Очередь повторит снятие; если пост не исчез — удалите вручную.`);
+      } else if (res === 'deferred') out.deferred++;
+      else if (res === 'files_failed') { out.failed++; if (r.old) attention.push(`Не удалось удалить файлы фото аккаунта #${uid} (повтор каждые 10 минут). Проверьте хранилище.`); }
     } catch (e: any) { out.failed++; console.error('deletion.erase', e?.name ?? 'error'); }
   }
+  if (api && attention.length) await notifyDeletionAttention(api, '⚠️ ' + attention.join('\n')).catch(() => undefined);
   return out;
 }

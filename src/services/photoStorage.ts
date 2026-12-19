@@ -36,6 +36,8 @@ export interface PhotoStorage {
   exists(key: string): Promise<boolean>;
   /** Свободное место на томе, байт (null — драйвер не знает). */
   freeBytes(): Promise<number | null>;
+  /** true, пока идёт резервное копирование (метка .backup-in-progress в корне, не старше 3 часов): окончательные файлы в это время не удаляются. */
+  backupInProgress(): Promise<boolean>;
 }
 
 export class LocalPhotoStorage implements PhotoStorage {
@@ -86,6 +88,10 @@ export class LocalPhotoStorage implements PhotoStorage {
       if (st.size > maxBytes) throw new StorageError('too_large');
       return await fh.readFile();
     } finally { await fh.close(); }
+  }
+
+  async backupInProgress(): Promise<boolean> {
+    try { const st = await fsp.stat(resolve(this.root, '.backup-in-progress')); return Date.now() - st.mtimeMs < 3 * 3600_000; } catch { return false; }   // метка устаревшая (оборванный бэкап) — не блокирует удаление вечно
   }
 
   async delete(key: string): Promise<boolean> {
