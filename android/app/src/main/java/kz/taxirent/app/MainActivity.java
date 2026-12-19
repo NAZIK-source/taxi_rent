@@ -128,7 +128,7 @@ public class MainActivity extends Activity {
         s.setSupportMultipleWindows(false);
         s.setSafeBrowsingEnabled(true);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.2.3" + (debuggable() ? " TaxiRentDiag" : ""));
+        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.2.4" + (debuggable() ? " TaxiRentDiag" : ""));
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);                      // сессия сайта (cookie) хранится в WebView и переживает перезапуск приложения
         cm.setAcceptThirdPartyCookies(web, false);
@@ -223,24 +223,52 @@ public class MainActivity extends Activity {
     }
 
     // ───── выбор фото из галереи (системный выбор файлов, разрешения на хранилище не нужны) ─────
+    private boolean multiPick, retriedPicker;
     private class Chrome extends WebChromeClient {
         @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
             diag("диалог: mode=" + (p == null ? "?" : p.getMode()) + ", accept=" + (p == null || p.getAcceptTypes() == null ? "?" : android.text.TextUtils.join(",", p.getAcceptTypes())) + (fileCallback != null ? ", прежний callback сброшен" : ""));
             if (fileCallback != null) fileCallback.onReceiveValue(null);
             fileCallback = cb;
+            multiPick = p != null && p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            retriedPicker = false;
             Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
-            if (p != null && p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            if (multiPick) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             try { startActivityForResult(Intent.createChooser(i, getString(R.string.pick_photo)), REQ_FILE); }
             catch (ActivityNotFoundException e) { diag("диалог: нет приложения для выбора"); fileCallback = null; cb.onReceiveValue(null); Toast.makeText(MainActivity.this, R.string.no_app, Toast.LENGTH_SHORT).show(); }
             return true;
         }
     }
 
+    /** Собирает URI из результата сами: и из ClipData (может быть непустым при data == null), и из getData(). Дубли отбрасываются. */
+    static java.util.List<Uri> collectUris(Intent data) {
+        java.util.LinkedHashSet<Uri> out = new java.util.LinkedHashSet<>();
+        if (data == null) return new java.util.ArrayList<>();
+        android.content.ClipData cd = data.getClipData();
+        if (cd != null) for (int k = 0; k < cd.getItemCount(); k++) { Uri u = cd.getItemAt(k).getUri(); if (u != null) out.add(u); }
+        Uri one = data.getData();
+        if (one != null) out.add(one);
+        return new java.util.ArrayList<>(out);
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         if (req != REQ_FILE) { super.onActivityResult(req, res, data); return; }
-        Uri[] uris = res == RESULT_OK ? WebChromeClient.FileChooserParams.parseResult(res, data) : null;
-        diag("результат: code=" + res + ", callback=" + (fileCallback != null) + ", uri=" + (uris == null ? "null" : uris.length));
+        android.content.ClipData cd = data == null ? null : data.getClipData();
+        diag("результат: code=" + res + ", data=" + (data == null ? "null" : (data.getData() != null ? "uri" : "нет uri")) + ", clip=" + (cd == null ? "null" : cd.getItemCount()) + (data != null && data.getExtras() != null ? ", extras=" + data.getExtras().size() : ""));
+        java.util.List<Uri> found = res == RESULT_OK ? collectUris(data) : new java.util.ArrayList<>();
+        if (res == RESULT_OK && found.isEmpty()) {                       // запасной путь: штатный разбор WebView
+            Uri[] pr = WebChromeClient.FileChooserParams.parseResult(res, data);
+            if (pr != null) found = new java.util.ArrayList<>(java.util.Arrays.asList(pr));
+            diag("разбор своим кодом: 0, parseResult: " + (pr == null ? "null" : pr.length));
+        }
+        if (res == RESULT_OK && found.isEmpty() && !retriedPicker && Build.VERSION.SDK_INT >= 33 && fileCallback != null) {   // выбор «успешен», но фото нет — один раз пробуем системный Photo Picker
+            retriedPicker = true;
+            Intent pick = new Intent("android.provider.action.PICK_IMAGES");
+            if (multiPick) pick.putExtra("android.provider.extra.PICK_IMAGES_MAX", 10);
+            try { diag("повтор через Photo Picker"); startActivityForResult(pick, REQ_FILE); return; } catch (Exception e) { diag("Photo Picker недоступен: " + e.getClass().getSimpleName()); }
+        }
+        Uri[] uris = found.isEmpty() ? null : found.toArray(new Uri[0]);
+        diag("итог: к WebView передаётся " + (uris == null ? "null" : uris.length + " шт.") + " (clip=" + (cd == null ? 0 : cd.getItemCount()) + ")");
         if (uris != null && debuggable()) for (int i = 0; i < uris.length && i < 5; i++) probe(uris[i], i);
         if (fileCallback != null) {
             fileCallback.onReceiveValue(uris);
