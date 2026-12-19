@@ -1,6 +1,6 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
-import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=c72838e119';
+import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=5bf58282e8';
 import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=268e6a95d3';
 import { levelPanel } from './level.js?v=f857d293ba';
 import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=2f17479f86';
@@ -13,7 +13,7 @@ const FILTERS = [
   ['pending', 'На модерации'], ['rejected', 'Отклонённые'], ['archived', 'Архив'],
 ];
 const ACTION_TEXT = { to_rented: 'Занята', to_paused: 'Пауза', to_active: 'Свободна' };
-const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json', 'Content-Type': 'application/json' };
+const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Accept: 'application/json', 'Content-Type': 'application/json' };
 
 const fresh = () => ({ filter: 'all', profile: null, counts: null, items: [], next: null, total: 0, editing: false, levelOpen: false, lvlSeq: 0, draft: null, busy: new Set(), listState: 'idle', loadingMore: false, cardErr: {}, dlg: null });
 const S = { gen: 0, epoch: 0, ...fresh() };             // epoch растёт при каждом входе/выходе/смене аккаунта: ответы прежней эпохи игнорируются

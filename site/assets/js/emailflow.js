@@ -2,7 +2,7 @@
 // (ни localStorage, ни sessionStorage); секрет попытки лежит в HttpOnly-cookie. Все тексты из API вставляются через textContent (h()).
 import { h } from './ui.js?v=2f17479f86';
 
-const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json', 'Content-Type': 'application/json' };
+const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Accept: 'application/json', 'Content-Type': 'application/json' };
 async function post(path, body) {
   try {
     const res = await fetch(path, { method: 'POST', headers: HDR, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify(body || {}) });
@@ -62,6 +62,7 @@ export function mountEmailFlow(box, o) {
       if (r.status === 503) return say(e, EMAIL_MSG.down);
       if (r.status === 409) return say(e, EMAIL_MSG.linked);
       if (r.status === 403 && r.data && r.data.error === 'reauth_required') return say(e, EMAIL_MSG.reauth);
+      if (r.status === 403) return say(e, 'Запрос отклонён. Обновите страницу (или приложение) и повторите.');
       say(e, 'Не удалось отправить код. Попробуйте ещё раз.');
     });
     const toPw = o.mode === 'login' ? h('button', { class: 'btn btn-line btn-block', type: 'button', 'data-login-password': '', onclick: () => viewPassword() }, 'Войти по паролю') : null;

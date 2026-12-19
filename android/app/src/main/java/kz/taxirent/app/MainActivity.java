@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
         insets();
         backHandler();
         setupWebView();
+        clearCacheOnUpdate();
         if (state != null && web.restoreState(state) != null) { if (!online()) showError(R.string.error_offline); }
         else load(HOME);
     }
@@ -88,6 +89,14 @@ public class MainActivity extends Activity {
     private void handleBack() {
         if (error.getVisibility() == View.VISIBLE) { finish(); return; }
         if (web.canGoBack()) web.goBack(); else finish();
+    }
+
+    /** После обновления приложения сбрасываем HTTP-кэш WebView, чтобы не держать старые скрипты сайта (cookie и вход сохраняются). */
+    private void clearCacheOnUpdate() {
+        android.content.SharedPreferences sp = getSharedPreferences("app", MODE_PRIVATE);
+        int code = 0;
+        try { code = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Exception e) { return; }
+        if (sp.getInt("cache_for", 0) != code) { web.clearCache(true); sp.edit().putInt("cache_for", code).apply(); }
     }
 
     private void setupWebView() {

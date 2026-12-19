@@ -2,10 +2,10 @@
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
 import { clearToasts, h, toast } from './ui.js?v=2f17479f86';
 import { avatarEl } from './avatar.js?v=268e6a95d3';
-import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=9cfdb3de8d';
+import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=4408c4635e';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
-const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
+const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Accept: 'application/json' };
 const hasHint = () => /(?:^|;\s*)tr_s=1(?:;|$)/.test(document.cookie);   // не секрет: «возможно, есть сессия»
 
 async function call(method, path, { signal } = {}) {

@@ -268,6 +268,17 @@ test('19: CSRF — без доверенного Origin, с чужим Origin, �
   assert.equal(csrfOk({ headers: { origin: ORIGIN, 'x-requested-with': 'taxirent-web' } } as any), true);
 });
 
+test('19b: Android WebView подменяет X-Requested-With именем пакета — вход работает благодаря X-TaxiRent-Client; защита Origin/Sec-Fetch-Site не ослаблена', async () => {
+  const ok = (h: Record<string, string>) => csrfOk({ headers: h } as any);
+  const wv = { origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'x-requested-with': 'kz.taxirent.app' };
+  assert.equal(ok(wv), false, 'только подменённый заголовок: отказ (причина сбоя в приложении)');
+  assert.equal(ok({ ...wv, 'x-taxirent-client': 'web' }), true, 'WebView с клиентским заголовком');
+  assert.equal(ok({ ...wv, 'x-taxirent-client': 'web', origin: 'https://evil.example' }), false, 'чужой Origin');
+  assert.equal(ok({ ...wv, 'x-taxirent-client': 'web', 'sec-fetch-site': 'cross-site' }), false, 'кросс-сайт');
+  const { origin: _o, ...noOrigin } = { ...wv, 'x-taxirent-client': 'web' }; assert.equal(ok(noOrigin), false, 'без Origin');
+  assert.equal(ok({ origin: ORIGIN, 'x-taxirent-client': 'app' }), false, 'неверное значение');
+});
+
 test('Bearer-API для приложений: /api/me/listings только по JWT, тот же DTO; cookie-доступ к нему не даёт', async () => {
   const tg = newTg(); const owner = await upsertTelegramUser({ id: tg, username: 'api', name: 'Api' }); const id = await createCarListing(owner.id, car({ model: 'apicar' }));
   const { createSession } = await import('../src/services/sessions.js');

@@ -1,7 +1,7 @@
 // Размещение объявления через сайт (этап B2): пошаговая форма для телефона — фото, автомобиль, условия, телефон, предпросмотр, отправка на модерацию.
 // Токены недоступны этому коду (HttpOnly-cookie); владелец определяется сервером из сессии. Любой текст вставляется через textContent (см. h()).
 // Черновик: поля формы и порядок фото хранятся в localStorage (ключ привязан к аккаунту), сами фото — на сервере (24 часа) под тем же draft_id.
-import { auth, authedGet, checkSession, onAuth, openLogin, refreshOnce } from './auth.js?v=c72838e119';
+import { auth, authedGet, checkSession, onAuth, openLogin, refreshOnce } from './auth.js?v=5bf58282e8';
 import { catalogSearch, getCatalogMakes, getCatalogModels, getMeta } from './api.js?v=b41041b152';
 import { botButton, h, initChrome, money, toast } from './ui.js?v=2f17479f86';
 
@@ -30,7 +30,7 @@ const uuid = () => {
 };
 
 // ───── сеть ─────
-const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
+const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Accept: 'application/json' };
 async function raw(method, path, o = {}) {
   const headers = { ...HDR, ...(o.key ? { 'X-Place-Key': o.key } : {}), ...(o.json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(o.type ? { 'Content-Type': o.type } : {}) };
   try {

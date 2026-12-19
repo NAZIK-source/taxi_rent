@@ -80,6 +80,7 @@ export function trustedOrigin(origin: string): boolean {
   return !config.isProd && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
 }
 export const CSRF_HEADER = 'x-requested-with', CSRF_VALUE = 'taxirent-web';
+export const CLIENT_HEADER = 'x-taxirent-client', CLIENT_VALUE = 'web';
 
 /**
  * Защита cookie-авторизованных запросов с побочными эффектами от CSRF (поверх SameSite=Strict): обязателен доверенный Origin
@@ -90,7 +91,9 @@ export function csrfOk(req: FastifyRequest): boolean {
   if (typeof origin !== 'string' || !trustedOrigin(origin)) return false;
   const sf = req.headers['sec-fetch-site'];
   if (typeof sf === 'string' && sf !== 'same-origin') return false;
-  return req.headers[CSRF_HEADER] === CSRF_VALUE;
+  // Нужен нестандартный заголовок (чужой сайт без CORS-разрешения его отправить не может). Android WebView подменяет X-Requested-With
+  // именем пакета приложения, поэтому клиент шлёт ещё и X-TaxiRent-Client; достаточно любого из двух. Проверка Origin и Sec-Fetch-Site выше не ослаблена.
+  return req.headers[CSRF_HEADER] === CSRF_VALUE || req.headers[CLIENT_HEADER] === CLIENT_VALUE;
 }
 
 /** Идентификатор операции обновления выводится из самого refresh-токена: вкладки с одним cookie шлют один и тот же request_id, поэтому параллельное обновление идемпотентно и не выглядит как кража токена. */

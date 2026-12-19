@@ -20,6 +20,7 @@ process.env.PHOTO_STORAGE_DIR = root; process.env.WEB_LISTINGS_ENABLED = '1';
 config.botToken = '123456:FAKE_E2E'; config.botUsername = 'taxirent_test_bot'; config.channelId = '@TaxiRent_kz'; config.emailLogin = true;
 const outbox: { to: string; text: string }[] = []; setMailTransportForTests({ send: async (m: any) => { outbox.push(m); } });
 const codeOf = (to: string) => /\b(\d{6})\b/.exec([...outbox].reverse().find((x) => x.to === to)!.text)![1];
+const outboxTo = (to: string) => outbox.some((x) => x.to === to);
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const SITE = path.resolve(new URL('../../site', import.meta.url).pathname);
@@ -82,6 +83,16 @@ async function main() {
     return { ctx, page, errs };
   };
   await q('TRUNCATE listings, photo_staging, channel_jobs, channel_posts CASCADE'); await q('DELETE FROM auth_throttle');
+
+  console.log('== Android WebView: X-Requested-With подменён именем пакета');
+  const W = await ctxOf();
+  await W.ctx.route('**/api/**', (r: any) => r.continue({ headers: { ...r.request().headers(), 'x-requested-with': 'kz.taxirent.app' } }));   // так делает WebView
+  let startSeen = 0; W.page.on('response', (r: any) => { if (r.url().includes('/api/web/auth/email/start')) startSeen = r.status(); });
+  await W.page.goto(base + '/account/'); await W.page.waitForSelector('.acc-empty .btn-y');
+  await signup(W.page, 'webview@example.com', '+7 703 444 55 66');
+  ok('WebView: запрос кода принят (201) и письмо отправлено', startSeen === 201 && !!outboxTo('webview@example.com'), String(startSeen));
+  ok('WebView: вход и регистрация завершены', await cnt(`SELECT count(*)::int n FROM auth_identities WHERE provider='email' AND provider_uid='webview@example.com'`) === 1);
+  await W.ctx.close();
 
   console.log('== юридические страницы');
   const L = await ctxOf();
