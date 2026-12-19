@@ -283,7 +283,10 @@ const SELECT_LISTING = `
          COALESCE(u.fleet_name, NULLIF(split_part(u.name, ' ', 1), '')) AS owner_name,
          c.slug AS city_slug, c.name AS city,
          a.make, a.model, a.year, a.gearbox, a.fuel, a.car_class,
-         COALESCE((SELECT json_agg(p.id ORDER BY p.position) FROM photos p WHERE p.listing_id=l.id), '[]') AS photo_ids
+         COALESCE((SELECT json_agg(p.id ORDER BY p.position) FROM photos p WHERE p.listing_id=l.id), '[]') AS photo_ids,
+         (SELECT json_build_object('id', b.id, 'title', b.title, 'address', b.address_text, 'lat', b.lat, 'lng', b.lng, 'company_slug', co.slug, 'company_name', co.name)
+            FROM company_branches b JOIN companies co ON co.id=b.company_id
+            WHERE b.id=l.branch_id AND b.status='active' AND co.status='active') AS pickup
   FROM listings l
   JOIN users u ON u.id=l.owner_id
   JOIN cities c ON c.id=l.city_id
@@ -320,7 +323,8 @@ export const SearchParams = z.object({
 
 const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => '\\' + c);
 
-export async function searchListings(raw: unknown) {
+/** Общий разбор фильтров каталога: список и карта используют одни и те же условия. */
+async function buildSearch(raw: unknown) {
   const p = SearchParams.parse(raw);
   const where: string[] = [`l.status='active'`];
   const args: unknown[] = [];
@@ -355,7 +359,11 @@ export async function searchListings(raw: unknown) {
   if (p.buyout) where.push('l.buyout = true');
   if (p.unlimitedMileage) where.push('l.mileage_limit_km IS NULL');
   if (p.delivery) where.push('l.delivery = true');
+  return { p, where, args, add };
+}
 
+export async function searchListings(raw: unknown) {
+  const { p, where, args } = await buildSearch(raw);
   const order = {
     new: 'l.published_at DESC NULLS LAST, l.id DESC',
     updated: 'l.updated_at DESC',
@@ -368,6 +376,35 @@ export async function searchListings(raw: unknown) {
   args.push(p.limit, p.offset);
   const items = await q(`${SELECT_LISTING} WHERE ${whereSql} ORDER BY ${order} LIMIT $${args.length - 1} OFFSET $${args.length}`, args);
   return { total, items };
+}
+
+const Bbox = z.string().regex(/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/);
+export const MAP_LIMIT = 300;
+
+/** Карта: те же фильтры, что в каталоге, только объявления с публичной точкой выдачи компании. bbox=west,south,east,north. Координаты частных лиц не существуют. */
+export async function searchMap(raw: unknown) {
+  const { where, args, add } = await buildSearch(raw);
+  const o = z.object({ bbox: Bbox.optional() }).parse(raw);
+  where.push(`b.status='active' AND co.status='active'`);
+  if (o.bbox) {
+    const [w, s, e, n] = o.bbox.split(',').map(Number);
+    args.push(w, s, e, n);
+    const k = args.length;
+    where.push(`b.lng BETWEEN $${k - 3} AND $${k - 1} AND b.lat BETWEEN $${k - 2} AND $${k}`);
+  }
+  void add;
+  const items = await q(
+    `SELECT l.id, l.slug, l.title, l.price_day, l.price_week, l.price_month, a.make, a.model, a.year,
+            b.id AS branch_id, b.title AS branch_title, b.address_text AS address, b.lat, b.lng, co.slug AS company_slug, co.name AS company_name,
+            (SELECT p.id FROM photos p WHERE p.listing_id=l.id ORDER BY p.position LIMIT 1) AS photo_id
+     FROM listings l JOIN cities c ON c.id=l.city_id JOIN car_attrs a ON a.listing_id=l.id
+     JOIN company_branches b ON b.id=l.branch_id JOIN companies co ON co.id=b.company_id
+     WHERE ${where.join(' AND ')} ORDER BY l.price_day ASC NULLS LAST, l.id LIMIT ${MAP_LIMIT}`, args);
+  return { items: items.map((x: any) => ({ ...x, make: brandDisplay(x.make), title: brandDisplay(x.title) })), truncated: items.length === MAP_LIMIT };
+}
+
+export async function listActiveByOwner(ownerId: number, limit = 30) {
+  return q(`${SELECT_LISTING} WHERE l.owner_id=$1 AND l.status='active' ORDER BY l.published_at DESC NULLS LAST, l.id DESC LIMIT $2`, [ownerId, limit]);
 }
 
 export async function listByOwner(ownerId: number) {

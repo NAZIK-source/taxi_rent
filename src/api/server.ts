@@ -8,13 +8,14 @@ import { webhookCallback, type Bot } from 'grammy';
 import { config } from '../config.js';
 import { pool, q } from '../db.js';
 import {
-  createVisit, getContactLink, getListing, getMeta, getPhoto, PUBLIC_STATUSES, recordView, searchListings, toPublic,
+  createVisit, getContactLink, getListing, getMeta, getPhoto, PUBLIC_STATUSES, recordView, searchListings, searchMap, toPublic,
 } from '../services/listings.js';
 import { approveListing, PhotosUnavailableError, blockListing, blockUser, getStats, listAudit, listPending, rejectListing, retryChannelJob, unblockUser, reconcileChannelPost, ReconcileError } from '../services/moderation.js';
 import { listJobs } from '../services/channelQueue.js';
 import { approveCatalogRequest, listCatalogRequests, listMakes, listModels, rejectCatalogRequest, searchCatalog } from '../services/carCatalog.js';
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
+import { getCompanyPublic, listCompanies, listPendingCompanies, setCompanyStatus } from '../services/companies.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
 import { matchesStored, type StoredMeta } from '../services/photoIntegrity.js';
@@ -140,6 +141,18 @@ export function buildServer(bot?: Bot) {
       return { total: r.total, items: r.items.map(toPublic) };
     });
 
+    // Карта: те же фильтры, что в каталоге; только объявления с публичной точкой выдачи компании. bbox=west,south,east,north
+    pub.get('/api/listings/map', lim(120, '1 minute'), async (req) => searchMap(req.query));
+
+    pub.get('/api/companies', lim(120, '1 minute'), async (req) => {
+      const o = z.object({ city: z.string().max(40).optional(), limit: z.coerce.number().int().min(1).max(50).default(20), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
+      return listCompanies(o);
+    });
+    pub.get('/api/companies/:slug', lim(120, '1 minute'), async (req, reply) => {
+      const c = await getCompanyPublic(z.string().min(1).max(60).regex(/^[a-z0-9-]+$/).parse((req.params as any).slug));
+      return c ?? reply.code(404).send({ error: 'Не найдено' });
+    });
+
     pub.get('/api/listings/:id', async (req, reply) => {
       const l = await getListing(idOf(req));
       if (!l || !PUBLIC_STATUSES.includes(l.status)) return reply.code(404).send({ error: 'Не найдено' });
@@ -191,6 +204,12 @@ export function buildServer(bot?: Bot) {
     const reason = (req: FastifyRequest) => z.object({ reason: z.string().trim().min(3).max(500) }).parse(req.body).reason;
     const notFound = (reply: FastifyReply, msg: string) => reply.code(404).send({ error: msg });
 
+    admin.get('/api/admin/companies/pending', STAFF, async () => ({ items: await listPendingCompanies() }));
+    for (const [act, st] of [['approve', 'active'], ['hide', 'hidden']] as const)
+      admin.post(`/api/admin/companies/:id/${act}`, STAFF, async (req, reply) => {
+        const id = idOf(req);
+        return (await setCompanyStatus(id, st, adminId(req))) ? { ok: true } : reply.code(404).send({ error: 'Не найдено' });
+      });
     admin.get('/api/admin/pending', STAFF, async () => ({ items: await listPending() }));
     admin.get('/api/admin/stats', ADMIN, async () => getStats());
     admin.get('/api/admin/audit', ADMIN, async (req) => {

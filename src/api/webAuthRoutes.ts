@@ -28,6 +28,7 @@ import { emailLoginEnabled } from '../services/mailer.js';
 import { ContactError, contactPhoneOf, NotPendingError, PhoneFromBotError, registrationPending, setContactPhone } from '../services/registration.js';
 import { maskEmail } from '../services/emailLogin.js';
 import { hasPassword } from '../services/password.js';
+import { addBranch, CompanyError, deleteBranch, getOwnCompany, saveCompany, setListingBranch, updateBranch } from '../services/companies.js';
 import { createWebListing, WebListingError, WEB_MIN_PHOTOS } from '../services/webListing.js';
 import { acquireUploadSlot, deleteStaged, DRAFT_ID_RE, listDraftPhotos, readStagedThumb, StagingError, uploadStaged, type StagedPhoto } from '../services/photoStaging.js';
 import { photoStorage } from '../services/photoStorage.js';
@@ -274,6 +275,52 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     return reply.code(code).send({ ...extra, listing: row ? ownListingDto(row, PHOTO_BASE) : null, counts });
   };
   const idOf = (req: FastifyRequest) => { const n = Number.parseInt(String((req.params as any).id), 10); return Number.isSafeInteger(n) && n > 0 ? n : null; };
+
+  // ───── компания: профиль, филиалы, привязка объявлений к точкам выдачи ─────
+  const companyErr = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof CompanyError) return reply.code(e.code === 'not_found' ? 404 : e.code === 'forbidden' ? 403 : e.code === 'limit' || e.code === 'exists' ? 409 : 422).send({ error: e.code, field: e.field, message: e.message });
+    throw e;
+  };
+  app.get('/api/web/me/company', lim(60, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    return { company: await getOwnCompany(p.userId) };
+  });
+  app.put('/api/web/me/company', { ...lim(20, '1 minute'), bodyLimit: 8192 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    try { const r = await saveCompany(p.userId, req.body); return reply.code(r.created ? 201 : 200).send({ ok: true, ...r, company: await getOwnCompany(p.userId) }); } catch (e) { return companyErr(reply, e); }
+  });
+  app.post('/api/web/me/company/branches', { ...lim(30, '1 minute'), bodyLimit: 8192 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    try { const r = await addBranch(p.userId, req.body); return reply.code(201).send({ ok: true, ...r, company: await getOwnCompany(p.userId) }); } catch (e) { return companyErr(reply, e); }
+  });
+  app.put('/api/web/me/company/branches/:id', { ...lim(30, '1 minute'), bodyLimit: 8192 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req); if (id === null) return reply.code(404).send({ error: 'not_found' });
+    try { await updateBranch(p.userId, id, req.body); return { ok: true, company: await getOwnCompany(p.userId) }; } catch (e) { return companyErr(reply, e); }
+  });
+  app.delete('/api/web/me/company/branches/:id', lim(30, '1 minute'), async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req); if (id === null) return reply.code(404).send({ error: 'not_found' });
+    try { await deleteBranch(p.userId, id); return { ok: true, company: await getOwnCompany(p.userId) }; } catch (e) { return companyErr(reply, e); }
+  });
+  app.put('/api/web/me/listings/:id/branch', { ...lim(60, '1 minute'), bodyLimit: 1024 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req); if (id === null) return reply.code(404).send({ error: 'not_found' });
+    const b = (req.body as any)?.branch_id;
+    if (!(b === null || (typeof b === 'number' && Number.isSafeInteger(b) && b > 0))) return reply.code(422).send({ error: 'invalid', field: 'branch_id', message: 'Неверный филиал' });
+    try { await setListingBranch(p.userId, id, b); return { ok: true }; } catch (e) { return companyErr(reply, e); }
+  });
 
   app.post('/api/web/me/listings/:id/status', lim(60, '1 minute'), async (req, reply) => {
     if (!csrfOk(req)) return forbidden(reply);
