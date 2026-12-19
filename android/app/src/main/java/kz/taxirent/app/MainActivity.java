@@ -45,6 +45,24 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private boolean pageError, shown;
     private String failedUrl;
+    private TextView diagView;                                   // только в debug-сборке: этапы выбора файла на экране (без имён файлов и персональных данных)
+    private final java.util.ArrayDeque<String> diagLines = new java.util.ArrayDeque<>();
+    private boolean debuggable() { return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0; }
+    private void diag(String line) {
+        if (diagView == null) return;
+        diagLines.addLast(new java.text.SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new java.util.Date()) + " " + line);
+        while (diagLines.size() > 12) diagLines.removeFirst();
+        diagView.setText(android.text.TextUtils.join("\n", diagLines)); diagView.setVisibility(View.VISIBLE);
+    }
+    private void setupDiag() {
+        if (!debuggable()) return;
+        diagView = new TextView(this);
+        diagView.setTextSize(10); diagView.setTextColor(0xFFFFFFFF); diagView.setBackgroundColor(0xCC000000); diagView.setPadding(12, 8, 12, 8); diagView.setVisibility(View.GONE);
+        diagView.setOnClickListener(v -> v.setVisibility(View.GONE));   // тап — скрыть
+        android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM);
+        ((android.view.ViewGroup) findViewById(R.id.root)).addView(diagView, lp);
+        diag("диагностика включена (тап по панели — скрыть)");
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -56,6 +74,7 @@ public class MainActivity extends Activity {
         errorText = findViewById(R.id.error_text);
         ((Button) findViewById(R.id.retry)).setOnClickListener(v -> retry());
         insets();
+        setupDiag();
         backHandler();
         setupWebView();
         clearCacheOnUpdate();
@@ -109,7 +128,7 @@ public class MainActivity extends Activity {
         s.setSupportMultipleWindows(false);
         s.setSafeBrowsingEnabled(true);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.1");
+        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.2.3" + (debuggable() ? " TaxiRentDiag" : ""));
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);                      // сессия сайта (cookie) хранится в WebView и переживает перезапуск приложения
         cm.setAcceptThirdPartyCookies(web, false);
@@ -206,12 +225,13 @@ public class MainActivity extends Activity {
     // ───── выбор фото из галереи (системный выбор файлов, разрешения на хранилище не нужны) ─────
     private class Chrome extends WebChromeClient {
         @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+            diag("диалог: mode=" + (p == null ? "?" : p.getMode()) + ", accept=" + (p == null || p.getAcceptTypes() == null ? "?" : android.text.TextUtils.join(",", p.getAcceptTypes())) + (fileCallback != null ? ", прежний callback сброшен" : ""));
             if (fileCallback != null) fileCallback.onReceiveValue(null);
             fileCallback = cb;
             Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
             if (p != null && p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             try { startActivityForResult(Intent.createChooser(i, getString(R.string.pick_photo)), REQ_FILE); }
-            catch (ActivityNotFoundException e) { fileCallback = null; cb.onReceiveValue(null); Toast.makeText(MainActivity.this, R.string.no_app, Toast.LENGTH_SHORT).show(); }
+            catch (ActivityNotFoundException e) { diag("диалог: нет приложения для выбора"); fileCallback = null; cb.onReceiveValue(null); Toast.makeText(MainActivity.this, R.string.no_app, Toast.LENGTH_SHORT).show(); }
             return true;
         }
     }
@@ -219,10 +239,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         if (req != REQ_FILE) { super.onActivityResult(req, res, data); return; }
+        Uri[] uris = res == RESULT_OK ? WebChromeClient.FileChooserParams.parseResult(res, data) : null;
+        diag("результат: code=" + res + ", callback=" + (fileCallback != null) + ", uri=" + (uris == null ? "null" : uris.length));
+        if (uris != null && debuggable()) for (int i = 0; i < uris.length && i < 5; i++) probe(uris[i], i);
         if (fileCallback != null) {
-            fileCallback.onReceiveValue(res == RESULT_OK ? WebChromeClient.FileChooserParams.parseResult(res, data) : null);
+            fileCallback.onReceiveValue(uris);
             fileCallback = null;
+            diag("callback передан в WebView");
         }
+    }
+
+    /** debug: схема, тип, размер и пробное чтение (4 байта, только сигнатура) выбранного URI — имён и содержимого не показываем. */
+    private void probe(Uri u, int i) {
+        try {
+            String type = getContentResolver().getType(u); long size = -1;
+            try (android.database.Cursor c = getContentResolver().query(u, new String[]{android.provider.OpenableColumns.SIZE}, null, null, null)) { if (c != null && c.moveToFirst() && !c.isNull(0)) size = c.getLong(0); }
+            String magic = "-"; long read = 0;
+            try (java.io.InputStream in = getContentResolver().openInputStream(u)) { if (in != null) { byte[] b = new byte[4]; int n = in.read(b); read = n; StringBuilder sb = new StringBuilder(); for (int k = 0; k < Math.max(n, 0); k++) sb.append(String.format(Locale.ROOT, "%02x", b[k])); magic = sb.toString(); } }
+            diag("#" + i + ": " + u.getScheme() + ", " + type + ", " + size + " Б, чтение=" + read + " (" + magic + ")");
+        } catch (Exception e) { diag("#" + i + ": ОШИБКА чтения " + e.getClass().getSimpleName()); }
     }
 
     // ───── системные события ─────

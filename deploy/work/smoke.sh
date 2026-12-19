@@ -38,6 +38,18 @@ P="$(code -X POST -H 'Content-Type: application/json' -d '{}' "$URL/telegram/web
 echo "== Telegram (без токена в выводе)"
 bash "$HERE/check-bot.sh" | sed 's/^/  /'
 fi
-echo "== Индексация"
-curl -sI --max-time 10 "$URL/" | tr -d '\r' | grep -i '^x-robots-tag' | sed 's/^/  /' || echo "  X-Robots-Tag нет (индексация открыта)"
+echo "== Файлы сайта (иконки)"
+for f in favicon.svg favicon.ico favicon-48.png favicon-96.png favicon-192.png apple-touch-icon.png; do [ "$(code "$URL/$f")" = 200 ] && ok "/$f 200" || bad "/$f не отдаётся"; done
+echo "== Индексация (INDEX=on — основной домен открыт, INDEX=off — закрыт; по умолчанию on)"
+XR="$(curl -sI --max-time 10 "$URL/" | tr -d '\r' | grep -i '^x-robots-tag' || true)"; RB="$(curl -s --max-time 10 "$URL/robots.txt")"
+if [ "${INDEX:-on}" = on ]; then
+  [ -z "$XR" ] && ok "X-Robots-Tag нет" || bad "остался заголовок: $XR"
+  printf '%s' "$RB" | grep -q '^Allow: /' && printf '%s' "$RB" | grep -q '^Disallow: /api/' && printf '%s' "$RB" | grep -q '^Sitemap: https://taxirent.kz/sitemap.xml' && ! printf '%s' "$RB" | grep -qx 'Disallow: /' && ok "robots.txt: Allow, закрыты /api/ и /telegram/, Sitemap" || bad "robots.txt не соответствует открытой политике"
+  SM="$(curl -s --max-time 15 -D /tmp/.sm.h "$URL/sitemap.xml")"; grep -qi '^content-type: application/xml' /tmp/.sm.h && printf '%s' "$SM" | grep -q '<urlset' && ok "sitemap.xml: XML, $(printf '%s' "$SM" | grep -o '/car/?id=' | wc -l) объявлений" || bad "sitemap.xml не отдаётся как XML"; rm -f /tmp/.sm.h
+  printf '%s' "$SM" | grep -q '/account/\|/place/\|/api/' && bad "в sitemap попали служебные адреса" || ok "в sitemap нет служебных адресов"
+  [ "$(curl -s "$URL/account/" | grep -c 'name="robots" content="noindex')" -ge 1 ] && ok "/account/ — noindex" || bad "/account/ без noindex"
+else
+  [ -n "$XR" ] && ok "X-Robots-Tag: noindex (закрыто)" || bad "заголовка noindex нет, а домен должен быть закрыт"
+  printf '%s' "$RB" | grep -qx 'Disallow: /' && ok "robots.txt: Disallow: /" || bad "robots.txt не закрывает сайт"
+fi
 echo; [ "$FAIL" = 0 ] && echo "ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ" || echo "ЕСТЬ ОШИБКИ"; exit "$FAIL"

@@ -29,6 +29,25 @@ const uuid = () => {
   return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
 };
 
+// ───── диагностика загрузки фото (только при ?diag=1 или в debug-сборке приложения; без имён файлов, токенов и персональных данных) ─────
+const DIAG = /[?&]diag=1\b/.test(location.search) || /TaxiRentDiag/.test(navigator.userAgent);
+const NOSHRINK = /[?&]noshrink=1\b/.test(location.search);
+let diagBox = null; const diagLines = [];
+function dg(msg) {
+  if (!DIAG) return;
+  try {
+    if (!diagBox) { diagBox = h('pre', { class: 'pl-diag', style: 'position:fixed;left:0;right:0;top:0;z-index:99999;margin:0;padding:6px 8px;font:11px/1.35 monospace;background:#000c;color:#fff;max-height:40vh;overflow:auto;white-space:pre-wrap', onclick: () => { diagBox.hidden = true; } }); document.body.append(diagBox); }
+    diagLines.push(new Date().toTimeString().slice(0, 8) + ' ' + msg); if (diagLines.length > 30) diagLines.shift();
+    diagBox.hidden = false; diagBox.textContent = diagLines.join('\n'); diagBox.scrollTop = diagBox.scrollHeight;
+  } catch { /* диагностика не должна ломать страницу */ }
+}
+if (DIAG) {
+  window.addEventListener('error', (e) => dg('JS-ошибка: ' + (e.message || '?')));
+  window.addEventListener('unhandledrejection', (e) => dg('необработанный reject: ' + String((e.reason && e.reason.message) || e.reason).slice(0, 120)));
+  dg('диагностика: ' + (NOSHRINK ? 'без сжатия, ' : '') + 'WebView/браузер: ' + (navigator.userAgent.match(/Chrome\/[\d.]+/) || ['?'])[0]);
+}
+const fdesc = (f) => `${f.type || 'тип?'} ${f.size} Б`;
+
 // ───── сеть ─────
 const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Accept: 'application/json' };
 async function raw(method, path, o = {}) {
@@ -136,26 +155,32 @@ const maxPhotos = () => (S.info && S.info.max_photos) || 3;
 let photosBox = null, addBtn = null, fileIn = null;
 
 async function shrink(file) {
+  if (NOSHRINK) { dg('сжатие пропущено (noshrink=1)'); return file; }
   if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size <= 1.5 * 1024 * 1024) return file;       // сервер сам проверит формат; маленькие файлы не трогаем
   try {
-    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    dg('сжатие: createImageBitmap…'); const t0 = Date.now(); const slow = setTimeout(() => dg('сжатие: уже >8 с, возможно зависло'), 8000);
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); dg(`сжатие: bitmap ${bmp.width}x${bmp.height} за ${Date.now() - t0} мс`);
     const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
     const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); if (bmp.close) bmp.close();
     const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.86));
+    clearTimeout(slow); dg(`сжатие: готово ${b ? b.size : 'null'} Б за ${Date.now() - t0} мс`);
     return b && b.size < file.size ? b : file;
-  } catch { return file; }                                                                                  // не получилось уменьшить — отправляем как есть
+  } catch (err) { dg('сжатие: ошибка ' + (err && err.name) + ', отправляем как есть'); return file; }                                                                                  // не получилось уменьшить — отправляем как есть
 }
 const PHOTO_MSG = { 413: 'Фото слишком большое (не более 10 МБ)', 415: 'Нужна фотография JPEG, PNG или WebP', 422: 'Не удалось обработать это фото', 429: 'Слишком много загрузок. Попробуйте позже', 503: 'Загрузка сейчас недоступна. Попробуйте позже' };
 
 async function uploadOne(e, gen) {
   e.state = 'up'; e.msg = ''; drawPhotos();
+  dg('загрузка: старт, ' + fdesc(e.file));
   const blob = await shrink(e.file);
   if (gen !== S.gen || e.gone) return;                                                                      // аккаунт сменился или фото удалили, пока оно сжималось
   if (blob.size > MAX_BYTES) { e.state = 'err'; e.msg = PHOTO_MSG[413]; return drawPhotos(); }
   for (let attempt = 0; attempt < 8; attempt++) {
     if (gen !== S.gen || e.gone) return;
+    dg(`POST staged-photos: ${blob.size} Б, попытка ${attempt + 1}`);
     const r = await call('POST', `/api/web/me/staged-photos?draft=${S.draft}`, { body: blob, type: blob.type || 'image/jpeg' });
+    dg(`ответ: ${r.net ? 'нет связи/блок запроса' : r.status}${r.data && r.data.error ? ' ' + r.data.error : ''}`);
     if (gen !== S.gen) return;                                                                              // ответ пришёл уже в другом аккаунте: ничего не трогаем
     if (r.status === 201 || r.status === 200) {
       const id = r.data && r.data.photo && r.data.photo.id;
@@ -183,7 +208,9 @@ async function pump() {
   finally { if (S.pumping === gen) S.pumping = 0; if (gen === S.gen && S.photos.some((p) => p.state === 'queued')) pump(); }
 }
 function addFiles(list) {
+  dg(`выбор: файлов ${list ? list.length : 'null'}${list && list[0] ? ', первый ' + fdesc(list[0]) : ''}`);
   const room = maxPhotos() - S.photos.length; const files = [...list];
+  if (DIAG) files.slice(0, 3).forEach((f, i) => f.slice(0, 4).arrayBuffer().then((b) => dg(`чтение #${i}: ок, сигнатура ${[...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('')}`), (err) => dg(`чтение #${i}: ОШИБКА ${err && err.name}`)));
   if (!files.length) return;
   if (files.length > room) toast(room > 0 ? `Можно добавить ещё ${room} фото` : `Не более ${maxPhotos()} фотографий`, 'error');
   for (const f of files.slice(0, Math.max(0, room))) S.photos.push({ tmp: uuid(), state: 'queued', file: f, name: f.name, preview: URL.createObjectURL(f), id: 0, msg: '' });
@@ -227,8 +254,9 @@ function drawPhotos() {
 function stepPhotos() {
   photosBox = h('ul', { class: 'pl-photos', 'aria-label': 'Загруженные фото' });
   fileIn = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, class: 'sr', id: 'pl-file', tabindex: '-1' });
-  fileIn.addEventListener('change', () => { addFiles(fileIn.files); fileIn.value = ''; });
-  addBtn = h('button', { class: 'btn btn-dark pl-add', type: 'button', onclick: () => fileIn.click() }, h('span', {}, 'Добавить фото'));
+  fileIn.addEventListener('change', () => { dg('input change'); addFiles(fileIn.files); fileIn.value = ''; });
+  fileIn.addEventListener('cancel', () => dg('input cancel (диалог закрыт без выбора)'));
+  addBtn = h('button', { class: 'btn btn-dark pl-add', type: 'button', onclick: () => { dg('кнопка «Добавить фото»: открываем диалог'); fileIn.click(); } }, h('span', {}, 'Добавить фото'));
   const out = h('div', { class: 'pl-step' }, h('h2', { id: 'pl-h', tabindex: '-1' }, 'Фотографии'),
     h('p', { class: 'cab-help' }, `От 1 до ${maxPhotos()} фото. Первое фото — главное: его видят в каталоге и в канале. Загружено: `, h('b', { id: 'pl-count' }, '')),
     photosBox, fileIn, addBtn, errBox('photo_ids'),

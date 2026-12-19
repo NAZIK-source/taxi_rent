@@ -80,7 +80,7 @@ async function main() {
   const uid = Number((await q(`SELECT user_id FROM auth_identities WHERE provider='email' AND provider_uid=$1`, [email]))[0].user_id);
   const d0 = '00000000-0000-4000-8000-000000000001'; const ids: number[] = [];
   for (const f of [f1, f2]) ids.push((await uploadStaged(uid, d0, readFileSync(f))).photo.id);
-  const lid = (await createWebListing(uid, { draft_id: d0, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, mileage_unlimited: true, photo_ids: ids, contact_phone: '+7 701 555 12 34' })).id;
+  const lid = (await createWebListing(uid, { draft_id: d0, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, mileage_unlimited: true, photo_ids: ids, contact_phone: '+7 701 555 12 34', accept_terms: true })).id;
   await q(`UPDATE listings SET status='rented' WHERE id=$1`, [lid]);
   const orig = (await q('SELECT id FROM photos WHERE listing_id=$1 ORDER BY position, id', [lid])).map((r: any) => Number(r.id));
   await page.goto(base + '/account/'); await page.waitForSelector('.cab-card');

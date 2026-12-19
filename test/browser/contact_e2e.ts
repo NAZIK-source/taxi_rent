@@ -2,6 +2,9 @@
 // Внешние переходы перехватываются: tel: и wa.me/t.me не открываются по-настоящему, звонков и сообщений нет, сеть не используется.
 // БД — только тестовая (*_test). Запуск:  PLAYWRIGHT_CORE=/путь/к/node_modules/playwright-core  CHROME=/usr/bin/google-chrome  NODE_ENV=test npx tsx test/browser/contact_e2e.ts
 import '../env.js';
+
+/** WhatsApp-ссылка теперь с готовым текстом (?text=…, содержит «TaxiRent»); остальные ссылки — точное совпадение. */
+const same = (u: string, e: string) => u === e || (e.startsWith('https://wa.me/') && u.startsWith(e + '?text=') && /TaxiRent/.test(decodeURIComponent(u.slice(e.length + 6))));
 import http from 'node:http';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -86,8 +89,8 @@ async function main() {
       const before = await events(full);
       const t = await open(ctx, full);
       await press(t.page, kind); await sleep(700);
-      ok(`${kind}: ровно один переход на ${kind === 'call' ? 'tel:' : new URL(expect).host}`, t.nav.length === 1 && t.nav[0] === expect, JSON.stringify(t.nav));
-      if (kind !== 'call') ok(`${kind}: к внешнему адресу один запрос (заглушка)`, t.external.length === 1 && t.external[0] === expect, JSON.stringify(t.external));
+      ok(`${kind}: ровно один переход на ${kind === 'call' ? 'tel:' : new URL(expect).host}`, t.nav.length === 1 && same(t.nav[0], expect), JSON.stringify(t.nav));
+      if (kind !== 'call') ok(`${kind}: к внешнему адресу один запрос (заглушка)`, t.external.length === 1 && same(t.external[0], expect), JSON.stringify(t.external));
       ok(`${kind}: window.open не вызывался`, (await t.page.evaluate(() => (window as any).__opens).catch(() => 0)) === 0);
       ok(`${kind}: одно событие contact_events`, (await events(full)) === before + 1);
       if (kind === 'call') {
@@ -121,7 +124,7 @@ async function main() {
       ok(`ошибка ${name}: нет телефона/username в странице и консоли`, !leaks(await t.page.content()) && !leaks(t.logs.join('\n')));
       await t.page.unroute('**/api/listings/*/contact');
       await t.page.click(sel); await sleep(700);
-      ok(`ошибка ${name}: повторное нажатие после восстановления работает (один переход)`, t.nav.length === 1 && t.nav[0] === `https://wa.me/${DIG}`);
+      ok(`ошибка ${name}: повторное нажатие после восстановления работает (один переход)`, t.nav.length === 1 && same(t.nav[0], `https://wa.me/${DIG}`));
       ok(`ошибка ${name}: при новом нажатии прежнее сообщение убрано`, (await t.page.locator('.cerr').count().catch(() => 0)) === 0);
       await t.page.close();
     }

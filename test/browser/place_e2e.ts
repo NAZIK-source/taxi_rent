@@ -102,7 +102,7 @@ async function main() {
     process.env.WEB_LISTINGS_ENABLED = '1';
     await page.goto(base + '/account/'); await page.waitForSelector('.cab-head, .acc-empty');
     ok('в кабинете при включённой функции есть «Разместить на сайте»', /Разместить на сайте/.test(await text(page, '#account')));
-    await page.goto(base + '/place/'); await page.waitForSelector('.pl-wrap');
+    await page.goto(base + '/place/' + (process.env.DIAG ? '?diag=1' : '')); await page.waitForSelector('.pl-wrap');
 
     console.log('-- шаг 1: фото');
     ok('шаг 1 из 5, форма открыта', /Шаг 1 из 5/.test(await step()), await step()); ok('нет горизонтального скролла', await noOverflow(page)); await S('1-photos-empty');
@@ -111,6 +111,7 @@ async function main() {
     ok('не-фото отклонено с понятным текстом, фото в списке помечено ошибкой', /Нужна фотография|Не удалось|прочитать/.test(await text(page, '.pl-photo.bad')), await text(page, '.pl-photo.bad'));
     await page.click('.pl-photo.bad .pl-del'); await page.waitForFunction(() => !document.querySelector('.pl-photo'));
     await page.setInputFiles('#pl-file', [f1, big, f3]); await page.waitForFunction(() => document.querySelectorAll('.pl-photo[data-state="ok"]').length === 3, null, { timeout: 60000 });
+    if (process.env.DIAG) { const d = await page.textContent('.pl-diag'); ok('диагностика: этапы выбор → чтение → сжатие → POST → ответ 201 на экране', /выбор: файлов 3/.test(d) && /чтение #0: ок/.test(d) && /сжатие: готово/.test(d) && /POST staged-photos/.test(d) && /ответ: 201/.test(d) && !/@|\.jpg|\.png/.test(d), d); }
     ok('3 фото загружены, кнопка «Добавить» скрыта', (await page.$$('.pl-photo')).length === 3 && (await page.isHidden('.pl-add')));
     ok('первое — «Главное»', (await text(page, '.pl-photo:first-child')).includes('Главное'));
     ok('большое фото уменьшено перед отправкой (на сервере ≤ 2400 px)', (await q<{ width: number }>('SELECT width FROM photo_staging WHERE user_id=$1 ORDER BY id', [uid])).every((r) => r.width <= 2400));
