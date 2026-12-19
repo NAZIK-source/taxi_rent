@@ -125,7 +125,7 @@ export async function retryChannelJob(listingId: number, actorId: number): Promi
   });
 }
 
-export class ReconcileError extends Error { constructor(public readonly code: 'no_guard' | 'bad_message', m: string) { super(m); } }
+export class ReconcileError extends Error { constructor(public readonly code: 'no_guard' | 'bad_message' | 'busy', m: string) { super(m); } }
 
 /**
  * Ручная сверка после неопределённой отправки в канал (администратор смотрит канал):
@@ -134,6 +134,9 @@ export class ReconcileError extends Error { constructor(public readonly code: 'n
  */
 export async function reconcileChannelPost(listingId: number, actorId: number, a: { action: 'posted'; messageId?: number; chatId?: number } | { action: 'not_posted' }): Promise<void> {
   await withTx(async (tx) => {
+    // Та же блокировка, что держит syncChannel на время отправки (727275): пока отправка идёт, снимать защиту нельзя — иначе пост появится, а защита/запись разойдутся.
+    // Блокировка свободна — значит активной отправки нет (в том числе процесс мог упасть: тогда сверка законна). Ждать не будем: сразу «занято».
+    if (!(await tx.query('SELECT pg_try_advisory_xact_lock($1, $2) AS ok', [727275, listingId])).rows[0].ok) throw new ReconcileError('busy', 'Сейчас идёт отправка в канал. Подождите её окончания и повторите сверку');
     const g = (await tx.query('SELECT * FROM channel_send_guard WHERE listing_id=$1 FOR UPDATE', [listingId])).rows[0];
     if (!g) throw new ReconcileError('no_guard', 'Нет неопределённой отправки для этого объявления');
     if (a.action === 'posted') {

@@ -207,6 +207,23 @@ async function main() {
     await processChannelJobs(f.api); await processChannelJobs(f.api);
     ok('в канал отправлено одно фото-сообщение, не текст', f.calls.filter((c) => c.method === 'sendPhoto').length === 1 && f.calls.filter((c) => c.method === 'sendMessage').length === 0);
     await page.goto(base + '/account/'); await page.waitForSelector('.cab-card'); ok('в кабинете объявление видно', (await page.$$('.cab-card')).length === 1);
+    console.log('-- 401 → обновление сессии, а за ним уже другой аккаунт: операция формы под ним не выполняется');
+    { const emailC = `placec${++emailN}${label}@example.com`;
+      const cc = await browser.newContext(); const pc = await cc.newPage(); await pc.goto(base + '/account/'); await pc.waitForSelector('.acc-empty .btn-y'); await signup(pc, emailC, '8 702 888 99 00');
+      await pc.waitForSelector('.acc-prof, .cab-head', { timeout: 15000 }); const cookiesC = await cc.cookies(); await cc.close();
+      const uidC = (await q<{ user_id: number }>(`SELECT user_id FROM auth_identities WHERE provider='email' AND provider_uid=$1`, [emailC]))[0].user_id;
+      await page.goto(base + '/place/'); await page.waitForSelector('.pl-wrap'); const aBefore = await cnt('SELECT count(*)::int n FROM photo_staging WHERE user_id=$1', [uid]);
+      let swapped = false;
+      await page.route('**/api/web/me/staged-photos?*', async (r: any) => {
+        if (r.request().method() !== 'POST' || swapped) return r.continue();
+        swapped = true; await ctx.clearCookies(); await ctx.addCookies(cookiesC);                         // в другой вкладке вошли под C; первый запрос получает 401
+        await r.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"unauthorized"}' });
+      });
+      await page.setInputFiles('#pl-file', [f1]); await sleep(4000);
+      ok('401 → refresh прошёл под другим аккаунтом, но фото в нём не появилось', (await cnt('SELECT count(*)::int n FROM photo_staging WHERE user_id=$1', [uidC])) === 0);
+      ok('аккаунт A тоже не получил этот файл', (await cnt('SELECT count(*)::int n FROM photo_staging WHERE user_id=$1', [uid])) === aBefore);
+      ok('страница не показывает чужое фото как загруженное', (await page.$$('.pl-photo[data-state="ok"]')).length === 0);
+      await page.unroute('**/api/web/me/staged-photos?*'); }
     console.log('-- смена аккаунта во время загрузки: чужие фото и черновик не попадают в нового пользователя');
     await page.goto(base + '/place/'); await page.waitForSelector('.pl-wrap');
     await page.setInputFiles('#pl-file', [f4]); await page.waitForSelector('.pl-photo[data-state="ok"]'); await next(); await page.waitForSelector('#f-make');

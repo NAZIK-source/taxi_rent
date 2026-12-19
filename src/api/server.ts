@@ -214,7 +214,7 @@ export function buildServer(bot?: Bot) {
         await reconcileChannelPost(idOf(req), adminId(req), b.action === 'posted' ? { action: 'posted', messageId: b.message_id, chatId: b.chat_id } : { action: 'not_posted' });
         return { ok: true };
       } catch (e) {
-        if (e instanceof ReconcileError) return reply.code(e.code === 'no_guard' ? 404 : 422).send({ error: e.code, message: e.message });
+        if (e instanceof ReconcileError) return reply.code(e.code === 'no_guard' ? 404 : e.code === 'busy' ? 409 : 422).send({ error: e.code, message: e.message });
         throw e;
       }
     });

@@ -173,8 +173,8 @@ test('P7: ручной повтор упавшей задачи канала н�
 class Browser {
   jar = new Map<string, string>(); addr = `10.78.0.${(ownerN++ % 250) + 1}`;
   cookieHeader(path = '') { return [...this.jar.entries()].filter(([k]) => !(k === 'tr_rt' || k.startsWith('tr_pc_')) || path.startsWith('/api/web/auth')).map(([k, v]) => `${k}=${v}`).join('; '); }
-  async call(method: string, url: string, payload?: any) {
-    const headers: Record<string, string> = { origin: ORIGIN, 'x-requested-with': 'taxirent-web', 'sec-fetch-site': 'same-origin' };
+  async call(method: string, url: string, payload?: any, extra: Record<string, string> = {}) {
+    const headers: Record<string, string> = { origin: ORIGIN, 'x-requested-with': 'taxirent-web', 'sec-fetch-site': 'same-origin', ...extra };
     const ck = this.cookieHeader(url); if (ck) headers.cookie = ck;
     const r = await app.inject({ method: method as any, url, headers, payload: method === 'GET' ? undefined : (payload ?? {}), remoteAddress: this.addr });
     for (const c of ([] as string[]).concat(r.headers['set-cookie'] ?? [])) { const [kv] = c.split(';'); const i = kv.indexOf('='); const k = kv.slice(0, i), v = kv.slice(i + 1); if (v === '') this.jar.delete(k); else this.jar.set(k, v); }
@@ -337,4 +337,53 @@ test('U7: админ-API: список показывает needs_reconcile, ret
   assert.equal((await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/reconcile`, headers: A, payload: { action: 'not_posted' } })).statusCode, 200);
   assert.equal((await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/reconcile`, headers: A, payload: { action: 'not_posted' } })).statusCode, 404, 'повторная сверка');
   assert.equal((await processChannelJobs(f.api)).done, 1);
+});
+
+// ───── финальное ревью: привязка операций формы к аккаунту ─────
+test('A1: X-Place-Key: операции формы под другим аккаунтом не выполняются (загрузка, список, удаление, смена телефона, создание); с верным ключом и без ключа работают', async () => {
+  const a = await emailUser('+7 700 123 45 67'); const b = await emailUser('+7 701 000 00 02');
+  const keyA = (await a.br.call('GET', '/api/web/me/listing-form')).json().draft_key as string, keyB = (await b.br.call('GET', '/api/web/me/listing-form')).json().draft_key as string;
+  assert.notEqual(keyA, keyB);
+  const d = uuid(1000); const WRONG = { 'x-place-key': keyB }, RIGHT = { 'x-place-key': keyA };                  // страница считала, что работает под B, а сессия (cookie) уже A
+  const up = (img0: Buffer, h: Record<string, string>) => a.br.call('POST', `/api/web/me/staged-photos?draft=${d}`, img0, { 'content-type': 'image/jpeg', ...h });
+  const staged = async () => Number((await q('SELECT count(*)::int n FROM photo_staging WHERE user_id=$1', [a.uid]))[0].n);
+  const bad = await up(await img(1010), WRONG); assert.equal(bad.statusCode, 409); assert.equal(bad.json().error, 'account_changed'); assert.equal(await staged(), 0, 'файл не принят и не записан');
+  const good = await up(await img(1011), RIGHT); assert.equal(good.statusCode, 201, good.body); const pid = good.json().photo.id;
+  assert.equal((await up(await img(1012), {})).statusCode, 201, 'без заголовка (приложения/скрипты) — как раньше');
+  assert.equal((await a.br.call('GET', `/api/web/me/staged-photos?draft=${d}`, undefined, WRONG)).statusCode, 409);
+  assert.equal((await a.br.call('GET', `/api/web/me/staged-photos?draft=${d}`, undefined, RIGHT)).statusCode, 200);
+  assert.equal((await a.br.call('DELETE', `/api/web/me/staged-photos/${pid}?draft=${d}`, undefined, WRONG)).statusCode, 409); assert.equal(await staged(), 2, 'фото не удалено');
+  assert.equal((await a.br.call('PUT', '/api/web/me/contact-phone', { phone: '8 702 111 22 33' }, WRONG)).statusCode, 409);
+  assert.equal((await a.br.call('GET', '/api/web/me/listing-form')).json().contact_phone, '+77001234567', 'телефон не изменён');
+  assert.equal((await a.br.call('PUT', '/api/web/me/contact-phone', { phone: '8 702 111 22 33' }, RIGHT)).json().contact_phone, '+77021112233');
+  const ids = (await a.br.call('GET', `/api/web/me/staged-photos?draft=${d}`)).json().photos.map((x: any) => x.id);
+  const lb = { ...body(d, ids), contact_phone: '+7 702 111 22 33' };
+  assert.equal((await a.br.call('POST', '/api/web/me/listings', lb, WRONG)).statusCode, 409); assert.equal(Number((await q('SELECT count(*)::int n FROM listings WHERE owner_id=$1', [a.uid]))[0].n), 0, 'объявление не создано');
+  assert.equal((await a.br.call('POST', '/api/web/me/listings', lb, RIGHT)).statusCode, 201);
+  assert.equal((await a.br.call('DELETE', `/api/web/me/staged-photos/${pid}?draft=${d}`, undefined, { 'x-place-key': 'zzzz' })).statusCode, 409, 'мусорный ключ тоже отказ');
+});
+
+// ───── финальное ревью: reconcile и активная отправка ─────
+test('R1: сверка во время активной отправки запрещена (busy) и ничего не меняет; после завершения отправки защиты нет; без живой отправки (упавший процесс) сверка разрешена', async () => {
+  const { id } = await listingWithPhotos(1, 500);
+  let release!: () => void; const gate = new Promise<void>((r) => { release = r; }); let entered!: () => void; const inSend = new Promise<void>((r) => { entered = r; });
+  const f = fakeApi();
+  const slowApi = new Proxy(f.api, { get: (t: any, m: string) => (m === 'sendPhoto' ? async (...a: any[]) => { entered(); await gate; return t.sendPhoto(...a); } : t[m]) });
+  const run = processChannelJobs(slowApi); await inSend;
+  assert.equal((await guardOf(id)).state, 'sending');
+  for (const act of [{ action: 'not_posted' }, { action: 'posted', messageId: 777, chatId: -1001234 }] as const) {
+    await assert.rejects(() => reconcileChannelPost(id, admin.user.id, act as any), (e: any) => e instanceof ReconcileError && e.code === 'busy', JSON.stringify(act));
+  }
+  const viaApi = await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/reconcile`, headers: admin.headers, payload: { action: 'not_posted' } });
+  assert.equal(viaApi.statusCode, 409); assert.equal(viaApi.json().error, 'busy');
+  assert.ok(await guardOf(id), 'защита на месте'); assert.equal((await posts(id)).length, 0);
+  release(); assert.equal((await run).done, 1);
+  assert.equal(sendsOf(f), 1, 'одна отправка'); assert.equal((await posts(id)).length, 1); assert.equal(await guardOf(id), undefined);
+  assert.equal(Number((await posts(id))[0].message_id) !== 777, true, 'ручной message_id не подменил настоящий');
+  await assert.rejects(() => reconcileChannelPost(id, admin.user.id, { action: 'not_posted' }), (e: any) => e instanceof ReconcileError && e.code === 'no_guard');
+  assert.equal(sendsOf(f), 1);
+  // упавший процесс: строка sending есть, блокировки нет — сверка законна
+  const { id: id2 } = await listingWithPhotos(1, 510); await q('DELETE FROM channel_jobs'); await q(`INSERT INTO channel_send_guard (listing_id, state) VALUES ($1,'sending')`, [id2]);
+  await reconcileChannelPost(id2, admin.user.id, { action: 'not_posted' }); assert.equal(await guardOf(id2), undefined);
+  assert.equal((await processChannelJobs(f.api)).done, 1); assert.equal(sendsOf(f), 2);
 });

@@ -332,6 +332,11 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   // Загрузка — сырые байты изображения (Content-Type image/jpeg|png|webp), без multipart: размер ограничен до чтения тела.
   app.addContentTypeParser(['image/jpeg', 'image/png', 'image/webp'], { parseAs: 'buffer', bodyLimit: PHOTO_MAX_INPUT_BYTES + 1024 }, (_req, body, done) => done(null, body));
   const stagedDto = (p: StagedPhoto) => ({ id: Number(p.id), url: `/api/web/me/staged-photos/${Number(p.id)}`, width: p.width, height: p.height, bytes: p.bytes, expires_at: p.expires_at });
+  // Привязка операции формы к аккаунту: страница шлёт X-Place-Key (ключ аккаунта, выданный listing-form). Если сессия за время запроса/обновления токена
+  // оказалась ДРУГОЙ (вход в другой вкладке), операция не выполняется. Заголовка нет (приложения, скрипты) — проверки нет.
+  const placeKeyOf = (userId: number) => createHash('sha256').update('place-draft:' + userId).digest('hex').slice(0, 16);
+  const wrongAccount = (req: FastifyRequest, userId: number) => { const k = req.headers['x-place-key']; return typeof k === 'string' && k !== placeKeyOf(userId); };
+  const accountChanged = (reply: FastifyReply) => reply.code(409).send({ error: 'account_changed', message: 'Аккаунт изменился. Обновите страницу' });
   const draftOf = (req: FastifyRequest) => { const d = String((req.query as any)?.draft ?? ''); return DRAFT_ID_RE.test(d) ? d : null; };
   const STAGING_HTTP: Record<string, [number, string]> = {
     disabled: [503, 'Загрузка фото через сайт сейчас недоступна'], draft_full: [409, 'Уже загружено максимальное число фотографий'],
@@ -355,7 +360,9 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
       return reply.code(code).send({ error, message });
     };
     if (!csrfOk(req)) return forbidden(reply);
-    if (!(await cookieUser(req))) return reply.code(401).send(UNAUTH);
+    const who = await cookieUser(req);
+    if (!who) return reply.code(401).send(UNAUTH);
+    if (wrongAccount(req, who.userId)) return early(409, 'account_changed', 'Аккаунт изменился. Обновите страницу');
     if (!config.webListingsEnabled || !photoStorage()) return early(503, 'disabled', 'Загрузка фото через сайт сейчас недоступна');
     const p = await cookieUser(req);
     const slot = p ? acquireUploadSlot(p.userId) : 'busy';
@@ -372,6 +379,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     try {
       const p = await cookieUser(req);
       if (!p) return reply.code(401).send(UNAUTH);
+      if (wrongAccount(req, p.userId)) return accountChanged(reply);
       const draft = draftOf(req);
       if (!draft) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
       if (!Buffer.isBuffer(req.body)) return stagingFail(reply, 'format');
@@ -389,6 +397,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
   app.get('/api/web/me/staged-photos', lim(120, '1 minute'), async (req, reply) => {
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);
+    if (wrongAccount(req, p.userId)) return accountChanged(reply);
     const draft = draftOf(req);
     if (!draft) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
     return { photos: (await listDraftPhotos(p.userId, draft)).map(stagedDto) };
@@ -405,6 +414,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (!csrfOk(req)) return forbidden(reply);
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);
+    if (wrongAccount(req, p.userId)) return accountChanged(reply);
     const id = idOf(req);
     const draft = draftOf(req);
     if (!draft) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
@@ -420,12 +430,13 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const phone = await contactPhoneOf(p.userId);
     const botPhone = (await q<{ phone: string | null }>('SELECT phone FROM users WHERE id=$1', [p.userId]))[0]?.phone ?? null;
     return { enabled: webListingsOn(), min_photos: WEB_MIN_PHOTOS, max_photos: photoLimit({ ownerId: p.userId }), contact_phone: phone, phone_editable: !botPhone, registration_pending: await registrationPending(p.userId),
-      draft_key: createHash('sha256').update('place-draft:' + p.userId).digest('hex').slice(0, 16) };   // ключ локального черновика в браузере: у разных аккаунтов на одном устройстве черновики не смешиваются
+      draft_key: placeKeyOf(p.userId) };   // ключ локального черновика в браузере: у разных аккаунтов на одном устройстве черновики не смешиваются
   });
   app.put('/api/web/me/contact-phone', lim(20, '1 minute'), async (req, reply) => {
     if (!csrfOk(req)) return forbidden(reply);
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);
+    if (wrongAccount(req, p.userId)) return accountChanged(reply);
     try { return { ok: true, contact_phone: await setContactPhone(p.userId, (req.body as any)?.phone) }; }
     catch (e) {
       if (e instanceof ContactError) return reply.code(422).send({ error: 'invalid', field: 'phone', message: e.message });
@@ -443,6 +454,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (!csrfOk(req)) return forbidden(reply);
     const p = await cookieUser(req);                                        // владелец — только пользователь из сессии; owner_id из тела не принимается
     if (!p) return reply.code(401).send(UNAUTH);
+    if (wrongAccount(req, p.userId)) return accountChanged(reply);
     try {
       const r = await createWebListing(p.userId, req.body);
       if (r.created && opts.bot) notifyAdmins(opts.bot.api, r.id).catch((e) => console.error('web.notifyAdmins', e?.name ?? 'error'));

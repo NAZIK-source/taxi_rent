@@ -28,18 +28,25 @@ const uuid = () => {
 // ───── сеть ─────
 const HDR = { 'X-Requested-With': 'taxirent-web', Accept: 'application/json' };
 async function raw(method, path, o = {}) {
-  const headers = { ...HDR, ...(o.json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(o.type ? { 'Content-Type': o.type } : {}) };
+  const headers = { ...HDR, ...(o.key ? { 'X-Place-Key': o.key } : {}), ...(o.json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(o.type ? { 'Content-Type': o.type } : {}) };
   try {
     const res = await fetch(path, { method, headers, credentials: 'same-origin', cache: 'no-store', body: o.json !== undefined ? JSON.stringify(o.json) : o.body });
     let data = null; try { data = await res.json(); } catch { /* пусто */ }
     return { net: false, status: res.status, data, retry: Number(res.headers.get('Retry-After')) || 0 };
   } catch { return { net: true, status: 0, data: null, retry: 0 }; }
 }
-/** Запрос с одним обновлением сессии при 401. */
-async function call(method, path, o) {
-  let r = await raw(method, path, o);
-  if (r.status === 401 && await refreshOnce()) r = await raw(method, path, o);
+/** Запрос с одним обновлением сессии при 401. Каждый запрос формы несёт ключ аккаунта (X-Place-Key): если после обновления сессии (или вообще) за запросом
+ *  оказался другой аккаунт — сервер отвечает 409 account_changed и ничего не выполняет; повтор после обновления не делается, если страница уже сменила аккаунт. */
+async function call(method, path, o = {}) {
+  const gen = S.gen, key = (S.info && S.info.draft_key) || '';
+  const opts = key ? { ...o, key } : o;
+  let r = await raw(method, path, opts);
+  if (r.status === 401 && await refreshOnce()) {
+    if (gen !== S.gen) return { net: false, status: 0, data: null, retry: 0, stale: true };
+    r = await raw(method, path, opts);
+  }
   if (r.status === 401) checkSession(true);
+  if (r.status === 409 && r.data && r.data.error === 'account_changed') checkSession(true);              // страница узнает о новом аккаунте и перестроится
   return r;
 }
 
