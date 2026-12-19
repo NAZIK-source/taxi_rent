@@ -67,6 +67,12 @@
 - Перед включением: добавить nginx-location из `deploy/work/nginx/staged-photos.location.example` (client_max_body_size).
 - Браузерный тест: `test/browser/place_e2e.ts` (не входит в npm test).
 
+### Исправления ревью 20d88b5
+
+- Форма `/place/`: удаление фото во время загрузки не оставляет серверной копии; очередь загрузок, сохранение черновика и ответы привязаны к «поколению» аккаунта — при смене аккаунта чужие фото/черновик в новую форму не попадают.
+- Пробег обязателен и выбирается явно: `mileage_limit_km` (1–5000 км/сутки) ИЛИ `mileage_unlimited: true` в `POST /api/web/me/listings` (иначе 422); показывается в предпросмотре.
+- Публикация в канал: перед отправкой нового поста ставится защита (миграция 017, `channel_send_guard`). Однозначный отказ Telegram (4xx) защиту снимает; обрыв сети/таймаут/5xx/падение процесса оставляют её: задача уходит в `failed` с `UNCERTAIN:`, автоповторов нет. Ручная сверка по каналу: `POST /api/admin/channel-jobs/:id/reconcile` `{action:'posted', message_id, chat_id?}` (пост найден — фиксируем его, далее только правка) или `{action:'not_posted'}` (публикуется ровно один раз). Обычный `retry` при активной защите — 409. В `GET /api/admin/channel-jobs` есть `needs_reconcile`. Откат: `db/rollback/017_down.sql`.
+
 ## Миграции авторизации (этап 1.1)
 `004_auth_roles_identities`, `005_auth_sessions`, `006_auth_challenges` — только добавляют таблицы/триггеры; `users`, `telegram_accounts`, `api_tokens` не меняются.
 Откат (на копии БД, затем при необходимости на боевой после бэкапа): `for n in 006 005 004; do psql -v ON_ERROR_STOP=1 -1 -f db/rollback/${n}_down.sql "$DATABASE_URL"; done`.

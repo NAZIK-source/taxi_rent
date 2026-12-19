@@ -5,14 +5,14 @@ import http from 'node:http';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Api, GrammyError } from 'grammy';
+import { Api, GrammyError, HttpError } from 'grammy';
 import sharp from 'sharp';
 import { pool, q } from '../src/db.js';
 import { config } from '../src/config.js';
 import { buildServer } from '../src/api/server.js';
 import { setMailTransportForTests } from '../src/services/mailer.js';
 import { upsertTelegramUser } from '../src/services/listings.js';
-import { approveListing, retryChannelJob } from '../src/services/moderation.js';
+import { approveListing, reconcileChannelPost, ReconcileError, retryChannelJob } from '../src/services/moderation.js';
 import { enqueueChannelSync, processChannelJobs } from '../src/services/channelQueue.js';
 import { syncChannel } from '../src/services/channel.js';
 import { uploadStaged } from '../src/services/photoStaging.js';
@@ -32,7 +32,7 @@ const ORIGIN = 'https://taxirent.test';
 const files = (dir = root): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
 const img = (c: number, w = 640, h = 480) => sharp({ create: { width: w, height: h, channels: 3, background: { r: c % 256, g: (c * 7) % 256, b: (c * 13) % 256 } } }).jpeg().toBuffer();
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, photo_ids: ids, contact_phone: '+7 700 123 45 67', ...o });
+const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, mileage_unlimited: true, photo_ids: ids, contact_phone: '+7 700 123 45 67', ...o });
 let admin: any, ownerN = 0;
 
 /** Пользователь с контактным номером аккаунта (как после регистрации на сайте), без Telegram. */
@@ -53,7 +53,7 @@ const posts = (id: number) => q('SELECT * FROM channel_posts WHERE listing_id=$1
 const tgErr = (code: number, desc: string) => new GrammyError(desc, { ok: false, error_code: code, description: desc, parameters: {} } as any, 'sendPhoto', {});
 
 before(async () => { await resetDb(); admin = await makeAdmin(); });
-beforeEach(async () => { await q('DELETE FROM channel_jobs'); await q('DELETE FROM channel_posts'); await q('DELETE FROM auth_throttle'); });
+beforeEach(async () => { await q('DELETE FROM channel_jobs'); await q('DELETE FROM channel_posts'); await q('DELETE FROM channel_send_guard'); await q('DELETE FROM auth_throttle'); });
 after(async () => { await app.close(); await pool.end(); rmSync(root, { recursive: true, force: true }); });
 
 const rawBytes = async (file: any): Promise<Buffer> => { const raw = await file.toRaw(); if (raw instanceof Uint8Array) return Buffer.from(raw); const ch: Buffer[] = []; for await (const c of raw) ch.push(Buffer.from(c)); return Buffer.concat(ch); };
@@ -87,14 +87,15 @@ test('P2: без дублей: повторное одобрение/поста�
   assert.equal((await posts(id)).length, 1);
 });
 
-test('P3: сбой Telegram при публикации (502): поста нет, задача повторяется; после успеха — ровно один пост', async () => {
+test('P3: однозначный отказ Telegram (429/400) — поста нет, защита снята, повтор безопасен; после успеха — ровно один пост', async () => {
   const { id } = await listingWithPhotos(1, 300);
-  const f = fakeApi(); f.state.fail = () => tgErr(502, 'Bad Gateway');
+  const f = fakeApi(); f.state.fail = () => tgErr(429, 'Too Many Requests: retry after 1');
   assert.equal((await processChannelJobs(f.api)).retry, 1);
   assert.equal((await posts(id)).length, 0);
+  assert.equal(Number((await q('SELECT count(*)::int n FROM channel_send_guard'))[0].n), 0, 'отказ однозначный — защита снята');
   f.state.fail = null; await q('UPDATE channel_jobs SET next_attempt_at=now() WHERE listing_id=$1', [id]);
   assert.equal((await processChannelJobs(f.api)).done, 1);
-  assert.equal(f.calls.filter((c) => c.method === 'sendPhoto' && !(c.args[1] === undefined)).length, 2, 'две попытки отправки');
+  assert.equal(f.calls.filter((c) => c.method === 'sendPhoto').length, 2, 'две попытки отправки');
   assert.equal((await posts(id)).length, 1);
 });
 
@@ -231,4 +232,109 @@ test('P10: функция выключена: форма сообщает enable
     assert.equal((await u.br.call('GET', '/api/web/me/listing-form')).json().enabled, false);
     assert.equal((await u.br.call('GET', '/api/web/me/profile')).json().web_listings, false);
   } finally { process.env.WEB_LISTINGS_ENABLED = '1'; }
+});
+
+// ───── замечание ревью 2: пробег ─────
+test('M1: пробег — явный выбор: без выбора/оба значения/некорректный лимит → 422; лимит и «без ограничений» сохраняются как выбрано', async () => {
+  const u = await emailUser('+7 700 123 45 67');
+  const mk = async (n: number) => { const d = uuid(900 + n); return { d, ids: [(await uploadStaged(u.uid, d, await img(90 + n))).photo.id] }; };
+  const post = (d: string, ids: number[], o: object) => u.br.call('POST', '/api/web/me/listings', { ...body(d, ids), mileage_unlimited: undefined, ...o });
+  const a = await mk(1);
+  for (const [name, o] of [['без выбора', {}], ['unlimited=false без лимита', { mileage_unlimited: false }], ['оба значения', { mileage_unlimited: true, mileage_limit_km: 300 }],
+    ['лимит 0', { mileage_limit_km: 0 }], ['лимит 5001', { mileage_limit_km: 5001 }], ['лимит дробный', { mileage_limit_km: 10.5 }], ['лимит строкой', { mileage_limit_km: '300' }], ['лимит null', { mileage_limit_km: null }]] as const) {
+    const r = await post(a.d, a.ids, o as any); assert.equal(r.statusCode, 422, `${name}: ${r.body}`); assert.match(String(r.json().field), /^mileage_/, name);
+  }
+  assert.equal(Number((await q('SELECT count(*)::int n FROM listings WHERE owner_id=$1', [u.uid]))[0].n), 0, 'ничего не создано');
+  const ok = await post(a.d, a.ids, { mileage_limit_km: 300 }); assert.equal(ok.statusCode, 201, ok.body);
+  assert.equal((await q('SELECT mileage_limit_km FROM listings WHERE owner_id=$1', [u.uid]))[0].mileage_limit_km, 300);
+  assert.equal((await post(a.d, a.ids, { mileage_limit_km: 300 })).statusCode, 200, 'повтор идемпотентен');
+  const b = await mk(2); const un = await post(b.d, b.ids, { mileage_unlimited: true }); assert.equal(un.statusCode, 201, un.body);
+  const rows = await q<{ mileage_limit_km: number | null; id: number }>('SELECT id, mileage_limit_km FROM listings WHERE owner_id=$1 ORDER BY id', [u.uid]);
+  assert.deepEqual(rows.map((r) => r.mileage_limit_km), [300, null], '«без ограничений» = NULL, лимит = число');
+  const { listingCaption } = await import('../src/services/channel.js');
+  const { getListing } = await import('../src/services/listings.js');
+  assert.match(listingCaption(await getListing(rows[0].id), { forChannel: true }), /Пробег: до 300 км\/сутки/);
+  assert.match(listingCaption(await getListing(rows[1].id), { forChannel: true }), /Пробег без ограничений/);
+});
+
+// ───── замечание ревью 3: неопределённый исход отправки в Telegram ─────
+const netErr = () => new HttpError('Network request for \'sendPhoto\' failed!', new Error('ECONNRESET'));
+const sendsOf = (f: ReturnType<typeof fakeApi>) => f.calls.filter((c) => c.method === 'sendPhoto' || c.method === 'sendMessage').length;
+const guardOf = async (id: number) => (await q('SELECT * FROM channel_send_guard WHERE listing_id=$1', [id]))[0];
+
+for (const [name, mk] of [['обрыв сети', netErr], ['502 после отправки', () => tgErr(502, 'Bad Gateway')], ['504', () => tgErr(504, 'Gateway Timeout')]] as const) {
+  test(`U1: ${name}: исход неизвестен → задача failed (не retry), защита стоит, второй отправки нет ни повтором, ни новой версией, ни ручным retry`, async () => {
+    const { id } = await listingWithPhotos(1, 400 + name.length);
+    const f = fakeApi(); f.state.fail = mk;
+    assert.deepEqual(await processChannelJobs(f.api), { done: 0, requeued: 0, retry: 0, failed: 1 });
+    const j = (await q('SELECT status, last_error FROM channel_jobs WHERE listing_id=$1', [id]))[0];
+    assert.equal(j.status, 'failed'); assert.match(j.last_error, /^UNCERTAIN:/);
+    assert.equal((await guardOf(id)).state, 'uncertain'); assert.equal((await posts(id)).length, 0); assert.equal(sendsOf(f), 1);
+    f.state.fail = null;
+    await processChannelJobs(f.api); await enqueueChannelSync(id); await processChannelJobs(f.api); await approveListing(id, admin.user.id).catch(() => {});
+    await processChannelJobs(f.api); await syncChannel(f.api, id).catch(() => {});
+    assert.equal(sendsOf(f), 1, 'повторных отправок вслепую нет');
+    assert.equal(await retryChannelJob(id, admin.user.id), false, 'ручной retry не обходит защиту');
+    const lj = (await q<any>(`SELECT needs_reconcile FROM (SELECT g.listing_id IS NOT NULL AS needs_reconcile, j.listing_id FROM channel_jobs j LEFT JOIN channel_send_guard g ON g.listing_id=j.listing_id) x WHERE listing_id=$1`, [id]))[0];
+    assert.equal(lj.needs_reconcile, true);
+  });
+}
+
+test('U2: падение процесса между отправкой и записью (в защите осталась строка sending) → автоповтор запрещён', async () => {
+  const { id } = await listingWithPhotos(1, 420);
+  await q(`INSERT INTO channel_send_guard (listing_id, state) VALUES ($1,'sending')`, [id]);          // след оборвавшейся попытки
+  const f = fakeApi(); await processChannelJobs(f.api);
+  assert.equal(sendsOf(f), 0); assert.equal((await q('SELECT status FROM channel_jobs WHERE listing_id=$1', [id]))[0].status, 'failed');
+});
+
+test('U3: однозначный отказ (400) снимает защиту: пост не создан, ручной retry публикует ровно один раз', async () => {
+  const { id } = await listingWithPhotos(1, 430);
+  const f = fakeApi(); f.state.fail = () => tgErr(400, 'Bad Request: wrong file');
+  assert.equal((await processChannelJobs(f.api)).failed, 1); assert.equal(await guardOf(id), undefined);
+  f.state.fail = null; assert.equal(await retryChannelJob(id, admin.user.id), true);
+  assert.equal((await processChannelJobs(f.api)).done, 1); assert.equal(sendsOf(f), 2); assert.equal((await posts(id)).length, 1); assert.equal(await guardOf(id), undefined);
+});
+
+test('U4: успешная публикация защиту снимает (после неё правки идут как edit)', async () => {
+  const { id } = await listingWithPhotos(1, 440);
+  const f = fakeApi(); assert.equal((await processChannelJobs(f.api)).done, 1);
+  assert.equal(await guardOf(id), undefined); await enqueueChannelSync(id); await processChannelJobs(f.api);
+  assert.equal(sendsOf(f), 1);
+});
+
+test('U5: сверка «поста нет» → защита снята, ровно одна новая публикация; в аудите есть запись', async () => {
+  const { id } = await listingWithPhotos(1, 450);
+  const f = fakeApi(); f.state.fail = netErr; await processChannelJobs(f.api); f.state.fail = null;
+  await reconcileChannelPost(id, admin.user.id, { action: 'not_posted' });
+  assert.equal(await guardOf(id), undefined);
+  assert.equal((await processChannelJobs(f.api)).done, 1); assert.equal(sendsOf(f), 2); assert.equal((await posts(id)).length, 1);
+  await enqueueChannelSync(id); await processChannelJobs(f.api); assert.equal(sendsOf(f), 2, 'дальше только правка');
+  const a = (await q(`SELECT details FROM audit_log WHERE action='reconcile_channel_post' AND entity_id=$1`, [id]))[0]; assert.equal(a.details.action, 'not_posted');
+});
+
+test('U6: сверка «пост есть» (message_id из канала) → пост фиксируется, новой отправки нет, далее только правка этого поста', async () => {
+  const { id } = await listingWithPhotos(1, 460);
+  const f = fakeApi(); f.state.fail = netErr; await processChannelJobs(f.api); f.state.fail = null;
+  await assert.rejects(() => reconcileChannelPost(id, admin.user.id, { action: 'posted' }), (e: any) => e instanceof ReconcileError && e.code === 'bad_message');
+  assert.ok(await guardOf(id), 'без message_id защита не снимается');
+  await reconcileChannelPost(id, admin.user.id, { action: 'posted', messageId: 555, chatId: -1001234 });
+  assert.equal(Number((await posts(id))[0].message_id), 555); assert.equal(await guardOf(id), undefined);
+  assert.equal((await processChannelJobs(f.api)).done, 1);
+  assert.equal(sendsOf(f), 1, 'второго поста нет'); assert.ok(f.calls.some((c) => c.method.startsWith('edit') && c.args[1] === 555), 'правится найденный пост');
+  await assert.rejects(() => reconcileChannelPost(id, admin.user.id, { action: 'not_posted' }), (e: any) => e instanceof ReconcileError && e.code === 'no_guard');
+});
+
+test('U7: админ-API: список показывает needs_reconcile, retry → 409, reconcile работает, без прав 403', async () => {
+  const { id } = await listingWithPhotos(1, 470);
+  const f = fakeApi(); f.state.fail = netErr; await processChannelJobs(f.api); f.state.fail = null;
+  const A = admin.headers;
+  const list = (await app.inject({ method: 'GET', url: '/api/admin/channel-jobs?status=failed', headers: A })).json().items.find((x: any) => Number(x.listing_id) === id);
+  assert.equal(list.needs_reconcile, true); assert.match(list.last_error, /UNCERTAIN/);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/retry`, headers: A })).statusCode, 409);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/reconcile`, payload: { action: 'not_posted' } })).statusCode, 401);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/reconcile`, headers: A, payload: { action: 'posted' } })).statusCode, 422);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/reconcile`, headers: A, payload: { action: 'bogus' } })).statusCode >= 400, true);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/reconcile`, headers: A, payload: { action: 'not_posted' } })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/admin/channel-jobs/${id}/reconcile`, headers: A, payload: { action: 'not_posted' } })).statusCode, 404, 'повторная сверка');
+  assert.equal((await processChannelJobs(f.api)).done, 1);
 });

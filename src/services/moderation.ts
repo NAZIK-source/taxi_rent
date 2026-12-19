@@ -118,10 +118,37 @@ export async function retryChannelJob(listingId: number, actorId: number): Promi
   return withTx(async (tx) => {
     const r = (await tx.query(
       `UPDATE channel_jobs SET status='pending', attempts=0, next_attempt_at=now(), last_error=NULL, version=version+1, updated_at=now()
-       WHERE listing_id=$1 AND status='failed' RETURNING listing_id`, [listingId])).rows[0];
+       WHERE listing_id=$1 AND status='failed' AND NOT EXISTS (SELECT 1 FROM channel_send_guard g WHERE g.listing_id=$1) RETURNING listing_id`, [listingId])).rows[0];
     if (!r) return false;
     await audit(tx, actorId, 'retry_channel_job', 'listing', listingId);
     return true;
+  });
+}
+
+export class ReconcileError extends Error { constructor(public readonly code: 'no_guard' | 'bad_message', m: string) { super(m); } }
+
+/**
+ * Ручная сверка после неопределённой отправки в канал (администратор смотрит канал):
+ *  posted     — пост в канале есть: фиксируем его (message_id) и снимаем защиту; дальше синхронизация только РЕДАКТИРУЕТ этот пост;
+ *  not_posted — поста нет: снимаем защиту и ставим задачу заново, будет ровно одна новая публикация.
+ */
+export async function reconcileChannelPost(listingId: number, actorId: number, a: { action: 'posted'; messageId?: number; chatId?: number } | { action: 'not_posted' }): Promise<void> {
+  await withTx(async (tx) => {
+    const g = (await tx.query('SELECT * FROM channel_send_guard WHERE listing_id=$1 FOR UPDATE', [listingId])).rows[0];
+    if (!g) throw new ReconcileError('no_guard', 'Нет неопределённой отправки для этого объявления');
+    if (a.action === 'posted') {
+      const mid = a.messageId ?? (g.message_id ? Number(g.message_id) : 0), cid = a.chatId ?? (g.chat_id ? Number(g.chat_id) : 0);
+      if (!Number.isInteger(mid) || mid <= 0 || !Number.isInteger(cid) || cid === 0) throw new ReconcileError('bad_message', 'Укажите message_id (и chat_id) найденного поста');
+      const hasPhoto = Number((await tx.query('SELECT count(*)::int n FROM photos WHERE listing_id=$1', [listingId])).rows[0].n) > 0;
+      await tx.query(
+        `INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (listing_id) DO UPDATE SET chat_id=$2, message_id=$3, has_photo=$4, posted_at=now()`, [listingId, cid, mid, hasPhoto]);
+    }
+    await tx.query('DELETE FROM channel_send_guard WHERE listing_id=$1', [listingId]);
+    await tx.query(
+      `INSERT INTO channel_jobs (listing_id) VALUES ($1)
+       ON CONFLICT (listing_id) DO UPDATE SET version = channel_jobs.version + 1, status='pending', attempts=0, next_attempt_at=now(), last_error=NULL, updated_at=now()`, [listingId]);
+    await audit(tx, actorId, 'reconcile_channel_post', 'listing', listingId, { action: a.action, ...(a.action === 'posted' ? { messageId: a.messageId ?? g.message_id ?? null } : {}) });
   });
 }
 

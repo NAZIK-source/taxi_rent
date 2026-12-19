@@ -26,7 +26,7 @@ before(async () => {
   owner = await upsertTelegramUser({ id: 910001, username: 'q_owner', name: 'Q' });
   admin = await makeAdmin();
 });
-beforeEach(async () => { await q('DELETE FROM channel_jobs'); await q('DELETE FROM channel_posts'); });
+beforeEach(async () => { await q('DELETE FROM channel_jobs'); await q('DELETE FROM channel_posts'); await q('DELETE FROM channel_send_guard'); });
 after(async () => { await pool.end(); });
 
 test('публикация: один пост; повторная синхронизация редактирует, а не дублирует', async () => {
@@ -50,9 +50,11 @@ test('параллельные воркеры не публикуют пост �
   assert.equal(calls.filter((c) => c.method.startsWith('send')).length, 1);
 });
 
-test('временная ошибка (5xx/сеть) → retry с backoff, затем успех', async () => {
+test('временная ошибка (5xx/сеть) при ПРАВКЕ существующего поста → retry с backoff, затем успех', async () => {
   const id = await makeActive();
-  const { api, calls, state } = fakeApi();
+  const { api, state } = fakeApi();
+  await enqueueChannelSync(id);
+  assert.equal((await processChannelJobs(api)).done, 1);                       // пост опубликован
   await enqueueChannelSync(id);
   state.fail = () => tgErr(502, 'Bad Gateway');
   assert.equal((await processChannelJobs(api)).retry, 1);
@@ -189,8 +191,8 @@ test('ПОСТОЯННАЯ ошибка устаревшей версии не �
   assert.equal(calls.filter((c) => c.method.startsWith('send')).length, 1);
 });
 
-test('ВРЕМЕННАЯ ошибка (502/429) устаревшей версии не загоняет свежую в backoff', async () => {
-  for (const [code, desc, params] of [[502, 'Bad Gateway', {}], [429, 'Too Many Requests: retry after 600', { retry_after: 600 }]] as const) {
+test('ВРЕМЕННАЯ ошибка (429) устаревшей версии не загоняет свежую в backoff', async () => {
+  for (const [code, desc, params] of [[429, 'Too Many Requests: retry after 600', { retry_after: 600 }]] as const) {
     await q('DELETE FROM channel_jobs'); await q('DELETE FROM channel_posts');
     const id = await makeActive({ model: 'race' + code });
     const { api } = fakeApi();

@@ -64,6 +64,13 @@ async function main() {
   const noOverflow = (p: any) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
   const cnt = async (sql: string, a: any[] = []) => Number((await q(sql, a))[0].n);
   let emailN = 0;
+  async function signup(page: any, email: string, phone: string) {
+    await q('DELETE FROM auth_throttle');
+    await page.click('.acc-empty .btn-y'); await page.waitForSelector('.modal'); await page.click('[data-login-email]');
+    await page.fill('#em-in', email); await page.click('.em-form .btn-y'); await page.waitForSelector('#em-code'); await page.fill('#em-code', codeOf(email));
+    await page.click('.modal .btn-y:has-text("Создать аккаунт")'); await page.click('[data-skip-password]'); await page.waitForSelector('#reg-phone');
+    await page.fill('#reg-phone', phone); await page.click('.modal-lock .btn-y'); await page.waitForSelector('.pl-wrap, .acc-empty:not(:has(.btn-y)), .acc-prof', { timeout: 15000 }).catch(() => {});
+  }
 
   for (const [label, vp, mobile] of [['phone', { width: 390, height: 844 }, true], ['desktop', { width: 1280, height: 900 }, false]] as const) {
     console.log(`== ${label}`);
@@ -84,10 +91,7 @@ async function main() {
 
     console.log('-- вход по почте и контакт');
     const email = `place${++emailN}${label}@example.com`;
-    await page.click('.acc-empty .btn-y'); await page.waitForSelector('.modal'); await page.click('[data-login-email]');
-    await page.fill('#em-in', email); await page.click('.em-form .btn-y'); await page.waitForSelector('#em-code'); await page.fill('#em-code', codeOf(email));
-    await page.click('.modal .btn-y:has-text("Создать аккаунт")'); await page.click('[data-skip-password]'); await page.waitForSelector('#reg-phone');
-    await page.fill('#reg-phone', '8 700 123 45 67'); await page.click('.modal-lock .btn-y'); await page.waitForSelector('.pl-wrap, .acc-empty', { timeout: 15000 }).catch(() => {});
+    await signup(page, email, '8 700 123 45 67');
     const uid = (await q<{ user_id: number }>(`SELECT user_id FROM auth_identities WHERE provider='email' AND provider_uid=$1`, [email]))[0].user_id;
 
     process.env.WEB_LISTINGS_ENABLED = '0'; await page.goto(base + '/place/'); await page.waitForSelector('.acc-empty');
@@ -116,6 +120,23 @@ async function main() {
     ok('«Сделать главным» ставит выбранное фото первым', idsAfter[0] === idsBefore[2] && idsAfter[1] === idsBefore[0] && (await text(page, '.pl-photo:first-child')).includes('Главное'));
     await page.click('.pl-photo:nth-child(2) .pl-del'); await page.waitForFunction(() => document.querySelectorAll('.pl-photo').length === 2);
     ok('удаление: на сервере 2 непотраченных фото', (await cnt('SELECT count(*)::int n FROM photo_staging WHERE user_id=$1', [uid])) === 2);
+    console.log('-- удаление фото во время загрузки');
+    const stagedN = () => cnt('SELECT count(*)::int n FROM photo_staging WHERE user_id=$1 AND claimed_at IS NULL', [uid]);
+    const before = await stagedN();
+    const slow = async (r: any) => { if (r.request().method() !== 'POST') return r.continue(); const resp = await r.fetch(); await sleep(2500); await r.fulfill({ response: resp }); };   // запрос уходит сразу, медленным делаем ответ сервера
+    await page.route('**/api/web/me/staged-photos?*', slow);
+    await page.setInputFiles('#pl-file', [f4]); await page.waitForSelector('.pl-photo[data-state="up"]');
+    await page.click('.pl-photo[data-state="up"] .pl-del'); await sleep(100);
+    ok('карточка исчезла сразу, главное фото не потеряно', (await page.$$('.pl-photo')).length === 2);
+    await sleep(4500);
+    ok('серверная копия удалённой во время загрузки фото не осталась', (await stagedN()) === before, `было ${before}, стало ${await stagedN()}`);
+    ok('счётчик не ушёл в минус, снова можно добавить фото', (await text(page, '#pl-count')).startsWith('2 из') && !(await page.isHidden('.pl-add')));
+    await page.setInputFiles('#pl-file', [f4]); await page.waitForSelector('.pl-photo[data-state="up"]');
+    await page.reload(); await page.waitForSelector('.pl-photo'); await sleep(4000); await page.unroute('**/api/web/me/staged-photos?*', slow);
+    ok('обновление страницы во время загрузки не ломает форму (фото не больше лимита)', (await page.$$('.pl-photo')).length <= 3);
+    await page.reload(); await page.waitForSelector('.pl-photo'); await page.waitForFunction(() => document.querySelectorAll('.pl-photo[data-state="ok"]').length >= 2);
+    while ((await page.$$('.pl-photo')).length > 2) { await page.click('.pl-photo:last-child .pl-del'); await page.waitForTimeout(500); }
+    ok('после очистки остались только нужные 2 фото', (await page.$$('.pl-photo')).length === 2 && (await stagedN()) === before, `${await stagedN()} vs ${before}`);
     await page.setInputFiles('#pl-file', [f2]); await page.waitForFunction(() => document.querySelectorAll('.pl-photo[data-state="ok"]').length === 3, null, { timeout: 30000 });
     const order = await page.$$eval('.pl-photo img', (els: any[]) => els.map((e) => e.getAttribute('src')));
 
@@ -137,13 +158,20 @@ async function main() {
     console.log('-- шаг 3: условия');
     await next(); await page.waitForSelector('#f-price_day'); ok('шаг 3 из 5', /Шаг 3 из 5/.test(await step()));
     await next(); ok('без цены: ошибка', /хотя бы одну цену/.test(await text(page, '.pl-wrap')));
-    await page.fill('#f-price_day', '25000'); ok('цена форматируется с пробелами', (await page.inputValue('#f-price_day')) === '25 000');
+    await page.fill('#f-price_day', '25000'); await next(); ok('без выбора пробега: ошибка и переход не произошёл', /Выберите: без ограничений/.test(await text(page, '.pl-wrap')) && /Шаг 3/.test(await step()));
+    ok('по умолчанию пробег не выбран', (await page.$$('.pl-chips[data-f="mileage"] [aria-pressed="true"]')).length === 0 && (await page.isHidden('#f-mileage_km')));
+    await page.click('.pl-chip[data-v="limit"]'); ok('«Есть лимит» показывает поле км/сутки', !(await page.isHidden('#f-mileage_km')));
+    await next(); ok('лимит без значения: ошибка', /от 1 до 5000/.test(await text(page, '.pl-wrap')));
+    await page.fill('#f-mileage_km', '0'); await next(); ok('лимит 0: ошибка', /от 1 до 5000/.test(await text(page, '.pl-wrap')));
+    await page.fill('#f-mileage_km', '99999'); await next(); ok('лимит 99999: ошибка', /от 1 до 5000/.test(await text(page, '.pl-wrap')));
+    await page.fill('#f-mileage_km', '300'); await page.click('.pl-chip[data-v="unlimited"]'); await page.click('.pl-chip[data-v="limit"]'); ok('значение лимита не теряется при переключении', (await page.inputValue('#f-mileage_km')) === '300');
+    ok('цена форматируется с пробелами', (await page.inputValue('#f-price_day')) === '25 000');
     await page.fill('#f-deposit', '50000'); await page.click('.pl-chip[data-v="yandex_go"]'); await page.click('.pl-chip[data-v="indrive"]');
     await page.check('#f-no_downpayment'); await page.check('#f-delivery'); await page.fill('#f-description', 'Чистая машина, газ+бензин'); await S('4-terms');
     ok('нет горизонтального скролла', await noOverflow(page));
     console.log('-- автосохранение: поля формы');
     await sleep(600); await page.reload(); await page.waitForSelector('.pl-wrap'); await page.waitForSelector('#f-price_day');
-    ok('шаг и значения восстановлены после обновления', /Шаг 3/.test(await step()) && (await page.inputValue('#f-price_day')) === '25 000' && (await page.inputValue('#f-description')) === 'Чистая машина, газ+бензин' && (await page.getAttribute('.pl-chip[data-v="indrive"]', 'aria-pressed')) === 'true' && await page.isChecked('#f-delivery'));
+    ok('шаг и значения восстановлены после обновления', /Шаг 3/.test(await step()) && (await page.inputValue('#f-price_day')) === '25 000' && (await page.inputValue('#f-mileage_km')) === '300' && (await page.getAttribute('.pl-chip[data-v="limit"]', 'aria-pressed')) === 'true' && (await page.inputValue('#f-description')) === 'Чистая машина, газ+бензин' && (await page.getAttribute('.pl-chip[data-v="indrive"]', 'aria-pressed')) === 'true' && await page.isChecked('#f-delivery'));
 
     console.log('-- шаг 4: телефон');
     await next(); await page.waitForSelector('.pl-phone'); ok('шаг 4 из 5, показан номер аккаунта', /Шаг 4 из 5/.test(await step()) && /\+7 700 123 45 67/.test(await text(page, '.pl-phone')), await text(page, '.pl-phone'));
@@ -156,6 +184,7 @@ async function main() {
 
     console.log('-- шаг 5: предпросмотр и отправка');
     const prev = await text(page, '.pl-prev');
+    ok('предпросмотр: пробег «до 300 км в сутки»', /Пробег: до 300 км в сутки/.test(prev), prev);
     ok('предпросмотр: марка, модель, год, цена, залог, телефон', /Toyota Camry, 2021/.test(prev) && /25\s000/.test(prev) && /50\s000/.test(prev) && /\+7 701 222 33 44/.test(prev), prev);
     ok('в предпросмотре главное фото и остальные', !!(await page.$('.pl-prev-img img')) && (await page.$$('.pl-strip img')).length === 2); ok('нет «null/undefined»', !BAD_TEXT.test(prev));
     ok('нет горизонтального скролла', await noOverflow(page)); await S('6-preview');
@@ -167,6 +196,7 @@ async function main() {
     ok('повторная отправка (двойной клик): создано ровно одно объявление на модерации', (await cnt('SELECT count(*)::int n FROM listings')) === 1 && (await cnt(`SELECT count(*)::int n FROM listings WHERE status='pending'`)) === 1);
     ok('экран «отправлено на модерацию»', /отправлено на модерацию/.test(await text(page, '.pl-done'))); await S('7-done');
     const lst = (await q<any>('SELECT id, contact_phone, owner_id FROM listings'))[0];
+    ok('в базе лимит пробега 300', (await q<any>('SELECT mileage_limit_km m FROM listings'))[0].m === 300);
     ok('владелец — пользователь сессии, номер — подтверждённый', lst.owner_id === uid && lst.contact_phone === '+77012223344');
     const photos = await q<any>('SELECT position, width, storage_key FROM photos WHERE listing_id=$1 ORDER BY position', [lst.id]);
     ok('3 фото, порядок как выбрал пользователь', photos.length === 3 && photos.map((p: any) => p.position).join() === '0,1,2');
@@ -177,7 +207,29 @@ async function main() {
     await processChannelJobs(f.api); await processChannelJobs(f.api);
     ok('в канал отправлено одно фото-сообщение, не текст', f.calls.filter((c) => c.method === 'sendPhoto').length === 1 && f.calls.filter((c) => c.method === 'sendMessage').length === 0);
     await page.goto(base + '/account/'); await page.waitForSelector('.cab-card'); ok('в кабинете объявление видно', (await page.$$('.cab-card')).length === 1);
-    ok('ошибок JS нет', errs.length === 0, errs.join(' | ')); await ctx.close();
+    console.log('-- смена аккаунта во время загрузки: чужие фото и черновик не попадают в нового пользователя');
+    await page.goto(base + '/place/'); await page.waitForSelector('.pl-wrap');
+    await page.setInputFiles('#pl-file', [f4]); await page.waitForSelector('.pl-photo[data-state="ok"]'); await next(); await page.waitForSelector('#f-make');
+    await page.fill('#f-make', 'Secretmake'); await sleep(700);
+    await page.click('.pl-back'); await page.waitForSelector('#pl-file', { state: 'attached' });
+    await page.route('**/api/web/me/staged-photos?*', async (r: any) => { if (r.request().method() !== 'POST') return r.continue(); const resp = await r.fetch(); await sleep(5000); await r.fulfill({ response: resp }); });
+    await page.setInputFiles('#pl-file', [f1]); await page.waitForSelector('.pl-photo[data-state="up"]');
+    const emailB = `placeb${++emailN}${label}@example.com`;
+    { const cb = await browser.newContext(); const pb = await cb.newPage(); await pb.goto(base + '/account/'); await pb.waitForSelector('.acc-empty .btn-y'); await signup(pb, emailB, '8 701 555 66 77'); await pb.waitForSelector('.acc-prof, .cab-head', { timeout: 15000 }); await cb.close(); }   // аккаунт B уже зарегистрирован
+    const page2 = await ctx.newPage(); await ctx.clearCookies(); await page2.goto(base + '/account/'); await page2.waitForSelector('.acc-empty .btn-y');
+    await q('DELETE FROM auth_throttle'); await page2.click('.acc-empty .btn-y'); await page2.waitForSelector('.modal'); await page2.click('[data-login-email]');
+    await page2.fill('#em-in', emailB); await page2.click('.em-form .btn-y'); await page2.waitForSelector('#em-code'); await page2.fill('#em-code', codeOf(emailB)); await page2.waitForSelector('.acc-prof, .cab-head', { timeout: 15000 });
+    const uidB = (await q<{ user_id: number }>(`SELECT user_id FROM auth_identities WHERE provider='email' AND provider_uid=$1`, [emailB]))[0].user_id;
+    await page.waitForFunction(() => document.querySelectorAll('.pl-photo').length === 0 && /Шаг 1/.test(document.querySelector('.pl-stepn')?.textContent || ''), null, { timeout: 20000 }).catch(() => {});
+    const stepTxt = (await page.$('.pl-stepn')) ? await step() : 'нет формы: ' + (await text(page, '#place')).slice(0, 120);
+    ok('страница перешла к форме нового аккаунта: чужих фото нет, шаг 1', (await page.$$('.pl-photo')).length === 0 && /Шаг 1/.test(stepTxt), stepTxt);
+    await sleep(6000);
+    ok('запоздавшая загрузка прежнего аккаунта не появилась в форме нового', (await page.$$('.pl-photo')).length === 0);
+    ok('у нового аккаунта нет загруженных фото на сервере', (await cnt('SELECT count(*)::int n FROM photo_staging WHERE user_id=$1', [uidB])) === 0);
+    const keys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('tr_place_v1:')).map((k) => [k, localStorage.getItem(k)]));
+    const info = await page.evaluate(() => fetch('/api/web/me/listing-form', { headers: { 'X-Requested-With': 'taxirent-web' } }).then((r) => r.json()));
+    ok('черновик прежнего аккаунта не записан под ключ нового', !keys.some(([k, v]: any) => k.endsWith(info.draft_key) && /Secretmake/.test(v)), JSON.stringify(keys).slice(0, 200));
+    ok('ошибок JS нет', errs.length === 0, errs.join(' | ')); await page2.close(); await ctx.close();
   }
   console.log(`\nИтого: ok=${pass} FAIL=${fail}`);
   await browser.close(); await api.close(); web.close(); await pool.end();

@@ -59,7 +59,7 @@ async function emailUser(phone: string | null = '+7 700 123 45 67') {
   const uid = (await q(`SELECT user_id FROM auth_identities WHERE provider='email' AND provider_uid=$1`, [email]))[0].user_id as number;
   return { br, uid };
 }
-const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, photo_ids: ids, contact_phone: '+7 700 123 45 67', ...o });
+const body = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, make: 'toyota', model: 'camry', year: 2021, price_day: 25000, deposit: 50000, mileage_unlimited: true, photo_ids: ids, contact_phone: '+7 700 123 45 67', ...o });
 const stage = async (u: { br: Browser }, draft: string, n: number, seed = 0) => {
   const ids: number[] = [];
   for (let i = 0; i < n; i++) { const r = await u.br.upload(draft, await img(seed + i * 40 + 10)); assert.equal(r.statusCode, 201, r.body); ids.push(r.json().photo.id); }

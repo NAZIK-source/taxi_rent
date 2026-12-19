@@ -1,7 +1,7 @@
 import { GrammyError, type Api } from 'grammy';
 import { pool, q } from '../db.js';
 import { config } from '../config.js';
-import { syncChannel } from './channel.js';
+import { ChannelUncertainError, syncChannel } from './channel.js';
 
 export const MAX_ATTEMPTS = 8;
 const STALE_LOCK_MIN = 5;
@@ -45,6 +45,7 @@ export async function claimJob(): Promise<Job | null> {
 }
 
 export function classifyError(e: unknown): { permanent: boolean; retryAfterSec?: number; message: string } {
+  if (e instanceof ChannelUncertainError) return { permanent: true, message: `UNCERTAIN: ${e.message}` };       // автоповтор запрещён: ручная сверка
   if (e instanceof GrammyError) {
     const msg = `${e.error_code} ${e.description}`;
     if (e.error_code === 429) return { permanent: false, retryAfterSec: (e.parameters?.retry_after ?? 30) + 1, message: msg };
@@ -132,8 +133,10 @@ export async function queueStats() {
 }
 export async function listJobs(status?: string, limit = 100) {
   return q(
-    `SELECT listing_id, status, attempts, last_error, next_attempt_at, last_success_at, updated_at FROM channel_jobs
-     WHERE ($1::text IS NULL OR status = $1::job_status) ORDER BY updated_at DESC LIMIT $2`,
+    `SELECT j.listing_id, j.status, j.attempts, j.last_error, j.next_attempt_at, j.last_success_at, j.updated_at,
+            g.listing_id IS NOT NULL AS needs_reconcile, g.message_id AS guard_message_id
+     FROM channel_jobs j LEFT JOIN channel_send_guard g ON g.listing_id = j.listing_id
+     WHERE ($1::text IS NULL OR j.status = $1::job_status) ORDER BY j.updated_at DESC LIMIT $2`,
     [status ?? null, limit],
   );
 }

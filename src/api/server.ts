@@ -6,11 +6,11 @@ import rateLimit from '@fastify/rate-limit';
 import { z, ZodError } from 'zod';
 import { webhookCallback, type Bot } from 'grammy';
 import { config } from '../config.js';
-import { pool } from '../db.js';
+import { pool, q } from '../db.js';
 import {
   createVisit, getContactLink, getListing, getMeta, getPhoto, PUBLIC_STATUSES, recordView, searchListings, toPublic,
 } from '../services/listings.js';
-import { approveListing, PhotosUnavailableError, blockListing, blockUser, getStats, listAudit, listPending, rejectListing, retryChannelJob, unblockUser } from '../services/moderation.js';
+import { approveListing, PhotosUnavailableError, blockListing, blockUser, getStats, listAudit, listPending, rejectListing, retryChannelJob, unblockUser, reconcileChannelPost, ReconcileError } from '../services/moderation.js';
 import { listJobs } from '../services/channelQueue.js';
 import { approveCatalogRequest, listCatalogRequests, listMakes, listModels, rejectCatalogRequest, searchCatalog } from '../services/carCatalog.js';
 import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
@@ -201,8 +201,23 @@ export function buildServer(bot?: Bot) {
       const { status } = z.object({ status: z.enum(['pending', 'processing', 'done', 'failed']).optional() }).parse(req.query);
       return { items: await listJobs(status) };
     });
-    admin.post('/api/admin/channel-jobs/:id/retry', ADMIN, async (req, reply) =>
-      (await retryChannelJob(idOf(req), adminId(req))) ? { ok: true } : notFound(reply, 'Нет упавшей задачи'));
+    admin.post('/api/admin/channel-jobs/:id/retry', ADMIN, async (req, reply) => {
+      if ((await q('SELECT 1 FROM channel_send_guard WHERE listing_id=$1', [idOf(req)])).length) return reply.code(409).send({ error: 'needs_reconcile', message: 'Исход прошлой отправки в канал неизвестен: сначала сверьте канал (reconcile)' });
+      return (await retryChannelJob(idOf(req), adminId(req))) ? { ok: true } : notFound(reply, 'Нет упавшей задачи');
+    });
+    // Ручная сверка после неопределённой отправки: {action:'posted', message_id, chat_id?} — пост найден в канале; {action:'not_posted'} — поста нет.
+    admin.post('/api/admin/channel-jobs/:id/reconcile', ADMIN, async (req, reply) => {
+      const b = z.discriminatedUnion('action', [
+        z.object({ action: z.literal('posted'), message_id: z.number().int().positive().optional(), chat_id: z.number().int().optional() }).strict(),
+        z.object({ action: z.literal('not_posted') }).strict()]).parse(req.body ?? {});
+      try {
+        await reconcileChannelPost(idOf(req), adminId(req), b.action === 'posted' ? { action: 'posted', messageId: b.message_id, chatId: b.chat_id } : { action: 'not_posted' });
+        return { ok: true };
+      } catch (e) {
+        if (e instanceof ReconcileError) return reply.code(e.code === 'no_guard' ? 404 : 422).send({ error: e.code, message: e.message });
+        throw e;
+      }
+    });
 
     admin.get('/api/admin/catalog/requests', STAFF, async (req) => ({ items: await listCatalogRequests(z.enum(['pending', 'approved', 'rejected']).default('pending').parse((req.query as any)?.status)) }));
     admin.post('/api/admin/catalog/requests/:id/approve', STAFF, async (req, reply) => {

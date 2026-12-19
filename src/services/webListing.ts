@@ -33,6 +33,9 @@ const Body = z.object({
   city: z.string().max(40).optional(),
   price_day: int.optional(), price_week: int.optional(), price_month: int.optional(),
   deposit: int.optional(),
+  // Пробег: пользователь ЯВНО выбирает одно из двух — лимит км/сутки либо «без ограничений». Молчаливого значения по умолчанию нет.
+  mileage_limit_km: int.min(1).max(5000).optional(),
+  mileage_unlimited: z.boolean().optional(),
   gearbox: z.enum(['auto', 'manual']).optional(),
   fuel: z.enum(['petrol', 'gas', 'hybrid', 'diesel', 'electric']).optional(),
   taxi_apps: z.array(z.enum(TAXI_APPS)).max(3).optional(),
@@ -41,7 +44,10 @@ const Body = z.object({
   make_id: int.optional(), model_id: int.optional(),
   photo_ids: z.array(int.positive()).min(0).max(10),
   contact_phone: z.string().min(5).max(40),       // номер, который пользователь увидел и подтвердил в форме: должен совпасть с контактом аккаунта
-}).strict();                                    // лишние поля (owner_id, status, contact_*…) не принимаются
+}).strict().superRefine((v, ctx) => {
+  const limited = v.mileage_limit_km !== undefined, unlimited = v.mileage_unlimited === true;
+  if (limited === unlimited) ctx.addIssue({ code: 'custom', path: [limited ? 'mileage_unlimited' : 'mileage_limit_km'], message: limited ? 'Выберите одно: лимит пробега или без ограничений' : 'Укажите пробег: лимит в км/сутки или «без ограничений»' });
+});                                              // лишние поля (owner_id, status, contact_*…) не принимаются
 
 export type WebListingResult = { id: number; created: boolean };
 
@@ -76,7 +82,7 @@ export async function createWebListing(userId: number, raw: unknown): Promise<We
   try {
     return await createCarListingEx(userId, {
       make: b.make, model: b.model, year: b.year, citySlug: b.city ?? 'almaty',
-      priceDay: b.price_day, priceWeek: b.price_week, priceMonth: b.price_month, deposit: b.deposit ?? 0,
+      priceDay: b.price_day, priceWeek: b.price_week, priceMonth: b.price_month, deposit: b.deposit ?? 0, mileageLimitKm: b.mileage_limit_km,
       gearbox: b.gearbox, fuel: b.fuel, taxiApps: b.taxi_apps ?? [], noDownpayment: b.no_downpayment ?? false, buyout: b.buyout ?? false,
       delivery: b.delivery ?? false, fleetTerms: b.fleet_terms, description: b.description, contactPhone: phone,
       makeId: b.make_id, modelId: b.model_id,

@@ -9,14 +9,14 @@ initChrome();
 const root = document.getElementById('place');
 const STEPS = [['photos', 'Фото'], ['car', 'Автомобиль'], ['terms', 'Условия'], ['phone', 'Телефон'], ['preview', 'Проверка']];
 const FIELD_STEP = { photo_ids: 'photos', make: 'car', model: 'car', year: 'car', city: 'car', gearbox: 'car', fuel: 'car',
-  price_day: 'terms', price_week: 'terms', price_month: 'terms', deposit: 'terms', taxi_apps: 'terms', fleet_terms: 'terms', description: 'terms', contact_phone: 'phone' };
+  price_day: 'terms', price_week: 'terms', price_month: 'terms', deposit: 'terms', mileage_limit_km: 'terms', mileage_unlimited: 'terms', taxi_apps: 'terms', fleet_terms: 'terms', description: 'terms', contact_phone: 'phone' };
 const MAX_BYTES = 10 * 1024 * 1024;
 const DRAFT_TTL_MS = 7 * 24 * 3600 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const blank = () => ({ make: '', model: '', year: '', city: 'almaty', gearbox: '', fuel: '', price_day: '', price_week: '', price_month: '', deposit: '', taxi_apps: [],
+const blank = () => ({ make: '', model: '', year: '', city: 'almaty', gearbox: '', fuel: '', price_day: '', price_week: '', price_month: '', deposit: '', mileage: '', mileage_km: '', taxi_apps: [],
   no_downpayment: false, buyout: false, delivery: false, fleet_terms: '', description: '' });
-const S = { gen: 0, step: 0, form: blank(), photos: [], info: null, meta: null, draft: '', phoneOk: '', sending: false, pumping: false, done: null, saved: 0, errs: {} };
+const S = { gen: 0, step: 0, form: blank(), photos: [], info: null, meta: null, draft: '', phoneOk: '', sending: false, pumping: 0, done: null, saved: 0, errs: {} };
 
 const uuid = () => {
   if (crypto.randomUUID) return crypto.randomUUID();
@@ -46,9 +46,9 @@ async function call(method, path, o) {
 // ───── черновик в браузере ─────
 const storeKey = () => 'tr_place_v1:' + (S.info && S.info.draft_key || '');
 function save() {
-  if (!S.info || S.done) return;
+  if (!S.info || !S.draft || S.done) return;                                                                  // пока аккаунт не определён и черновик не загружен, ничего не пишем
   try {
-    localStorage.setItem(storeKey(), JSON.stringify({ v: 1, draft: S.draft, step: S.step, form: S.form, order: S.photos.filter((p) => p.state === 'ok').map((p) => p.id), at: Date.now() }));
+    localStorage.setItem(storeKey(), JSON.stringify({ v: 1, draft: S.draft, step: S.step, form: S.form, order: photoIds(), at: Date.now() }));
     S.saved = Date.now(); drawSaved();
   } catch { /* хранилище недоступно: форма работает, но без сохранения черновика */ }
 }
@@ -117,7 +117,8 @@ function check(name, text) {
 }
 
 // ───── шаг 1: фото ─────
-const photoIds = () => S.photos.filter((p) => p.state === 'ok').map((p) => p.id);
+const photoIds = () => S.photos.filter((p) => p.state === 'ok' && !p.removing).map((p) => p.id);
+const photoBusy = () => S.photos.some((p) => p.state === 'up' || p.state === 'queued' || p.removing);
 const maxPhotos = () => (S.info && S.info.max_photos) || 3;
 let photosBox = null, addBtn = null, fileIn = null;
 
@@ -137,27 +138,36 @@ const PHOTO_MSG = { 413: 'Фото слишком большое (не боле�
 async function uploadOne(e, gen) {
   e.state = 'up'; e.msg = ''; drawPhotos();
   const blob = await shrink(e.file);
+  if (gen !== S.gen || e.gone) return;                                                                      // аккаунт сменился или фото удалили, пока оно сжималось
   if (blob.size > MAX_BYTES) { e.state = 'err'; e.msg = PHOTO_MSG[413]; return drawPhotos(); }
   for (let attempt = 0; attempt < 8; attempt++) {
+    if (gen !== S.gen || e.gone) return;
     const r = await call('POST', `/api/web/me/staged-photos?draft=${S.draft}`, { body: blob, type: blob.type || 'image/jpeg' });
-    if (gen !== S.gen) return;
+    if (gen !== S.gen) return;                                                                              // ответ пришёл уже в другом аккаунте: ничего не трогаем
     if (r.status === 201 || r.status === 200) {
       const id = r.data && r.data.photo && r.data.photo.id;
+      if (e.gone) { await discardUploaded(id, gen); return; }                                               // фото удалили во время загрузки: серверную копию не оставляем
       if (S.photos.some((p) => p !== e && p.state === 'ok' && p.id === id)) { S.photos = S.photos.filter((p) => p !== e); toast('Это фото уже добавлено'); }
       else { e.id = id; e.state = 'ok'; e.msg = ''; }
       if (e.preview) { URL.revokeObjectURL(e.preview); e.preview = ''; }
       saveSoon(); return drawPhotos();
     }
     const code = r.data && r.data.error;
-    if (r.status === 429 && (code === 'busy' || code === 'upload_in_progress')) { e.msg = 'Ждём очереди…'; drawPhotos(); await sleep(Math.max(2, r.retry || 3) * 1000); if (gen !== S.gen) return; continue; }
+    if (r.status === 429 && (code === 'busy' || code === 'upload_in_progress')) { e.msg = 'Ждём очереди…'; drawPhotos(); await sleep(Math.max(2, r.retry || 3) * 1000); if (gen !== S.gen || e.gone) return; continue; }
     e.state = 'err'; e.msg = r.net ? 'Нет связи. Проверьте интернет и повторите.' : ((r.data && r.data.message) || PHOTO_MSG[r.status] || 'Не удалось загрузить фото'); return drawPhotos();
   }
   e.state = 'err'; e.msg = 'Сервер занят. Повторите через минуту.'; drawPhotos();
 }
+/** Серверная копия фото, которое пользователь удалил во время загрузки. Если тот же файл уже есть в списке (сервер вернул тот же id) — не трогаем. */
+async function discardUploaded(id, gen) {
+  if (!id || S.photos.some((p) => p.state === 'ok' && p.id === id)) return;
+  const draft = S.draft;
+  for (let i = 0; i < 2; i++) { const r = await call('DELETE', `/api/web/me/staged-photos/${id}?draft=${draft}`); if (gen !== S.gen || r.status === 200 || r.status === 404) return; }
+}
 async function pump() {
-  if (S.pumping) return; S.pumping = true; const gen = S.gen;
+  const gen = S.gen; if (S.pumping === gen) return; S.pumping = gen;                                          // очередь привязана к «поколению» (аккаунту): чужая загрузка не блокирует и не продолжается
   try { for (;;) { const e = S.photos.find((p) => p.state === 'queued'); if (!e || gen !== S.gen) break; await uploadOne(e, gen); } }
-  finally { S.pumping = false; if (gen === S.gen && S.photos.some((p) => p.state === 'queued')) pump(); }
+  finally { if (S.pumping === gen) S.pumping = 0; if (gen === S.gen && S.photos.some((p) => p.state === 'queued')) pump(); }
 }
 function addFiles(list) {
   const room = maxPhotos() - S.photos.length; const files = [...list];
@@ -167,11 +177,16 @@ function addFiles(list) {
   setErr('photo_ids', null); drawPhotos(); pump();
 }
 async function removePhoto(p) {
+  if (S.sending || p.removing) return;
+  const gen = S.gen;
   if (p.state === 'ok') {
+    p.removing = true; drawPhotos();
     const r = await call('DELETE', `/api/web/me/staged-photos/${p.id}?draft=${S.draft}`);
-    if (r.status !== 200 && r.status !== 404) return toast(r.net ? 'Нет связи. Фото не удалено.' : 'Не удалось удалить фото', 'error');
-  }
-  if (p.preview) URL.revokeObjectURL(p.preview);
+    if (gen !== S.gen) return;
+    p.removing = false;
+    if (r.status !== 200 && r.status !== 404) { drawPhotos(); return toast(r.net ? 'Нет связи. Фото не удалено.' : 'Не удалось удалить фото', 'error'); }
+  } else p.gone = true;              // в очереди или загружается: загрузчик сам удалит серверную копию, когда она появится
+  if (p.preview) { URL.revokeObjectURL(p.preview); p.preview = ''; }
   S.photos = S.photos.filter((x) => x !== p); saveSoon(); drawPhotos();
 }
 function makeMain(p) { S.photos = [p, ...S.photos.filter((x) => x !== p)]; saveSoon(); drawPhotos(); }
@@ -179,13 +194,13 @@ function makeMain(p) { S.photos = [p, ...S.photos.filter((x) => x !== p)]; saveS
 function photoCard(p, i) {
   const src = p.state === 'ok' ? `/api/web/me/staged-photos/${p.id}` : p.preview;
   const media = h('div', { class: 'pl-pimg' }, src ? h('img', { src, alt: `Фото ${i + 1}`, decoding: 'async' }) : null,
-    i === 0 && p.state === 'ok' ? h('span', { class: 'pl-main' }, 'Главное') : null,
+    i === 0 && p.state === 'ok' && !p.removing ? h('span', { class: 'pl-main' }, 'Главное') : null,
     p.state === 'up' || p.state === 'queued' ? h('span', { class: 'pl-wait' }, h('i', { class: 'spin', 'aria-hidden': 'true' }), p.msg || (p.state === 'queued' ? 'В очереди…' : 'Загружаем…')) : null,
     p.state === 'err' ? h('span', { class: 'pl-bad' }, p.msg) : null);
   const acts = h('div', { class: 'pl-pacts' },
-    p.state === 'ok' && i > 0 ? h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: () => makeMain(p) }, 'Сделать главным') : null,
+    p.state === 'ok' && !p.removing && i > 0 ? h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: () => makeMain(p) }, 'Сделать главным') : null,
     p.state === 'err' ? h('button', { class: 'btn btn-line btn-sm', type: 'button', onclick: () => { p.state = 'queued'; p.msg = ''; drawPhotos(); pump(); } }, 'Повторить') : null,
-    h('button', { class: 'btn btn-line btn-sm pl-del', type: 'button', 'aria-label': `Удалить фото ${i + 1}`, onclick: () => removePhoto(p) }, 'Удалить'));
+    h('button', { class: 'btn btn-line btn-sm pl-del', type: 'button', 'aria-label': `Удалить фото ${i + 1}`, disabled: p.removing ? '' : null, onclick: () => removePhoto(p) }, p.removing ? 'Удаляем…' : 'Удалить'));
   return h('li', { class: 'pl-photo' + (p.state === 'err' ? ' bad' : ''), 'data-state': p.state }, media, acts);
 }
 function drawPhotos() {
@@ -251,6 +266,18 @@ function stepCar() {
 }
 
 // ───── шаг 3: условия ─────
+/** Пробег: пользователь обязан выбрать «Без ограничений» или указать лимит км в сутки. Значения по умолчанию нет. */
+function mileageBlock() {
+  const km = textInput('mileage_km', { max: 6, attrs: { inputmode: 'numeric', placeholder: '300', 'aria-label': 'Лимит пробега, км в сутки' } });
+  km.addEventListener('input', () => { const d = digits(km.value); km.value = d; S.form.mileage_km = d; setErr('mileage', null); });
+  const row = h('div', { class: 'pl-f pl-km' }, h('label', { class: 'cab-lbl', for: 'f-mileage_km' }, 'Лимит, км в сутки'), km);
+  const box = h('div', { class: 'pl-chips', role: 'radiogroup', 'aria-label': 'Пробег', 'data-f': 'mileage' });
+  const paint = () => { box.querySelectorAll('button').forEach((b) => { const a = S.form.mileage === b.dataset.v; b.setAttribute('aria-pressed', String(a)); b.classList.toggle('on', a); }); row.hidden = S.form.mileage !== 'limit'; };
+  for (const [v, t] of [['unlimited', 'Без ограничений'], ['limit', 'Есть лимит']]) box.append(h('button', { class: 'chip pl-chip', type: 'button', 'data-v': v, 'aria-pressed': 'false',
+    onclick: () => { S.form.mileage = v; setErr('mileage', null); paint(); saveSoon(); if (v === 'limit') km.focus(); } }, t));
+  paint();
+  return h('div', { class: 'pl-f' }, h('span', { class: 'cab-lbl' }, 'Пробег *'), box, row, errBox('mileage'));
+}
 function stepTerms() {
   const apps = ((S.meta && S.meta.taxiApps) || [{ id: 'yandex_go', name: 'Yandex Go' }, { id: 'indrive', name: 'inDrive' }, { id: 'other', name: 'Другие приложения' }]).map((a) => [a.id, a.name]);
   const ta = (name, max, ph) => { const t = h('textarea', { id: 'f-' + name, class: 'inp pl-ta', 'data-f': name, maxlength: String(max), rows: '3', placeholder: ph }); t.value = S.form[name] || ''; t.addEventListener('input', () => { S.form[name] = t.value; setErr(name, null); saveSoon(); }); return t; };
@@ -259,6 +286,7 @@ function stepTerms() {
     field('Цена за сутки, ₸', 'price_day', moneyInput('price_day', '25 000')),
     h('div', { class: 'pl-row' }, field('За неделю, ₸', 'price_week', moneyInput('price_week')), field('За месяц, ₸', 'price_month', moneyInput('price_month'))),
     field('Залог, ₸', 'deposit', moneyInput('deposit', '0'), 'Если залога нет — оставьте пустым или 0.'),
+    mileageBlock(),
     h('div', { class: 'pl-f' }, h('span', { class: 'cab-lbl' }, 'Работа в приложениях'), chips('taxi_apps', apps, true), errBox('taxi_apps')),
     h('div', { class: 'pl-checks' }, check('no_downpayment', 'Без первоначального взноса'), check('buyout', 'Возможен выкуп'), check('delivery', 'Есть доставка')),
     field('Условия автопарка', 'fleet_terms', ta('fleet_terms', 500, 'Например: аренда от 7 суток, страховка включена'), 'Необязательно, до 500 символов.'),
@@ -287,7 +315,9 @@ function stepPhone() {
   saveBtn.addEventListener('click', async () => {
     err.hidden = true; if (saveBtn.disabled) return;
     saveBtn.disabled = true; saveBtn.textContent = 'Сохраняем…';
+    const gen = S.gen;
     const r = await call('PUT', '/api/web/me/contact-phone', { json: { phone: inp.value } });
+    if (gen !== S.gen) return;
     saveBtn.disabled = false; saveBtn.textContent = 'Сохранить номер';
     if (r.status === 200) { info.contact_phone = r.data.contact_phone; S.phoneOk = ''; editor.hidden = true; inp.value = ''; paint(); drawBar(); return toast('Номер сохранён. Подтвердите его ниже.'); }
     err.textContent = r.net ? 'Нет связи. Попробуйте ещё раз.' : ((r.data && r.data.message) || 'Не удалось сохранить номер'); err.hidden = false;
@@ -316,6 +346,7 @@ function stepPreview() {
       h('h3', {}, `${titleCase(f.make)} ${titleCase(f.model)}, ${f.year}`), h('p', { class: 'cab-help' }, city),
       h('p', { class: 'pl-prices' }, prices.map(([u, v]) => h('span', {}, h('b', {}, money(toInt(v))), ' / ' + u))),
       h('p', {}, 'Залог: ', h('b', {}, toInt(f.deposit) ? money(toInt(f.deposit)) : 'без залога')),
+      h('p', {}, 'Пробег: ', h('b', {}, f.mileage === 'limit' ? `до ${new Intl.NumberFormat('ru-RU').format(toInt(f.mileage_km))} км в сутки`.replace(/\u00a0/g, ' ') : 'без ограничений')),
       badges.length ? h('div', { class: 'pl-badges' }, badges.map((b) => h('span', { class: 'chip' }, b))) : null,
       f.fleet_terms.trim() ? h('p', {}, f.fleet_terms.trim()) : null, f.description.trim() ? h('p', { class: 'pl-desc' }, f.description.trim()) : null,
       h('p', {}, 'Телефон: ', h('b', {}, fmtPhone(S.info.contact_phone)))));
@@ -329,11 +360,13 @@ function stepPreview() {
 function validate(stepName) {
   const f = S.form; const out = [];
   const bad = (name, msg) => out.push([name, msg]);
-  if (stepName === 'photos') { if (S.photos.some((p) => p.state === 'up' || p.state === 'queued')) bad('photo_ids', 'Дождитесь окончания загрузки фото'); else if (S.photos.some((p) => p.state === 'err')) bad('photo_ids', 'Повторите или удалите фото, которое не загрузилось'); else if (photoIds().length < ((S.info && S.info.min_photos) || 1)) bad('photo_ids', 'Добавьте хотя бы одну фотографию'); }
+  if (stepName === 'photos') { if (photoBusy()) bad('photo_ids', 'Дождитесь окончания загрузки или удаления фото'); else if (S.photos.some((p) => p.state === 'err')) bad('photo_ids', 'Повторите или удалите фото, которое не загрузилось'); else if (photoIds().length < ((S.info && S.info.min_photos) || 1)) bad('photo_ids', 'Добавьте хотя бы одну фотографию'); }
   if (stepName === 'car') {
     if (!f.make.trim()) bad('make', 'Укажите марку'); if (!f.model.trim()) bad('model', 'Укажите модель'); if (!f.year) bad('year', 'Выберите год выпуска');
   }
   if (stepName === 'terms') {
+    if (f.mileage !== 'unlimited' && f.mileage !== 'limit') bad('mileage', 'Выберите: без ограничений или есть лимит пробега');
+    else if (f.mileage === 'limit' && !(toInt(f.mileage_km) >= 1 && toInt(f.mileage_km) <= 5000)) bad('mileage', 'Укажите лимит от 1 до 5000 км в сутки');
     const p = [f.price_day, f.price_week, f.price_month].map(toInt);
     if (!p.some((v) => v && v > 0)) bad('price_day', 'Укажите хотя бы одну цену');
     if (p[0] && p[0] > 10000000) bad('price_day', 'Слишком большая цена'); if (p[1] && p[1] > 70000000) bad('price_week', 'Слишком большая цена'); if (p[2] && p[2] > 300000000) bad('price_month', 'Слишком большая цена');
@@ -350,7 +383,7 @@ function showErrors(list) {
 function payload() {
   const f = S.form; const n = (v) => { const x = toInt(v); return x && x > 0 ? x : undefined; };
   return { draft_id: S.draft, make: f.make.trim(), model: f.model.trim(), year: Number(f.year), city: f.city || undefined, price_day: n(f.price_day), price_week: n(f.price_week), price_month: n(f.price_month),
-    deposit: toInt(f.deposit) || 0, gearbox: f.gearbox || undefined, fuel: f.fuel || undefined, taxi_apps: f.taxi_apps, no_downpayment: f.no_downpayment, buyout: f.buyout, delivery: f.delivery,
+    deposit: toInt(f.deposit) || 0, ...(f.mileage === 'limit' ? { mileage_limit_km: toInt(f.mileage_km) } : { mileage_unlimited: true }), gearbox: f.gearbox || undefined, fuel: f.fuel || undefined, taxi_apps: f.taxi_apps, no_downpayment: f.no_downpayment, buyout: f.buyout, delivery: f.delivery,
     fleet_terms: f.fleet_terms.trim() || undefined, description: f.description.trim() || undefined, photo_ids: photoIds(), contact_phone: S.info.contact_phone };
 }
 function sendErr(msg) { const e = root.querySelector('.pl-send-err'); if (e) { e.textContent = msg; e.hidden = !msg; if (msg) e.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
@@ -360,21 +393,21 @@ async function submit() {
   S.sending = true; drawBar(); sendErr('');
   const gen = S.gen;
   const r = await call('POST', '/api/web/me/listings', { json: payload() });
-  if (gen !== S.gen) return;
+  if (gen !== S.gen) return;                                                                                  // за время отправки сменился аккаунт: результат чужой, интерфейс не трогаем
   S.sending = false;
   if (r.status === 201 || r.status === 200) { forget(); S.done = { id: r.data && r.data.listing && r.data.listing.id, again: r.status === 200 }; return drawDone(); }
   drawBar();
   const d = r.data || {}; const code = d.error;
   if (r.net) return sendErr('Нет связи с сервером. Проверьте интернет и нажмите «Отправить» ещё раз — дубль не создастся.');
-  if (r.status === 409 && code === 'phone_mismatch') { const fi = await call('GET', '/api/web/me/listing-form'); if (fi.status === 200) S.info = { ...S.info, ...fi.data }; S.phoneOk = ''; go(3); return showErrors([['contact_phone', d.message || 'Номер изменился. Подтвердите его снова']]); }
-  if (r.status === 409 && code === 'photos_gone') { await syncPhotos(); go(0); return showErrors([['photo_ids', 'Фотографии устарели. Загрузите их заново']]); }
-  if (r.status === 422 && d.field && FIELD_STEP[d.field]) { go(STEPS.findIndex(([k]) => k === FIELD_STEP[d.field])); return showErrors([[d.field, d.message || 'Проверьте это поле']]); }
+  if (r.status === 409 && code === 'phone_mismatch') { const fi = await call('GET', '/api/web/me/listing-form'); if (gen !== S.gen) return; if (fi.status === 200) S.info = { ...S.info, ...fi.data }; S.phoneOk = ''; go(3); return showErrors([['contact_phone', d.message || 'Номер изменился. Подтвердите его снова']]); }
+  if (r.status === 409 && code === 'photos_gone') { await syncPhotos(gen); if (gen !== S.gen) return; go(0); return showErrors([['photo_ids', 'Фотографии устарели. Загрузите их заново']]); }
+  if (r.status === 422 && d.field && FIELD_STEP[d.field]) { go(STEPS.findIndex(([k]) => k === FIELD_STEP[d.field])); return showErrors([[/^mileage_/.test(d.field) ? 'mileage' : d.field, d.message || 'Проверьте это поле']]); }
   if (r.status === 422 && code === 'photos_required') { go(0); return showErrors([['photo_ids', 'Добавьте хотя бы одну фотографию']]); }
   if (r.status === 503 && code === 'unknown') return sendErr('Не удалось подтвердить сохранение. Нажмите «Отправить» ещё раз — повтор безопасен, дубль не создастся.');
   sendErr(d.message || 'Не удалось отправить объявление. Попробуйте ещё раз.');
 }
-async function syncPhotos() {
-  const r = await call('GET', `/api/web/me/staged-photos?draft=${S.draft}`); if (r.status !== 200) return;
+async function syncPhotos(gen) {
+  const r = await call('GET', `/api/web/me/staged-photos?draft=${S.draft}`); if (gen !== S.gen || r.status !== 200) return;
   const have = new Set((r.data.photos || []).map((p) => p.id));
   S.photos = S.photos.filter((p) => p.state !== 'ok' || have.has(p.id));
 }
@@ -403,7 +436,7 @@ function drawSaved() {
 }
 function drawBar() {
   const bar = document.getElementById('pl-bar'); if (!bar) return;
-  const last = S.step === STEPS.length - 1; const busy = S.photos.some((p) => p.state === 'up' || p.state === 'queued');
+  const last = S.step === STEPS.length - 1; const busy = photoBusy();
   const nx = last
     ? h('button', { class: 'btn btn-y pl-next', type: 'button', disabled: S.sending ? '' : null, onclick: submit }, S.sending ? 'Отправляем…' : 'Отправить на модерацию')
     : h('button', { class: 'btn btn-y pl-next', type: 'button', disabled: S.step === 0 && busy ? '' : null, onclick: next }, S.step === 0 && busy ? 'Загружаем фото…' : 'Далее');
@@ -427,11 +460,13 @@ function drawDone() {
 function reset() { for (const p of S.photos) if (p.preview) URL.revokeObjectURL(p.preview); S.photos = []; S.form = blank(); S.draft = uuid(); S.step = 0; S.phoneOk = ''; S.done = null; S.saved = 0; S.errs = {}; }
 
 // ───── запуск ─────
-async function restore() {
+async function restore(my) {
   const d = load();
   if (!d) { S.draft = uuid(); return; }
-  S.draft = d.draft; S.form = { ...blank(), ...d.form, taxi_apps: Array.isArray(d.form && d.form.taxi_apps) ? d.form.taxi_apps : [] }; S.step = Math.max(0, Math.min(STEPS.length - 1, Number(d.step) || 0));
-  const r = await call('GET', `/api/web/me/staged-photos?draft=${S.draft}`);
+  const draft = d.draft;
+  const r = await call('GET', `/api/web/me/staged-photos?draft=${draft}`);
+  if (my !== S.gen) return;                                                                                   // пока шёл запрос, аккаунт сменился: чужой черновик в состояние не попадает
+  S.draft = draft; S.form = { ...blank(), ...d.form, taxi_apps: Array.isArray(d.form && d.form.taxi_apps) ? d.form.taxi_apps : [] }; S.step = Math.max(0, Math.min(STEPS.length - 1, Number(d.step) || 0));
   const list = r.status === 200 ? (r.data.photos || []) : [];
   const byId = new Map(list.map((p) => [p.id, p]));
   const ordered = [...(d.order || []).filter((id) => byId.has(id)), ...list.map((p) => p.id).filter((id) => !(d.order || []).includes(id))];
@@ -439,8 +474,14 @@ async function restore() {
   if (S.step > 0 && !S.photos.length && (d.order || []).length) S.step = 0;                          // фото просрочились — начинаем с загрузки
   toast('Черновик восстановлен');
 }
+function resetState() {
+  clearTimeout(saveT);                                                                                        // отложенное сохранение прежнего аккаунта не должно записаться под ключ нового
+  for (const p of S.photos) { p.gone = true; if (p.preview) URL.revokeObjectURL(p.preview); }
+  S.info = null; S.meta = null; S.photos = []; S.form = blank(); S.draft = ''; S.step = 0; S.phoneOk = ''; S.sending = false; S.done = null; S.saved = 0; S.errs = {};
+  photosBox = addBtn = fileIn = null;
+}
 async function start() {
-  const my = ++S.gen;
+  const my = ++S.gen; resetState();
   if (auth.status === 'loading') return skeleton();
   if (auth.status !== 'auth') { S.info = null; return loginPrompt(); }
   if (auth.user && auth.user.registration === 'pending') return skeleton();
@@ -450,8 +491,8 @@ async function start() {
   if (auth.status !== 'auth') return loginPrompt();
   if (fi.status !== 200) return fail('Не удалось загрузить форму размещения.', start);
   if (!fi.data.enabled) return unavailable();
-  S.info = fi.data; S.meta = meta; S.done = null; S.photos = []; S.form = blank(); S.step = 0; S.phoneOk = '';
-  await restore();
+  S.info = fi.data; S.meta = meta;
+  await restore(my);
   if (my !== S.gen) return;
   drawForm();
 }
@@ -462,6 +503,5 @@ onAuth(() => {
   const sid = auth.user && auth.user.sid; const reg = auth.user && auth.user.registration;
   if (auth.status === lastStatus && (!sid || !lastSid || sid === lastSid) && reg === lastReg) { lastSid = sid || lastSid; return; }
   lastStatus = auth.status; lastSid = sid; lastReg = reg;
-  if (S.sending) return;
   start();
 });

@@ -1,5 +1,5 @@
-import { InlineKeyboard, type Api, type InputFile } from 'grammy';
-import { pool, q } from '../db.js';
+import { GrammyError, InlineKeyboard, type Api, type InputFile } from 'grammy';
+import { pool, q, withTx } from '../db.js';
 import { config, isPublicHttps } from '../config.js';
 import { photoStorage } from './photoStorage.js';
 import { storedPhotoForTelegram } from './telegramPhoto.js';
@@ -91,6 +91,11 @@ export function contactKeyboard(l: any): InlineKeyboard | undefined {
   return rowItems ? kb : undefined;
 }
 
+/** Исход отправки нового поста неизвестен: автоповторы запрещены, нужна ручная сверка канала. */
+export class ChannelUncertainError extends Error { constructor(m: string) { super(m); this.name = 'ChannelUncertainError'; } }
+/** Однозначный отказ Telegram (ответ 4xx, включая 429): сообщение не создано, повтор безопасен. Всё остальное (сеть, таймаут, 5xx) — неопределённо. */
+export const definiteTelegramRefusal = (e: unknown) => e instanceof GrammyError && e.error_code >= 400 && e.error_code < 500;
+
 const notFound = (e: any) => /message to (edit|delete) not found|MESSAGE_ID_INVALID/i.test(String(e?.description ?? e?.message ?? e));
 const notModified = (e: any) => /message is not modified/i.test(String(e?.description ?? e?.message ?? e));
 
@@ -154,14 +159,31 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
     // Фото есть, но прочитать его нельзя: НЕ публикуем текстом без фото (после этого пост остался бы без фото навсегда), а повторяем позже.
     if (!input) throw new Error('main photo is not readable');
   }
-  const msg = input
-    ? await api.sendPhoto(config.channelId, input, { caption, reply_markup })
-    : await api.sendMessage(config.channelId, caption, { reply_markup });
-  await q(
-    `INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1,$2,$3,$4)
-     ON CONFLICT (listing_id) DO UPDATE SET chat_id=$2, message_id=$3, has_photo=$4, posted_at=now()`,
-    [listingId, msg.chat.id, msg.message_id, !!input],
-  );
+  // Защита от слепого повтора: если прошлая отправка этого объявления закончилась неопределённо (или процесс упал между отправкой и записью),
+  // пост мог уже появиться в канале. Автоматически не повторяем — нужна ручная сверка (reconcileChannelPost).
+  if ((await q('SELECT 1 FROM channel_send_guard WHERE listing_id=$1', [listingId])).length) {
+    throw new ChannelUncertainError('предыдущая отправка в канал завершилась неопределённо — сверьте канал вручную');
+  }
+  await q(`INSERT INTO channel_send_guard (listing_id) VALUES ($1)`, [listingId]);
+  let msg: { chat: { id: number }; message_id: number };
+  try {
+    msg = input
+      ? await api.sendPhoto(config.channelId, input, { caption, reply_markup })
+      : await api.sendMessage(config.channelId, caption, { reply_markup });
+  } catch (e) {
+    if (definiteTelegramRefusal(e)) { await q('DELETE FROM channel_send_guard WHERE listing_id=$1', [listingId]); throw e; }   // Telegram ответил отказом: поста нет
+    await q(`UPDATE channel_send_guard SET state='uncertain', note=$2 WHERE listing_id=$1`, [listingId, String((e as any)?.message ?? e).slice(0, 300)]).catch(() => {});
+    throw new ChannelUncertainError(`исход отправки неизвестен: ${String((e as any)?.message ?? e).slice(0, 200)}`);
+  }
+  // Ответ получен — пост существует. Если запись не удалась, guard остаётся (с message_id для сверки), повтор не опубликует второй пост.
+  await q(`UPDATE channel_send_guard SET chat_id=$2, message_id=$3 WHERE listing_id=$1`, [listingId, msg.chat.id, msg.message_id]).catch(() => {});
+  await withTx(async (tx) => {
+    await tx.query(
+      `INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1,$2,$3,$4)
+       ON CONFLICT (listing_id) DO UPDATE SET chat_id=$2, message_id=$3, has_photo=$4, posted_at=now()`,
+      [listingId, msg.chat.id, msg.message_id, !!input]);
+    await tx.query('DELETE FROM channel_send_guard WHERE listing_id=$1', [listingId]);
+  });
   return 'posted';
 }
 
