@@ -12,6 +12,7 @@ import { setMailTransportForTests } from '../src/services/mailer.js';
 import { approveListing, listPending, rejectListing } from '../src/services/moderation.js';
 import { LocalPhotoStorage } from '../src/services/photoStorage.js';
 import { uploadStaged } from '../src/services/photoStaging.js';
+import { syncChannel } from '../src/services/channel.js';
 import { makeAdmin, resetDb } from './helpers.js';
 
 // Регрессионные тесты по ревью f45c15d (замечания 1–6). Telegram и почта — имитация, БД — только тестовая.
@@ -98,20 +99,27 @@ test('E2: существенная правка активного → на мо
   assert.equal(r.statusCode, 200, r.body); const s = await st(id); assert.equal(s.s, 'pending'); assert.equal(s.rr, null);
   assert.equal((await q('SELECT count(*)::int n FROM listings'))[0].n, 1);
 });
-test('E3: занята/пауза + существенная правка: статус НЕ сбрасывается, needs_review, очередь модератора; одобрение снимает пометку и сохраняет статус', async () => {
+test('E3: занята/пауза + существенная правка: скрыто (pending) до одобрения, после одобрения прежний статус; отклонение → rejected', async () => {
   const u = await emailUser(); const adm = await makeAdmin();
   for (const status of ['rented', 'paused']) {
     const id = await mk(u, 1, status);
     const r = await u.br.call('PATCH', `/api/web/me/listings/${id}`, { payload: edit(uuid(910 + id), await keep(id), { year: 2019 }) });
-    assert.equal(r.statusCode, 200, r.body); assert.equal(r.json().moderation, 'review');
-    let s = await st(id); assert.equal(s.s, status); assert.equal(s.nr, true); assert.equal(r.json().listing.needs_review, true);
+    assert.equal(r.statusCode, 200, r.body); assert.equal(r.json().moderation, 'pending');
+    let s = await st(id); assert.equal(s.s, 'pending', 'до одобрения скрыто, не публикуется'); assert.equal(s.nr, true); assert.equal(r.json().listing.needs_review, true);
+    assert.equal((await u.br.call('GET', `/api/listings/${id}`)).statusCode, 404, 'публично недоступно');
+    // повторная правка в ожидании не теряет прежний статус
+    assert.equal((await u.br.call('PATCH', `/api/web/me/listings/${id}`, { payload: edit(uuid(920 + id), await keep(id), { year: 2018 }) })).statusCode, 200);
     assert.ok((await listPending()).some((x: any) => Number(x.id) === id), 'в очереди модератора');
     assert.equal(await approveListing(id, adm.user.id), true);
-    s = await st(id); assert.equal(s.s, status, 'статус после одобрения прежний'); assert.equal(s.nr, false);
+    s = await st(id); assert.equal(s.s, status, 'после одобрения возвращён прежний статус'); assert.equal(s.nr, false);
+    assert.equal((await u.br.call('GET', `/api/listings/${id}`)).statusCode, 200);
   }
   const id = await mk(u, 1, 'paused');
   await u.br.call('PATCH', `/api/web/me/listings/${id}`, { payload: edit(uuid(930), await keep(id), { description: 'x' }) });
-  assert.equal(await rejectListing(id, adm.user.id, 'нельзя'), true); assert.equal((await st(id)).s, 'rejected');
+  assert.equal(await rejectListing(id, adm.user.id, 'нельзя'), true); assert.equal((await st(id)).s, 'rejected'); assert.equal((await st(id)).nr, false);
+  // активная после одобрения — active
+  const a2 = await mk(u, 1, 'active'); await u.br.call('PATCH', `/api/web/me/listings/${a2}`, { payload: edit(uuid(931), await keep(a2), { description: 'y' }) });
+  assert.equal(await approveListing(a2, adm.user.id), true); assert.equal((await st(a2)).s, 'active');
 });
 test('E4: права: чужое/архив/блок — нельзя; без CSRF и без входа — отказ; лишние поля (owner_id, status) отклоняются', async () => {
   const a = await emailUser(); const b = await emailUser(); const id = await mk(a, 1, 'active');
@@ -135,7 +143,8 @@ test('E5: фото — добавить, удалить, сменить глав
   let r = await u.br.call('PATCH', `/api/web/me/listings/${id}`, { payload: edit(d, [{ id: n1, new: true }, { id: p2.id, new: false }], { }) });   // p1 удалено, новое — главное
   assert.equal(r.statusCode, 200, r.body); assert.equal(r.json().moderation, 'pending');
   const after = await photosOf(id); assert.equal(after.length, 2); assert.ok(!after.some((p) => p.id === p1.id)); assert.equal(after[1].id, p2.id); assert.ok(after[0].id !== p2.id && after[0].id !== p1.id, 'главное — новое фото, созданное из загрузки'); void n1;
-  assert.ok(!existsSync(join(root, p1.key)), 'файл удалённого фото убран'); assert.ok(existsSync(join(root, after[0].key)));
+  assert.ok(existsSync(join(root, p1.key)), 'файл удалённого фото НЕ стёрт: остаётся для восстановления из резервной копии');
+  assert.ok((await q(`SELECT details FROM audit_log WHERE action='photo_remove' AND entity_id=$1`, [id]))[0].details.keys.includes(p1.key), 'ключи удалённых файлов записаны в журнал'); assert.ok(existsSync(join(root, after[0].key)));
   assert.equal((await q('SELECT count(*)::int n FROM photo_staging WHERE claimed_at IS NULL'))[0].n, 0);
   // смена главного без добавления/удаления — без модерации
   await q(`UPDATE listings SET status='active' WHERE id=$1`, [id]);
@@ -164,4 +173,21 @@ test('E7: кабинет отдаёт действие edit там, где ег�
   assert.equal(f.make, 'Toyota'); assert.equal(f.price_day, 25000); assert.equal(f.photos.length, 2); assert.match(f.photos[0].url, /^\/api\/web\/me\/photos\/\d+$/);
   await q(`UPDATE listings SET status='archived' WHERE id=$1`, [id]);
   assert.ok(!(await u.br.call('GET', '/api/web/me/listings?status=archived')).json().items.find((x: any) => x.id === id).actions.includes('edit'));
+});
+
+test('E8: смена главного фото обновляет фото в канале в том же сообщении (без дубля); повтор не шлёт медиа заново', async () => {
+  const prev = config.channelId; config.channelId = '@TaxiRent_kz';
+  try {
+    const u = await emailUser(); const id = await mk(u, 2, 'active'); const [p1, p2] = await photosOf(id);
+    const n = (m: string) => sent.filter((x) => x.method === m).length;
+    assert.equal(await syncChannel(fakeApi, id), 'posted'); assert.equal(n('sendPhoto'), 1);
+    assert.equal(Number((await q('SELECT photo_id FROM channel_posts WHERE listing_id=$1', [id]))[0].photo_id), p1.id);
+    const r = await u.br.call('PATCH', `/api/web/me/listings/${id}`, { payload: edit(uuid(970), [{ id: p2.id, new: false }, { id: p1.id, new: false }]) });
+    assert.equal(r.statusCode, 200, r.body); assert.equal(r.json().moderation, 'none');
+    assert.equal(await syncChannel(fakeApi, id), 'edited');
+    assert.equal(n('editMessageMedia'), 1, 'фото заменено'); assert.equal(n('sendPhoto'), 1, 'нового поста нет'); assert.equal(n('deleteMessage'), 0);
+    const call = sent.find((x) => x.method === 'editMessageMedia')!; assert.equal(call.args[1], 5, 'то же сообщение'); assert.equal(call.args[2].type, 'photo'); assert.ok(call.args[2].caption);
+    assert.equal(Number((await q('SELECT photo_id FROM channel_posts WHERE listing_id=$1', [id]))[0].photo_id), p2.id);
+    await syncChannel(fakeApi, id); assert.equal(n('editMessageMedia'), 1, 'фото не менялось — медиа не шлётся повторно'); assert.equal((await q('SELECT count(*)::int n FROM channel_posts'))[0].n, 1);
+  } finally { config.channelId = prev; }
 });

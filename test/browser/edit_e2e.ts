@@ -107,14 +107,14 @@ async function main() {
   await page.screenshot({ path: path.join(SHOTS, 'edit-4-preview.png') });
   const before = await cnt('SELECT count(*)::int n FROM listings');
   await page.click('.pl-next'); await page.waitForSelector('.pl-done');
-  ok('экран результата: правка на проверке, статус сохранён', (await text(page, '.pl-done')).includes('Изменения сохранены и отправлены на проверку'));
+  ok('экран результата: правка на модерации', (await text(page, '.pl-done')).includes('Изменения отправлены на модерацию'));
   const row = (await q(`SELECT status::text s, EXISTS(SELECT 1 FROM listing_edit_review r WHERE r.listing_id=listings.id) nr, price_day, description FROM listings WHERE id=$1`, [lid]))[0];
-  ok('БД: тот же id, без дубля, статус «Занята», цена обновлена, needs_review', row.s === 'rented' && row.nr === true && row.price_day === 31000 && row.description === 'Свежее описание после правки' && (await cnt('SELECT count(*)::int n FROM listings')) === before);
+  ok('БД: тот же id, без дубля, скрыто (pending), прежний статус запомнен, цена обновлена', row.s === 'pending' && row.nr === true && row.price_day === 31000 && row.description === 'Свежее описание после правки' && (await cnt('SELECT count(*)::int n FROM listings')) === before);
   const ph = (await q('SELECT id FROM photos WHERE listing_id=$1 ORDER BY position, id', [lid])).map((r: any) => Number(r.id));
   ok('фото: 2 шт., главным стало бывшее второе, добавленное и удалённое не осталось', ph.length === 2 && ph[0] === orig[1] && ph[1] === orig[0], JSON.stringify({ ph, orig }));
   await page.screenshot({ path: path.join(SHOTS, 'edit-5-done.png') });
   await page.goto(base + '/account/'); await page.waitForSelector('.cab-card');
-  ok('в кабинете: статус «Занята» и пометка о проверке правок', (await text(page, '.cab-card')).includes('Изменения проверяются модератором'));
+  ok('в кабинете: «На модерации» и пометка о возврате прежнего статуса', (await text(page, '.cab-card')).includes('вернётся прежний статус'));
   await page.goto(base + '/place/?edit=999999'); await page.waitForSelector('.acc-empty');
   ok('чужое/несуществующее: сообщение, формы нет', (await text(page, '.acc-empty')).includes('не найдено') && !(await page.$('.pl-wrap')));
   ok('ошибок JS нет', errs.length === 0, errs.join(';'));

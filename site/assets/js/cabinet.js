@@ -233,8 +233,7 @@ function listingCard(l) {
         p ? h('div', { class: 'price' }, h('b', {}, money(p.value)), h('small', {}, p.unit)) : null,
         h('div', { class: 'cab-line' }, h('span', { class: 'st st-' + l.status }, l.status_label), h('span', { class: 'cab-views' }, 'Просмотры: ' + l.views)))),
     l.reject_reason ? h('p', { class: 'cab-reject' }, 'Причина отказа: ' + l.reject_reason) : null,
-    l.needs_review ? h('p', { class: 'cab-note' }, 'Изменения проверяются модератором. Статус автомобиля сохранён.') : null,
-    l.status === 'pending' ? h('p', { class: 'cab-note' }, 'Объявление проверяется модератором. Опубликуем после проверки.') : null,
+    l.status === 'pending' ? h('p', { class: 'cab-note' }, l.needs_review ? 'Изменения проверяются модератором. После одобрения вернётся прежний статус (занята или пауза).' : 'Объявление проверяется модератором. Опубликуем после проверки.') : null,
     acts.childNodes.length ? acts : null,
     l.id && S.cardErr && S.cardErr[l.id] ? h('p', { class: 'cab-err', role: 'alert' }, S.cardErr[l.id]) : null);
 }

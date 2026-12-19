@@ -16,7 +16,7 @@ import { UserBlockedError } from './authErrors.js';
  *  • Цена, залог, пробег, условия и тип коробки/топлива — без повторной модерации.
  *  • Существенное (марка/модель/год/город, описание, условия автопарка, состав фото) — на модерацию:
  *      active → pending (скрыто до одобрения), rejected → pending (повторная отправка), pending остаётся pending;
- *      rented/paused → статус НЕ сбрасывается, объявление помечается пометкой listing_edit_review и попадает в очередь модератора.
+ *      rented/paused → тоже скрывается (pending), прежний статус хранится в listing_edit_review и возвращается после одобрения.
  *  • Статус (Свободна/Занята/Пауза) этой операцией не меняется никогда, кроме описанных выше переходов в pending.
  */
 export const EDITS_PER_HOUR = 30;
@@ -46,7 +46,7 @@ const Body = z.object({
   if (limited === unlimited) ctx.addIssue({ code: 'custom', path: [limited ? 'mileage_unlimited' : 'mileage_limit_km'], message: 'Укажите пробег: лимит в км/сутки или «без ограничений»' });
 });
 
-export type EditResult = { id: number; changed: boolean; moderation: 'none' | 'pending' | 'review' };
+export type EditResult = { id: number; changed: boolean; moderation: 'none' | 'pending' };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
@@ -75,7 +75,7 @@ export async function editWebListing(userId: number, listingId: number, raw: unk
   try {
     const out = await withTx(async (tx) => {
       const cur = (await tx.query(
-        `SELECT l.id, l.status::text AS status, EXISTS(SELECT 1 FROM listing_edit_review er WHERE er.listing_id=l.id) AS needs_review, l.city_id, l.description, l.price_day, l.price_week, l.price_month, l.deposit, l.mileage_limit_km,
+        `SELECT l.id, l.status::text AS status, (SELECT er.prev_status::text FROM listing_edit_review er WHERE er.listing_id=l.id) AS prev_status, l.city_id, l.description, l.price_day, l.price_week, l.price_month, l.deposit, l.mileage_limit_km,
                 l.delivery, l.taxi_apps, l.no_downpayment, l.buyout, l.fleet_terms, u.is_blocked,
                 a.make, a.model, a.year, a.gearbox, a.fuel, a.make_id, a.model_id
            FROM listings l JOIN car_attrs a ON a.listing_id=l.id JOIN users u ON u.id=l.owner_id
@@ -113,19 +113,22 @@ export async function editWebListing(userId: number, listingId: number, raw: unk
         || (cur.description ?? '') !== (d.description ?? '') || (cur.fleet_terms ?? '') !== (d.fleetTerms ?? '');
       if (!significant && termsSame && !mainChanged && !orderChanged) return { changed: false, moderation: 'none' as const, removed: [] as any[] };
 
-      let status: string = cur.status, review: boolean = cur.needs_review, moderation: 'none' | 'pending' | 'review' = 'none';
-      if (cur.status === 'rejected' || cur.status === 'pending') { status = 'pending'; moderation = 'pending'; }      // отклонённое после правки уходит на модерацию заново
-      else if (significant && cur.status === 'active') { status = 'pending'; moderation = 'pending'; }
-      else if (significant) { review = true; moderation = 'review'; }                                                  // занята/пауза: статус сохраняется, правка на проверке
-      if (status === 'pending') review = false;
+      // Существенная правка скрывает объявление до одобрения в любом статусе. У занятой/приостановленной машины прежний статус запоминается
+      // (listing_edit_review) и возвращается после одобрения; у активной возвращается active.
+      let status: string = cur.status, prev: string | null = cur.prev_status, moderation: 'none' | 'pending' = 'none';
+      if (cur.status === 'rejected') { status = 'pending'; moderation = 'pending'; prev = null; }                       // отклонённое после правки уходит на модерацию заново
+      else if (cur.status === 'pending') { moderation = 'pending'; }                                                     // уже на проверке: прежний статус (если был) сохраняется
+      else if (significant) { status = 'pending'; moderation = 'pending'; prev = cur.status === 'rented' || cur.status === 'paused' ? cur.status : null; }
       await tx.query(
         `UPDATE listings SET city_id=$2, title=$3, description=$4, price_day=$5, price_week=$6, price_month=$7, deposit=$8, mileage_limit_km=$9, delivery=$10,
                 taxi_apps=$11, no_downpayment=$12, buyout=$13, fleet_terms=$14, status=$15::text::listing_status,
                 reject_reason=CASE WHEN $15::text='pending' THEN NULL ELSE reject_reason END, updated_at=now() WHERE id=$1`,
         [listingId, city.id, `${make} ${model} ${d.year}`, d.description ?? null, d.priceDay ?? null, d.priceWeek ?? null, d.priceMonth ?? null, d.deposit,
          d.mileageLimitKm ?? null, d.delivery, d.taxiApps, d.noDownpayment, d.buyout, d.fleetTerms ?? null, status]);
-      if (review) await tx.query('INSERT INTO listing_edit_review (listing_id) VALUES ($1) ON CONFLICT (listing_id) DO NOTHING', [listingId]);
+      if (status === 'pending' && prev) await tx.query(`INSERT INTO listing_edit_review (listing_id, prev_status) VALUES ($1,$2::text::listing_status) ON CONFLICT (listing_id) DO NOTHING`, [listingId, prev]);
       else await tx.query('DELETE FROM listing_edit_review WHERE listing_id=$1', [listingId]);
+      if (removed.length) await tx.query(`INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,'photo_remove','listing',$2,$3)`,
+        [userId, listingId, { keys: removed.flatMap((r: any) => [r.storage_key, r.thumb_key]).filter(Boolean) }]);   // следы удалённых файлов для восстановления из резервной копии
       await tx.query('UPDATE car_attrs SET make=$2, model=$3, year=$4, gearbox=$5, fuel=$6, make_id=$7, model_id=$8 WHERE listing_id=$1',
         [listingId, make, model, d.year, d.gearbox ?? null, d.fuel ?? null, cat.makeId, cat.modelId]);
       if (!cat.modelId && (cur.make !== make || cur.model !== model)) await createCatalogRequest(tx, { listingId, userId, makeText: make, modelText: model, makeId: cat.makeId });
@@ -133,7 +136,7 @@ export async function editWebListing(userId: number, listingId: number, raw: unk
       await enqueueChannelSync(listingId, tx);                                      // сайт, бот и канал читают одну БД; пост канала обновится/снимется очередью
       return { changed: true, moderation, removed };
     });
-    if (out.removed.length) await removeWritten(out.removed.flatMap((r: any) => [r.storage_key, r.thumb_key]).filter(Boolean));   // файлы удалённых фото — после COMMIT, best effort
+    // Файлы удалённых фото физически НЕ стираются: они остаются на диске для восстановления из резервной копии (ключи — в audit_log).
     return { id: listingId, changed: out.changed, moderation: out.moderation };
   } catch (e) {
     if (attached && !isDefiniteDbFailure(e) && !(e instanceof EditError) && !(e instanceof UserBlockedError) && !(e instanceof StagingError)) {

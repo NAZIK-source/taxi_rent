@@ -134,10 +134,25 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
 
   const caption = listingCaption(l, { forChannel: true });
   const reply_markup = contactKeyboard(l);
+  // Главное фото — первое по позиции. Telegram-фото (бот) — по file_id; фото, загруженное через сайт, — байтами с диска (JPEG), после проверки хэша.
+  const photos = await q<{ id: number; tg_file_id: string | null; storage_key: string | null; sha256: string | null; bytes: number | null }>(
+    'SELECT id, tg_file_id, storage_key, sha256, bytes FROM photos WHERE listing_id=$1 ORDER BY position, id', [listingId]);
+  const main = photos.find((p) => p.tg_file_id) ?? photos[0];
+  const mainId = main ? Number(main.id) : null;
   if (post) {
     try {
       // При правке пустая клавиатура явно СНИМАЕТ прежние кнопки (если новых нет, например кнопки связи у занятого авто).
       const editMarkup = reply_markup ?? new InlineKeyboard();
+      // Сменилось главное фото (на посте другое или неизвестно какое): заменяем фото В ТОМ ЖЕ сообщении (без нового поста и дубля) вместе с подписью.
+      if (post.has_photo && main && mainId !== (post.photo_id == null ? null : Number(post.photo_id))) {
+        const media = main.tg_file_id ?? (main.storage_key ? await storedPhotoForTelegram(photoStorage(), main) : null);
+        if (!media) throw new Error('main photo is not readable');
+        try {
+          await api.editMessageMedia(post.chat_id, post.message_id, { type: 'photo', media, caption }, { reply_markup: editMarkup });
+          await q('UPDATE channel_posts SET photo_id=$2 WHERE listing_id=$1', [listingId, mainId]);
+          return 'edited';
+        } catch (e) { if (!notModified(e)) throw e; await q('UPDATE channel_posts SET photo_id=$2 WHERE listing_id=$1', [listingId, mainId]); }   // то же фото уже стоит: достаточно подписи
+      }
       if (post.has_photo) await api.editMessageCaption(post.chat_id, post.message_id, { caption, reply_markup: editMarkup });
       else await api.editMessageText(post.chat_id, post.message_id, caption, { reply_markup: editMarkup });
       return 'edited';
@@ -149,10 +164,6 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
     }
   }
 
-  // Главное фото — первое по позиции. Telegram-фото (бот) — по file_id; фото, загруженное через сайт, — байтами с диска (JPEG), после проверки хэша.
-  const photos = await q<{ tg_file_id: string | null; storage_key: string | null; sha256: string | null; bytes: number | null }>(
-    'SELECT tg_file_id, storage_key, sha256, bytes FROM photos WHERE listing_id=$1 ORDER BY position, id', [listingId]);
-  const main = photos.find((p) => p.tg_file_id) ?? photos[0];
   let input: string | InputFile | null = main?.tg_file_id ?? null;
   if (!input && main?.storage_key) {
     input = await storedPhotoForTelegram(photoStorage(), main);
@@ -179,9 +190,9 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
   await q(`UPDATE channel_send_guard SET chat_id=$2, message_id=$3 WHERE listing_id=$1`, [listingId, msg.chat.id, msg.message_id]).catch(() => {});
   await withTx(async (tx) => {
     await tx.query(
-      `INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo) VALUES ($1,$2,$3,$4)
-       ON CONFLICT (listing_id) DO UPDATE SET chat_id=$2, message_id=$3, has_photo=$4, posted_at=now()`,
-      [listingId, msg.chat.id, msg.message_id, !!input]);
+      `INSERT INTO channel_posts (listing_id, chat_id, message_id, has_photo, photo_id) VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (listing_id) DO UPDATE SET chat_id=$2, message_id=$3, has_photo=$4, photo_id=$5, posted_at=now()`,
+      [listingId, msg.chat.id, msg.message_id, !!input, input ? mainId : null]);
     await tx.query('DELETE FROM channel_send_guard WHERE listing_id=$1', [listingId]);
   });
   return 'posted';
