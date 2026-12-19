@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:background="#FFFFFF">
+
+    <WebView android:id="@+id/web" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="invisible" />
+
+    <LinearLayout android:id="@+id/splash" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:background="@color/yellow" android:gravity="center" android:orientation="vertical">
+        <ImageView android:layout_width="140dp" android:layout_height="140dp" android:src="@drawable/ic_car" android:contentDescription="@null" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="TaxiRent"
+            android:textColor="@color/ink" android:textSize="28sp" android:textStyle="bold" />
+        <ProgressBar android:layout_width="36dp" android:layout_height="36dp" android:layout_marginTop="24dp" android:indeterminateTint="@color/ink" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="12dp"
+            android:text="@string/loading" android:textColor="@color/ink" android:textSize="14sp" />
+    </LinearLayout>
+
+    <LinearLayout android:id="@+id/error" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:background="#FFFFFF" android:gravity="center" android:orientation="vertical" android:padding="32dp" android:visibility="gone">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/error_title"
+            android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" android:gravity="center" />
+        <TextView android:id="@+id/error_text" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="12dp"
+            android:textColor="#5F6368" android:textSize="15sp" android:gravity="center" />
+        <Button android:id="@+id/retry" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginTop="24dp"
+            android:minWidth="180dp" android:text="@string/retry" android:textColor="@color/ink" android:backgroundTint="@color/yellow" />
+    </LinearLayout>
+</FrameLayout>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">TaxiRent</string>
+    <string name="loading">Загружаем TaxiRent…</string>
+    <string name="error_title">Не удалось загрузить страницу</string>
+    <string name="error_offline">Нет подключения к интернету. Проверьте сеть и повторите.</string>
+    <string name="error_generic">Сайт временно недоступен. Повторите попытку через минуту.</string>
+    <string name="error_ssl">Не удалось установить защищённое соединение.</string>
+    <string name="retry">Повторить</string>
+    <string name="no_app">Не найдено приложение для этой ссылки</string>
+    <string name="pick_photo">Выберите фото</string>
+</resources>

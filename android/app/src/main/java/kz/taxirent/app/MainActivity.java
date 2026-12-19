@@ -1,0 +1,196 @@
+package kz.taxirent.app;
+
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.Uri;
+import android.net.http.SslError;
+import android.os.Bundle;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.SslErrorHandler;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.Locale;
+
+/**
+ * Оболочка для сайта https://taxirent.kz: один WebView, тот же аккаунт, API и БД.
+ * Только HTTPS; JavaScript-мостов (addJavascriptInterface) нет; ссылки на WhatsApp, Telegram, телефон и сторонние сайты открываются во внешних приложениях.
+ */
+public class MainActivity extends Activity {
+    private static final String HOME = "https://taxirent.kz/";
+    private static final int REQ_FILE = 1;
+
+    private WebView web;
+    private View splash, error;
+    private TextView errorText;
+    private ValueCallback<Uri[]> fileCallback;
+    private boolean pageError, shown;
+    private String failedUrl;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        setContentView(R.layout.activity_main);
+        web = findViewById(R.id.web);
+        splash = findViewById(R.id.splash);
+        error = findViewById(R.id.error);
+        errorText = findViewById(R.id.error_text);
+        ((Button) findViewById(R.id.retry)).setOnClickListener(v -> retry());
+        setupWebView();
+        if (state != null && web.restoreState(state) != null) { if (!online()) showError(R.string.error_offline); }
+        else load(HOME);
+    }
+
+    private void setupWebView() {
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setSupportMultipleWindows(false);
+        s.setSafeBrowsingEnabled(true);
+        s.setTextZoom(100);
+        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.1");
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);                      // сессия сайта (cookie) хранится в WebView и переживает перезапуск приложения
+        cm.setAcceptThirdPartyCookies(web, false);
+        web.setWebViewClient(new Client());
+        web.setWebChromeClient(new Chrome());
+    }
+
+    // ───── навигация ─────
+    private static boolean ownHost(String h) { return "taxirent.kz".equals(h) || "www.taxirent.kz".equals(h); }
+
+    private void load(String url) {
+        pageError = false;
+        if (!online()) { failedUrl = url; showError(R.string.error_offline); return; }
+        if (!shown) { splash.setVisibility(View.VISIBLE); }
+        error.setVisibility(View.GONE);
+        web.loadUrl(url);
+    }
+
+    private void retry() {
+        String u = failedUrl;
+        failedUrl = null;
+        Uri p = u == null ? null : Uri.parse(u);
+        load(p != null && "https".equals(p.getScheme()) && ownHost(p.getHost()) ? u : HOME);
+    }
+
+    private boolean online() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        Network n = cm == null ? null : cm.getActiveNetwork();
+        NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+        return c != null && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    private void showError(int msg) {
+        pageError = true;
+        errorText.setText(msg);
+        splash.setVisibility(View.GONE);
+        web.setVisibility(View.INVISIBLE);
+        error.setVisibility(View.VISIBLE);
+    }
+
+    private void external(Intent i) {
+        try { startActivity(i); } catch (ActivityNotFoundException | SecurityException e) { Toast.makeText(this, R.string.no_app, Toast.LENGTH_SHORT).show(); }
+    }
+
+    /** true — переход обработан здесь (WebView его не выполняет). */
+    private boolean route(Uri u) {
+        String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+        String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+        switch (scheme) {
+            case "https":
+                if (ownHost(host)) return false;                                                  // сайт TaxiRent — внутри приложения
+                external(new Intent(Intent.ACTION_VIEW, u));                                      // wa.me, t.me и любые другие сайты — во внешнем приложении/браузере
+                return true;
+            case "http":
+                if (ownHost(host)) { web.loadUrl(u.buildUpon().scheme("https").build().toString()); return true; }   // небезопасный адрес сайта — только по HTTPS
+                return true;                                                                       // чужой HTTP не открываем
+            case "tel": case "sms": case "mailto":
+                external(new Intent("tel".equals(scheme) ? Intent.ACTION_DIAL : Intent.ACTION_VIEW, u));
+                return true;
+            case "whatsapp": case "tg": case "telegram":
+                external(new Intent(Intent.ACTION_VIEW, u));
+                return true;
+            default:
+                return true;                                                                       // javascript:, file:, content:, data:, intent: и т.п. блокируются
+        }
+    }
+
+    private class Client extends WebViewClient {
+        @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return route(r.getUrl()); }
+        @Override public void onPageStarted(WebView v, String url, Bitmap icon) { pageError = false; }
+        @Override public void onPageFinished(WebView v, String url) {
+            if (pageError) return;
+            shown = true;
+            error.setVisibility(View.GONE);
+            splash.setVisibility(View.GONE);
+            web.setVisibility(View.VISIBLE);
+            CookieManager.getInstance().flush();
+        }
+        @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+            if (!r.isForMainFrame()) return;
+            failedUrl = r.getUrl().toString();
+            showError(online() ? R.string.error_generic : R.string.error_offline);
+        }
+        @Override public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse resp) {
+            if (r.isForMainFrame() && resp.getStatusCode() >= 500) { failedUrl = r.getUrl().toString(); showError(R.string.error_generic); }
+        }
+        @Override public void onReceivedSslError(WebView v, SslErrorHandler h, SslError e) {
+            h.cancel();                                                                            // сертификат не принимаем никогда
+            failedUrl = e.getUrl();
+            showError(R.string.error_ssl);
+        }
+    }
+
+    // ───── выбор фото из галереи (системный выбор файлов, разрешения на хранилище не нужны) ─────
+    private class Chrome extends WebChromeClient {
+        @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+            if (fileCallback != null) fileCallback.onReceiveValue(null);
+            fileCallback = cb;
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+            if (p != null && p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            try { startActivityForResult(Intent.createChooser(i, getString(R.string.pick_photo)), REQ_FILE); }
+            catch (ActivityNotFoundException e) { fileCallback = null; cb.onReceiveValue(null); Toast.makeText(MainActivity.this, R.string.no_app, Toast.LENGTH_SHORT).show(); }
+            return true;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        if (req != REQ_FILE) { super.onActivityResult(req, res, data); return; }
+        if (fileCallback != null) {
+            fileCallback.onReceiveValue(res == RESULT_OK ? WebChromeClient.FileChooserParams.parseResult(res, data) : null);
+            fileCallback = null;
+        }
+    }
+
+    // ───── системные события ─────
+    @Override
+    public void onBackPressed() {
+        if (error.getVisibility() == View.VISIBLE) { finish(); return; }
+        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
+    @Override protected void onPause() { super.onPause(); CookieManager.getInstance().flush(); web.onPause(); }
+    @Override protected void onResume() { super.onResume(); web.onResume(); }
+    @Override protected void onDestroy() { if (fileCallback != null) fileCallback.onReceiveValue(null); web.destroy(); super.onDestroy(); }
+}
