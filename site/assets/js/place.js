@@ -167,7 +167,7 @@ async function uploadOne(e, gen) {
     }
     const code = r.data && r.data.error;
     if (r.status === 429 && (code === 'busy' || code === 'upload_in_progress')) { e.msg = 'Ждём очереди…'; drawPhotos(); await sleep(Math.max(2, r.retry || 3) * 1000); if (gen !== S.gen || e.gone) return; continue; }
-    e.state = 'err'; e.msg = r.net ? 'Нет связи. Проверьте интернет и повторите.' : ((r.data && r.data.message) || PHOTO_MSG[r.status] || 'Не удалось загрузить фото'); return drawPhotos();
+    e.state = 'err'; e.msg = r.net ? 'Нет связи. Проверьте интернет и повторите.' : ((r.data && r.data.message) || (r.status === 413 && blob.size <= MAX_BYTES ? 'Сервер отклонил загрузку (413). Сообщите в поддержку: taxirent.kz@gmail.com' : PHOTO_MSG[r.status]) || 'Не удалось загрузить фото'); return drawPhotos();
   }
   e.state = 'err'; e.msg = 'Сервер занят. Повторите через минуту.'; drawPhotos();
 }
