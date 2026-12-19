@@ -128,7 +128,7 @@ public class MainActivity extends Activity {
         s.setSupportMultipleWindows(false);
         s.setSafeBrowsingEnabled(true);
         s.setTextZoom(100);
-        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.2.4" + (debuggable() ? " TaxiRentDiag" : ""));
+        s.setUserAgentString(s.getUserAgentString() + " TaxiRentApp/0.2.5" + (debuggable() ? " TaxiRentDiag" : ""));
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);                      // сессия сайта (cookie) хранится в WebView и переживает перезапуск приложения
         cm.setAcceptThirdPartyCookies(web, false);
