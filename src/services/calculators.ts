@@ -16,10 +16,10 @@ export type Step = {
 export const MONTH_DAYS = 30;
 
 export const DRIVER_STEPS: Step[] = [
-  { key: 'revenue', unit: 'money', min: 1, max: 10_000_000, prompt: 'Сколько вы зарабатываете за один рабочий день (выручка до вычета комиссии, ₸)? Например: 35000' },
-  { key: 'workDays', unit: 'days', min: 1, max: 31, def: 26, prompt: 'Сколько дней в месяц вы работаете? (1–31)' },
+  { key: 'revenue', unit: 'money', min: 0, max: 10_000_000, prompt: 'Сколько вы зарабатываете за один рабочий день (выручка до вычета комиссии, ₸)? Например: 35000' },
+  { key: 'workDays', unit: 'days', min: 1, max: 30, def: 26, prompt: 'Сколько дней в месяц вы работаете? Целое число от 1 до 30 (расчётный месяц — 30 дней).' },
   { key: 'rent', unit: 'money', min: 0, max: 1_000_000, prompt: 'Аренда автомобиля в сутки, ₸ (если свой автомобиль — 0).' },
-  { key: 'rentDays', unit: 'days', min: 0, max: 31, def: -1, prompt: 'За сколько дней в месяц вы платите аренду? Обычно за все дни, когда автомобиль у вас (0–31). Пропуск = столько же, сколько рабочих дней.' },
+  { key: 'rentDays', unit: 'days', min: 0, max: 30, prompt: 'За сколько оплачиваемых дней аренды в месяц вы платите? Целое число от 0 до 30 (если арендуете на все сутки месяца — 30; свой автомобиль — 0).' },
   { key: 'fuel', unit: 'money', min: 0, max: 1_000_000, prompt: 'Топливо (газ или бензин) за рабочий день, ₸.' },
   { key: 'commission', unit: 'percent', min: 0, max: 99, def: 0, prompt: 'Комиссия сервиса или таксопарка, % от выручки (0–99). Если комиссии нет — 0.' },
   { key: 'tax', unit: 'percent', min: 0, max: 99, def: 0, prompt: 'Налоги, % от дохода после комиссии (0–99). Ставку определяете вы или бухгалтер; если налог не платите — 0.' },
@@ -28,8 +28,8 @@ export const DRIVER_STEPS: Step[] = [
 
 export const OWNER_STEPS: Step[] = [
   { key: 'carPrice', unit: 'money', min: 1, max: 1_000_000_000, prompt: 'Стоимость автомобиля, ₸. Например: 9 млн или 9000000' },
-  { key: 'rentDay', unit: 'money', min: 1, max: 1_000_000, prompt: 'Аренда в сутки, ₸.' },
-  { key: 'downtime', unit: 'days', min: 0, max: 30, def: 4, prompt: 'Простой в месяц: сколько дней автомобиль не сдан (0–30)?' },
+  { key: 'rentDay', unit: 'money', min: 0, max: 1_000_000, prompt: 'Аренда в сутки, ₸.' },
+  { key: 'downtime', unit: 'days', min: 0, max: 30, def: 4, prompt: 'Простой в месяц: сколько дней автомобиль не сдан? Целое число от 0 до 30.' },
   { key: 'service', unit: 'money', min: 0, max: 10_000_000, def: 0, prompt: 'Обслуживание в месяц, ₸: ТО, шины, мелкий ремонт.' },
   { key: 'otherYear', unit: 'money', min: 0, max: 100_000_000, def: 0, prompt: 'Прочие расходы в год, ₸: страховка, налог на транспорт, техосмотр.' },
   { key: 'tax', unit: 'percent', min: 0, max: 99, def: 0, prompt: 'Налог, % от выручки (0–99). Ставку определяете вы или бухгалтер; если нет — 0.' },
@@ -38,16 +38,30 @@ export const OWNER_STEPS: Step[] = [
 
 export const stepsOf = (k: CalcKind) => (k === 'driver' ? DRIVER_STEPS : OWNER_STEPS);
 
-/** Разбор числа: «35000», «35 000 ₸», «35к», «35 тыс», «9 млн», «12,5», «15%». null — не число или вне диапазона. */
+/**
+ * Разбор числа со строгими единицами по типу шага:
+ *  money   — «35000», «35 000 ₸», «35к», «35 тыс», «9 млн», «12,5 млн»; процент и «дн.» не принимаются;
+ *  percent — «15», «12,5», «15%»; тенге и «к/млн» не принимаются;
+ *  days    — только целое число без единиц и дробей.
+ * null — не число, чужие единицы или вне диапазона.
+ */
 export function parseAmount(raw: string, step: Pick<Step, 'min' | 'max' | 'unit'>): number | null {
   let s = String(raw ?? '').toLowerCase().trim().replace(/\u00a0/g, ' ');
   if (!s || s.length > 30) return null;
-  s = s.replace(/₸|тг|тенге|%/g, '').trim();
   let mult = 1;
-  const m = s.match(/^(.*?)\s*(к|k|тыс\.?|тысяч|млн\.?|миллион(?:а|ов)?|m)$/);
-  if (m && step.unit === 'money') { mult = /^(к|k|тыс)/.test(m[2]) ? 1000 : 1_000_000; s = m[1]; }
-  s = s.replace(/\s+/g, '').replace(',', '.');
-  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  if (step.unit === 'days') {
+    if (!/^\d{1,3}$/.test(s)) return null;
+  } else if (step.unit === 'percent') {
+    s = s.replace(/\s*%$/, '');
+    if (!/^\d{1,3}([.,]\d{1,2})?$/.test(s)) return null;
+    s = s.replace(',', '.');
+  } else {
+    s = s.replace(/\s*(₸|тг|тенге)$/, '');
+    const m = s.match(/^(.*?)\s*(к|k|тыс\.?|тысяч|млн\.?|миллион(?:а|ов)?|m)$/);
+    if (m) { mult = /^(к|k|тыс)/.test(m[2]) ? 1000 : 1_000_000; s = m[1].trim(); }
+    s = s.replace(/\s+/g, '').replace(',', '.');
+    if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
+  }
   const n = Number(s) * mult;
   if (!Number.isFinite(n)) return null;
   const r = Math.round(n * 100) / 100;
@@ -60,7 +74,7 @@ export const pct = (n: number) => `${(Math.round(n * 10) / 10).toString().replac
 
 export type DriverInput = { revenue: number; workDays: number; rent: number; rentDays: number; fuel: number; commission: number; tax: number; other: number };
 export function driverCalc(i: DriverInput) {
-  const rentDays = i.rentDays < 0 ? i.workDays : i.rentDays;
+  const rentDays = i.rentDays;
   const gross = i.revenue * i.workDays;
   const commission = gross * i.commission / 100;
   const afterCommission = gross - commission;

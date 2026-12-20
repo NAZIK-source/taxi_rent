@@ -142,14 +142,8 @@ export function createBot(token: string) {
       return ctx.reply('Выберите действие. У вас есть незавершённое объявление — продолжите ввод или отправьте /cancel.', { reply_markup: mainMenu });
     }
     await clearState(ctx.from!.id);
-    if (!user.phone) {
-      await setState(ctx.from!.id, 'phone');
-      return ctx.reply(
-        'Добро пожаловать в TaxiRent! Здесь водители находят авто в аренду под такси, а владельцы бесплатно размещают объявления.\n\nПоделитесь номером телефона — он будет в ваших объявлениях:',
-        { reply_markup: new Keyboard().requestContact('📱 Отправить мой номер').resized().oneTime() },
-      );
-    }
-    await ctx.reply('Выберите действие:', { reply_markup: mainMenu });
+    // Меню доступно сразу, без телефона: номер запрашивается только при размещении автомобиля (startAdd).
+    await ctx.reply(user.phone ? 'Выберите действие:' : 'Добро пожаловать в TaxiRent! Здесь водители находят авто в аренду под такси, а владельцы бесплатно размещают объявления. Выберите действие:', { reply_markup: mainMenu });
   });
   bot.command('cancel', async (ctx) => { await clearState(ctx.from!.id); await ctx.reply('Отменено.', { reply_markup: mainMenu }); });
   bot.command('add', (ctx) => startAdd(ctx));
@@ -203,12 +197,15 @@ export function createBot(token: string) {
       throw e;
     }
     await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='phone'`, [ctx.from.id]);
-    await ctx.reply('Спасибо! Теперь можно добавлять автомобили.', { reply_markup: mainMenu });
+    await ctx.reply('Спасибо! Теперь нажмите «🚘 Сдать автомобиль».', { reply_markup: mainMenu });
   });
 
   async function startAdd(ctx: any) {
     const u = await me(ctx);
-    if (!u.phone) return ctx.reply('Сначала отправьте номер телефона: /start');
+    if (!u.phone) {       // номер нужен только для размещения: состояние не создаём, кнопка работает без шага
+      return ctx.reply('Чтобы разместить автомобиль, поделитесь номером телефона — он будет в ваших объявлениях:',
+        { reply_markup: new Keyboard().requestContact('📱 Отправить мой номер').resized().oneTime() });
+    }
     if (await activeDraftStep(ctx.from.id)) return ctx.reply('У вас есть незавершённое объявление. Продолжите ввод по последнему вопросу или отправьте /cancel, чтобы начать заново.');
     await setState(ctx.from.id, 'make', { draftId: randomUUID() });
     await ctx.reply('Марка автомобиля? Например: Toyota', { reply_markup: { remove_keyboard: true } });
@@ -218,7 +215,7 @@ export function createBot(token: string) {
     const u = await me(ctx);
     await q(`DELETE FROM bot_state WHERE tg_id=$1 AND step='new_price'`, [ctx.from.id]);   // незавершённый ввод цены не должен «поймать» следующее сообщение
     const items = await listByOwner(u.id);
-    if (!items.length) return ctx.reply('У вас пока нет объявлений. Нажмите «➕ Добавить авто».', { reply_markup: mainMenu });
+    if (!items.length) return ctx.reply('У вас пока нет объявлений. Нажмите «🚘 Сдать автомобиль».', { reply_markup: mainMenu });
     for (const l of items) await ctx.reply(...(await cardArgs(l)));
   }
 
