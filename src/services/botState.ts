@@ -6,7 +6,7 @@ const NOT_A_DRAFT = new Set(['new_price', 'reject_reason', 'phone']);
 /** Есть ли у пользователя незавершённое создание объявления (шаги мастера, фото, предпросмотр). */
 export async function activeDraftStep(tgId: number): Promise<string | null> {
   const r = (await q<{ step: string }>('SELECT step FROM bot_state WHERE tg_id=$1', [tgId]))[0];
-  return r && !NOT_A_DRAFT.has(r.step) ? r.step : null;
+  return r && !NOT_A_DRAFT.has(r.step) && !r.step.startsWith('calc:') ? r.step : null;     // калькулятор — не черновик объявления
 }
 
 /**

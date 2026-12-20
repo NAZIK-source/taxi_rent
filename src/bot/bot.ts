@@ -24,6 +24,8 @@ import { advanceStep, toggleOpt } from '../services/wizard.js';
 import { resolveMakeText, resolveModelText, searchCatalog } from '../services/carCatalog.js';
 import { cityKb, fuelKb, FUELS, gearKb, GEARS, optsKb, photoKb } from './wizardKb.js';
 import { activeDraftStep, claimPriceInput, restorePriceInput } from '../services/botState.js';
+import { buildMainMenu, resolveBotLinks } from './menu.js';
+import { registerBotMenu } from './calcFlow.js';
 import { albumText, photoAddedText, photoOverLimitText, photoPromptText, SKIP_LABEL, SKIP_LABELS } from './photoTexts.js';
 
 type State = { step: string; data: Record<string, any> };
@@ -45,7 +47,9 @@ const parseMoney = (s: string) => {
   return Number.isInteger(n) && n >= 0 ? n : null;
 };
 
-const mainMenu = new Keyboard().text('➕ Добавить авто').text('📋 Мои объявления').resized();
+// Главное меню строится по реализованным функциям и настроенным ссылкам (см. menu.ts); пересобирается в createBot.
+let botLinks = resolveBotLinks();
+let mainMenu = buildMainMenu(botLinks);
 
 /** Статус в карточке владельца — явно, словами. */
 const OWNER_STATUS_TITLE: Record<string, string> = {
@@ -89,6 +93,7 @@ const isAuthFlowUpdate = (ctx: any): boolean =>
 
 export function createBot(token: string) {
   const bot = new Bot(token);
+  botLinks = resolveBotLinks(); mainMenu = buildMainMenu(botLinks);
   bot.catch((err) => console.error('bot error', err.error));
 
   // 1) Повторная доставка одного и того же апдейта (ретрай Telegram) обрабатывается только раз.
@@ -149,8 +154,8 @@ export function createBot(token: string) {
   bot.command('cancel', async (ctx) => { await clearState(ctx.from!.id); await ctx.reply('Отменено.', { reply_markup: mainMenu }); });
   bot.command('add', (ctx) => startAdd(ctx));
   bot.command('my', (ctx) => showMine(ctx));
-  bot.hears('➕ Добавить авто', (ctx) => startAdd(ctx));
-  bot.hears('📋 Мои объявления', (ctx) => showMine(ctx));
+  // Меню: каталог, кабинет, канал, сообщества, помощь, калькуляторы (а также кнопки «Сдать»/«Мои автомобили» и их прежние подписи).
+  const calcText = registerBotMenu(bot, { links: botLinks, getMenu: () => mainMenu, startAdd, showMine });
 
   // ---- вход и привязка через deep-link: бот показывает три числа, верное — то, что на экране входа ----
   async function handleAuthStart(ctx: any, payload: string) {
@@ -688,6 +693,7 @@ export function createBot(token: string) {
   bot.on('message:text', async (ctx) => {
     const text = ctx.message.text.trim();
     const st = await getState(ctx.from.id);
+    if (st && ctx.chat.type === 'private' && await calcText(ctx, st)) return;     // ответ в калькуляторе
     if (!st) {
       if (ctx.chat.type !== 'private') return;
       return ctx.reply('Не понял вас. Выберите действие в меню или отправьте /start.', { reply_markup: mainMenu });
