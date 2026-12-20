@@ -1,7 +1,7 @@
 import './env.js';
-process.env.CHANNEL_URL = 'https://t.me/taxirent_kz';
-process.env.DRIVERS_CHAT_URL = 'https://t.me/+AbCdEf12345';
-process.env.OWNERS_CLUB_URL = 'https://t.me/+ZyXwVu98765';
+process.env.CHANNEL_URL = 'https://t.me/TaxiRent_kz';
+process.env.DRIVERS_CHAT_URL = 'https://t.me/TaxiRent_Drivers';
+process.env.OWNERS_CLUB_URL = 'https://t.me/+-TV7y6ZZqM1kMWNi';
 process.env.SUPPORT_URL = 'https://t.me/taxirent_support';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -96,8 +96,8 @@ test('M7: «Найти автомобиль», «Личный кабинет», 
   const id = 2001;
   await send(text(id, MENU.find)); assert.ok(btns(last(id)).includes('taxirent.test/cars/'));
   await send(text(id, MENU.cabinet)); assert.ok(btns(last(id)).includes('taxirent.test/account/'));
-  await send(text(id, MENU.channel)); assert.ok(btns(last(id)).includes('t.me/taxirent_kz'));
-  await send(text(id, MENU.drivers)); assert.ok(btns(last(id)).includes('t.me/+AbCdEf12345'));
+  await send(text(id, MENU.channel)); assert.ok(btns(last(id)).includes('t.me/TaxiRent_kz'));
+  await send(text(id, MENU.drivers)); assert.ok(btns(last(id)).includes('t.me/TaxiRent_Drivers'));
   await send(text(id, MENU.help)); assert.match(last(id).text, /Помощь TaxiRent/); assert.ok(btns(last(id)).includes('taxirent_support')); assert.ok(btns(last(id)).includes('/terms/'));
   assert.doesNotMatch(last(id).text, /Избранное|Подписк/);
   await send(cmd(id, '/help')); assert.match(last(id).text, /Помощь TaxiRent/);
@@ -116,7 +116,7 @@ test('M8: калькулятор водителя без регистрации:
   await send(text(id, '5000')); await send(text(id, '10%')); await send(cb(id, 'cl:s:d:6')); await send(text(id, '20к'));
   const r = last(id);
   assert.match(r.text, /Чистый заработок водителя/); assert.match(r.text, /На руки: 240 000 ₸ в месяц/); assert.match(r.text, /нужна выручка не меньше 19 744 ₸/);
-  assert.ok(btns(r).includes('taxirent.test/cars/')); assert.ok(btns(r).includes('taxirent.test/account/')); assert.ok(btns(r).includes('t.me/taxirent_kz')); assert.ok(btns(r).includes('+AbCdEf12345')); assert.ok(btns(r).includes('cl:n:d'));
+  assert.ok(btns(r).includes('taxirent.test/cars/')); assert.ok(btns(r).includes('taxirent.test/account/')); assert.ok(btns(r).includes('t.me/TaxiRent_kz')); assert.ok(btns(r).includes('t.me/TaxiRent_Drivers')); assert.ok(btns(r).includes('cl:n:d'));
   assert.equal(await stepOf(id), null, 'состояние очищено');
   assert.equal((await q('SELECT count(*)::int n FROM users u JOIN telegram_accounts t ON t.user_id=u.id WHERE t.tg_id=$1 AND u.phone IS NOT NULL', [id]))[0].n, 0, 'телефон не требуется и не создаётся');
 });
@@ -129,7 +129,7 @@ test('M9: калькулятор арендодателя: диалог и ре�
   assert.ok(calls.slice(before).some((c) => c.method === 'answerCallbackQuery' && /устарело/.test(c.payload.text)));
   await send(text(id, '20000')); await send(text(id, '120000')); await send(cb(id, 'cl:s:o:5')); await send(cb(id, 'cl:s:o:6'));
   const r = last(id); assert.match(r.text, /Доходность арендодателя/); assert.match(r.text, /Чистый доход: 230 000 ₸/); assert.match(r.text, /Окупаемость.*3,3 г/);
-  assert.ok(btns(r).includes('cl:add')); assert.ok(btns(r).includes('cl:club')); assert.equal(await stepOf(id), null);
+  assert.ok(btns(r).includes('cl:add')); assert.ok(btns(r).includes('t.me/+-TV7y6ZZqM1kMWNi')); assert.equal(await stepOf(id), null);
   await send(cb(id, 'cl:n:o')); await send(cb(id, 'cl:x')); assert.equal(await stepOf(id), null); assert.match(last(id).text, /отменён/);
   const b2 = calls.length; await send(cb(id, 'cl:x')); assert.ok(calls.slice(b2).some((c) => c.method === 'answerCallbackQuery' && /устарело/.test(c.payload.text)), 'отмена без расчёта');
 });
@@ -153,12 +153,62 @@ test('M11: прежние подписи кнопок работают; «Мои
   await send(text(id, MENU.mine)); assert.match(last(id).text, /пока нет объявлений/);
 });
 
-test('M12: «Клуб владельцев» — ссылка только владельцу с объявлением', async () => {
-  const id = 2006; await withPhone(id);
-  await send(text(id, MENU.club)); assert.ok(!btns(last(id)).includes('ZyXwVu98765')); assert.ok(btns(last(id)).includes('cl:add')); assert.match(last(id).text, /Разместите объявление/);
-  const u = await upsertTelegramUser({ id, username: 'user' + id, name: 'U' });
-  await createCarListing(u.id, car());
-  await send(text(id, MENU.club)); assert.ok(btns(last(id)).includes('ZyXwVu98765'));
+test('M12: «Клуб владельцев» — ссылка всем пользователям, в т.ч. без регистрации и без объявлений', async () => {
+  const id = 2006;
+  await send(text(id, MENU.club)); assert.ok(btns(last(id)).includes('t.me/+-TV7y6ZZqM1kMWNi'));
+  await withPhone(id); await send(text(id, MENU.club)); assert.ok(btns(last(id)).includes('t.me/+-TV7y6ZZqM1kMWNi'));
+  await send(cb(id, 'cl:n:o')); await send(text(id, '9 млн')); await send(text(id, '10000')); await send(cb(id, 'cl:s:o:2'));
+  await send(text(id, '20000')); await send(text(id, '120000')); await send(cb(id, 'cl:s:o:5')); await send(cb(id, 'cl:s:o:6'));
+  assert.ok(btns(last(id)).includes('t.me/+-TV7y6ZZqM1kMWNi'), 'клуб в кнопках результата арендодателя');
+});
+
+test('M12b: реальные ссылки из конфигурации проходят проверку', () => {
+  const l = resolveBotLinks({ CHANNEL_URL: 'https://t.me/TaxiRent_kz', DRIVERS_CHAT_URL: 'https://t.me/TaxiRent_Drivers', OWNERS_CLUB_URL: 'https://t.me/+-TV7y6ZZqM1kMWNi' }, '');
+  assert.equal(l.channel, 'https://t.me/TaxiRent_kz'); assert.equal(l.driversChat, 'https://t.me/TaxiRent_Drivers'); assert.equal(l.ownersClub, 'https://t.me/+-TV7y6ZZqM1kMWNi');
+});
+
+test('M15: калькуляторы — нулевая и отрицательная прибыль, налог при убытке, граничные значения', () => {
+  const d = { revenue: 15000, workDays: 26, rent: 8000, rentDays: -1, fuel: 4000, commission: 0, tax: 0, other: 78000 };
+  assert.equal(driverCalc(d).net, 0); assert.equal(driverCalc(d).netPerWorkDay, 0); assert.equal(driverCalc(d).breakEvenDay, 15000);
+  assert.match(driverText(d), /На руки: 0 ₸/);
+  const neg = driverCalc({ ...d, revenue: 10000, tax: 10 });
+  assert.equal(neg.tax, 26000);                                      // налог от дохода после комиссии, не от прибыли
+  assert.equal(neg.net, 260000 - 26000 - 208000 - 104000 - 78000);
+  assert.equal(driverCalc({ ...d, revenue: 0 }).tax, 0);
+  assert.equal(driverCalc({ ...d, workDays: 1, rentDays: 30 }).rent, 240000);
+  assert.equal(driverCalc({ ...d, commission: 99, tax: 99 }).breakEvenDay! > 0, true);
+  assert.ok(Number.isFinite(driverCalc({ ...d, workDays: 1 }).netPerWorkDay));
+  const o = { carPrice: 9_000_000, rentDay: 10000, downtime: 4, service: 20000, otherYear: 120000, tax: 10, deprec: 10 };
+  assert.equal(ownerCalc(o).tax, 26000); assert.equal(ownerCalc(o).cash, 204000);
+  assert.equal(Math.round(ownerCalc(o).paybackYears! * 100) / 100, 3.68);
+  const zero = ownerCalc({ ...o, rentDay: 0, tax: 0 }); assert.equal(zero.revenue, 0); assert.equal(zero.cash, -30000); assert.equal(zero.paybackYears, null);
+  const be = ownerCalc({ ...o, rentDay: 1000, downtime: 0, tax: 0 }); assert.equal(be.cash, 0); assert.equal(be.paybackYears, null);
+  const noDep = ownerCalc({ ...o, deprec: 0 }); assert.equal(noDep.depMonth, 0); assert.equal(noDep.afterDep, noDep.cash);
+  const posCashNegDep = ownerCalc({ ...o, rentDay: 4000, tax: 0, service: 0, otherYear: 0 }); assert.equal(posCashNegDep.cash, 104000 / 1); assert.ok(posCashNegDep.afterDep > 0 === false || posCashNegDep.afterDep === 104000 - 75000);
+  assert.match(ownerText({ ...o, rentDay: 0 }), /не окупается/); assert.ok(!/NaN|Infinity/.test(ownerText({ ...o, carPrice: 1 })) && !/NaN|Infinity/.test(driverText({ ...d, workDays: 1 })));
+});
+
+test('M16: незавершённое объявление сохраняется при переходах по всем разделам меню и в каждом шаге', async () => {
+  const id = 2008; await withPhone(id);
+  await send(text(id, MENU.add)); await send(text(id, 'Toyota')); assert.equal(await stepOf(id), 'model');
+  const snap = async () => JSON.stringify((await q('SELECT step, data FROM bot_state WHERE tg_id=$1', [id]))[0]);
+  const before = await snap();
+  for (const t of [MENU.find, MENU.cabinet, MENU.channel, MENU.drivers, MENU.club, MENU.help, MENU.calc, MENU.mine, '📋 Мои объявления', MENU.add, '➕ Добавить авто', '/help', '/calc', '/my']) {
+    await send(t.startsWith('/') ? cmd(id, t) : text(id, t));
+    assert.equal(await snap(), before, 'состояние изменилось после: ' + t);
+  }
+  for (const d of ['cl:n:d', 'cl:n:o', 'cl:s:d:1', 'cl:x', 'cl:add']) { await send(cb(id, d)); assert.equal(await snap(), before, 'после callback ' + d); }
+  await send(text(id, 'Camry')); assert.equal(await stepOf(id), 'year', 'мастер продолжает с того же места');
+  await send(cmd(id, '/start')); assert.equal(await stepOf(id), 'year');
+  await send(cmd(id, '/cancel')); assert.equal(await stepOf(id), null);
+});
+
+test('M17: «Сдать автомобиль» в калькуляторе не ломает черновик, а ввод числа в мастере не уходит в калькулятор', async () => {
+  const id = 2009; await withPhone(id);
+  await send(cb(id, 'cl:n:d')); assert.equal(await stepOf(id), 'calc:driver');
+  await send(text(id, MENU.add)); assert.equal(await stepOf(id), 'make');
+  await send(text(id, '30000')); assert.equal(await stepOf(id), 'model', 'число воспринято мастером (марка), а не калькулятором');
+  assert.equal((await q('SELECT count(*)::int n FROM bot_state WHERE tg_id=$1 AND step LIKE $2', [id, 'calc:%']))[0].n, 0);
 });
 
 test('M13: в группах кнопки меню не отвечают', async () => {

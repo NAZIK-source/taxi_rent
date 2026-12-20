@@ -57,9 +57,7 @@ export function registerBotMenu(bot: Bot<any>, deps: Deps) {
   });
   async function club(ctx: any) {
     if (!links.ownersClub) return ctx.reply('Клуб владельцев скоро откроется.');
-    const has = ctx.dbUser?.id && (await q('SELECT 1 FROM listings WHERE owner_id=$1 LIMIT 1', [ctx.dbUser.id]))[0];
-    if (!has) return ctx.reply('🔒 Клуб владельцев — для тех, кто сдаёт автомобили. Разместите объявление, и ссылка станет доступна.', { reply_markup: new InlineKeyboard().text('🚘 Сдать автомобиль', 'cl:add') });
-    await ctx.reply('Клуб владельцев: обмен опытом по сдаче автомобилей, условия, договоры, надёжные арендаторы.', { reply_markup: urlRow(new InlineKeyboard(), '🔒 Войти в клуб', links.ownersClub) });
+    await ctx.reply('Клуб владельцев: обмен опытом по сдаче автомобилей, условия, договоры, надёжные арендаторы. Вступление — по заявке, её рассматривает администрация группы.', { reply_markup: urlRow(new InlineKeyboard(), '🔒 Войти в клуб', links.ownersClub) });
   }
   bot.hears(MENU.club, async (ctx) => { if (priv(ctx)) await club(ctx); });
 
@@ -113,7 +111,7 @@ export function registerBotMenu(bot: Bot<any>, deps: Deps) {
     urlRow(kb, '👤 Личный кабинет', cabinetUrl());
     urlRow(kb, '📢 Канал TaxiRent', links.channel);
     if (kind === 'driver') urlRow(kb, '💬 Чат водителей', links.driversChat);
-    else if (links.ownersClub) kb.text('🔒 Клуб владельцев', 'cl:club').row();
+    else urlRow(kb, '🔒 Клуб владельцев', links.ownersClub);
     await ctx.reply(kind === 'driver' ? driverText(o as DriverInput) : ownerText(o as OwnerInput), { reply_markup: kb });
   }
 
@@ -146,7 +144,6 @@ export function registerBotMenu(bot: Bot<any>, deps: Deps) {
     await ctx.reply('Расчёт отменён.', { reply_markup: menu() });
   });
   bot.callbackQuery('cl:add', async (ctx) => { await ctx.answerCallbackQuery().catch(() => {}); if (priv(ctx)) await deps.startAdd(ctx); });
-  bot.callbackQuery('cl:club', async (ctx) => { await ctx.answerCallbackQuery().catch(() => {}); if (priv(ctx)) await club(ctx); });
 
   /** Текстовый ответ в состоянии «calc:*». true — сообщение обработано. */
   return async function calcText(ctx: any, st: St): Promise<boolean> {
