@@ -26,6 +26,7 @@ import { cityKb, fuelKb, FUELS, gearKb, GEARS, optsKb, photoKb } from './wizardK
 import { activeDraftStep, claimPriceInput, restorePriceInput } from '../services/botState.js';
 import { buildMainMenu, resolveBotLinks } from './menu.js';
 import { registerBotMenu } from './calcFlow.js';
+import { registerBotSearch } from './searchFlow.js';
 import { albumText, photoAddedText, photoOverLimitText, photoPromptText, SKIP_LABEL, SKIP_LABELS } from './photoTexts.js';
 
 type State = { step: string; data: Record<string, any> };
@@ -149,6 +150,7 @@ export function createBot(token: string) {
   bot.command('add', (ctx) => startAdd(ctx));
   bot.command('my', (ctx) => showMine(ctx));
   // Меню: каталог, кабинет, канал, сообщества, помощь, калькуляторы (а также кнопки «Сдать»/«Мои автомобили» и их прежние подписи).
+  registerBotSearch(bot);
   const calcText = registerBotMenu(bot, { links: botLinks, getMenu: () => mainMenu, startAdd, showMine });
 
   // ---- вход и привязка через deep-link: бот показывает три числа, верное — то, что на экране входа ----

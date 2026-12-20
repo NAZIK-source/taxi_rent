@@ -34,11 +34,6 @@ export function registerBotMenu(bot: Bot<any>, deps: Deps) {
   bot.hears([MENU.add, LEGACY.add], (ctx) => priv(ctx) ? deps.startAdd(ctx) : undefined);
   bot.hears([MENU.mine, LEGACY.mine], (ctx) => priv(ctx) ? deps.showMine(ctx) : undefined);
 
-  bot.hears(MENU.find, async (ctx) => {
-    if (!priv(ctx)) return;
-    const kb = urlRow(new InlineKeyboard(), '🔎 Открыть каталог', catalogUrl());
-    await ctx.reply(isHttps(catalogUrl()) ? 'Каталог автомобилей TaxiRent: фильтры по городу, цене, топливу и коробке. Поиск прямо в боте появится позже.' : `Каталог: ${catalogUrl()}`, { reply_markup: kb });
-  });
   bot.hears(MENU.cabinet, async (ctx) => {
     if (!priv(ctx)) return;
     const kb = urlRow(new InlineKeyboard(), '👤 Открыть кабинет', cabinetUrl());
