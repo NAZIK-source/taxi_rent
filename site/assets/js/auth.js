@@ -1,10 +1,10 @@
 // Вход на сайте через Telegram-бота. Токены живут только в HttpOnly-cookie и недоступны этому коду;
 // здесь нет ни localStorage, ни sessionStorage, ни IndexedDB. Имена вставляются через textContent.
-import { clearToasts, h, toast } from './ui.js?v=02cf691aea';
-import { avatarEl } from './avatar.js?v=7bfa180a7b';
-import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=c158000bfd';
+import { clearToasts, h, toast } from './ui.js?v=d30f3f4358';
+import { avatarEl } from './avatar.js?v=e7e2d617fb';
+import { mountEmailFlow, mountPasswordSet } from './emailflow.js?v=091f011dfe';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
-import { track } from './analytics.js?v=76ac44716a';
+import { track } from './analytics.js?v=ddd39c0064';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Accept: 'application/json' };
 const hasHint = () => /(?:^|;\s*)tr_s=1(?:;|$)/.test(document.cookie);   // не секрет: «возможно, есть сессия»

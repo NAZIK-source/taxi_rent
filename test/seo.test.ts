@@ -59,6 +59,8 @@ test('S4: /car/?id=N — серверные title/description/canonical/OG/Twitt
   const a = await get(String(ids.active)); const b = await get(String(ids.active2));
   assert.equal(a.statusCode, 200); assert.match(String(a.headers['content-type']), /text\/html/);
   const base = new URL(config.siteUrl).origin;
+  for (const r of [a, b]) { const c = String(r.headers['content-security-policy']); assert.match(c, /script-src 'self' https:\/\/www\.googletagmanager\.com(;|$)/); assert.match(c, /connect-src [^;]*https:\/\/\*\.google-analytics\.com/); assert.doesNotMatch(c, /unsafe-inline[^;]*;?.*script-src|script-src[^;]*unsafe-(inline|eval)|doubleclick/); assert.match(c, /object-src 'none'/); }
+  assert.ok((await get('999999999')).headers['content-security-policy'], 'helmet остаётся включённым и на 404');
   assert.ok(a.body.includes(`<link rel="canonical" href="${base}/car/?id=${ids.active}">`)); assert.ok(a.body.includes(`property="og:url" content="${base}/car/?id=${ids.active}"`));
   for (const re of [/<title>[^<]+— аренда под такси[^<]*<\/title>/, /name="description" content="[^"]{20,}"/, /property="og:title"/, /property="og:image" content="[^"]+"/, /name="twitter:card" content="summary_large_image"/, /name="twitter:title"/, /og:site_name/]) assert.match(a.body, re);
   assert.equal((a.body.match(/<title>/g) || []).length, 1); assert.equal((a.body.match(/rel="canonical"/g) || []).length, 1); assert.equal((a.body.match(/property="og:title"/g) || []).length, 1);
@@ -91,6 +93,9 @@ test('S5: manifest, иконки, og:image, twitter и ссылки на manifes
   }
   for (const f of ['index.html', 'cars/index.html', 'privacy/index.html']) assert.ok(/og:image" content="https:\/\/taxirent\.kz\/assets\/img\/og-default\.jpg"/.test(readFileSync('site/' + f, 'utf8')));
   assert.ok(readFileSync('site/assets/img/og-default.jpg').length > 5000);
+  { const n2 = readFileSync('deploy/work/nginx/taxirent.kz.conf', 'utf8');
+    assert.match(n2, /location = \/car\/ \{[\s\S]*?proxy_intercept_errors on;[\s\S]*?error_page 502 503 504 = @car_down;/); assert.match(n2, /location = \/car\/index\.html \{ return 301 \/car\/\$is_args\$args; \}/);
+    const csp = readFileSync('src/api/server.ts', 'utf8'); assert.match(csp, /CAR_PAGE_CSP/); assert.ok(!/doubleclick|googleadservices|unsafe-eval/.test(csp.slice(csp.indexOf('CAR_PAGE_CSP'), csp.indexOf('CAR_PAGE_CSP') + 1200))); }
   const ng = readFileSync('deploy/work/nginx/taxirent.kz.conf', 'utf8'); assert.match(ng, /location = \/car\/ \{[\s\S]*?proxy_pass http:\/\/127\.0\.0\.1:3200;[\s\S]*?error_page 502 503 504 = @car_down/); assert.match(ng, /location @car_down \{[\s\S]*?Retry-After "120"[\s\S]*?X-Robots-Tag "noindex"[\s\S]*?return 503 /); assert.doesNotMatch(ng, /car_static|rewrite \^ \/car\/index\.html/); assert.match(ng, /location = \/api\/web\/me\/staged-photos \{[\s\S]*?client_max_body_size 11m;[\s\S]*?\}\s*location \/api\/ \{[\s\S]*?client_max_body_size 64k;/); assert.match(ng, /location = \/manifest\.webmanifest \{[\s\S]*?application\/manifest\+json/);
   assert.match(readFileSync('Dockerfile', 'utf8'), /COPY site\/car\/index\.html \.\/site-templates\/car\.html/); assert.match(readFileSync('.dockerignore', 'utf8'), /!site\/car\/index\.html/);
   assert.ok(/ld\+json"\]'\)\) return/.test(readFileSync('site/assets/js/car.js', 'utf8')), 'клиент не дублирует JSON-LD');
@@ -98,7 +103,11 @@ test('S5: manifest, иконки, og:image, twitter и ссылки на manifes
 
 test('S6: GA4 — ID, только после согласия, белый список событий, вызовы в нужных местах, без рекламы/Яндекса/innerHTML, политика обновлена', () => {
   const a = readFileSync('site/assets/js/analytics.js', 'utf8');
-  assert.match(a, /G-CHHDME8CWG/); assert.doesNotMatch(a, /send_page_view: false|'event', 'page_view'/); assert.match(a, /gtag\('set', \{ page_location: safeLocation\(\), page_referrer: '' \}\)/); assert.match(a, /allow_google_signals: false/); assert.match(a, /allow_ad_personalization_signals: false/); assert.match(a, /ad_storage: 'denied'/);
+  assert.match(a, /G-CHHDME8CWG/); assert.doesNotMatch(a, /send_page_view: false|'event', 'page_view'/); assert.match(a, /gtag\('set', \{ page_location: safeLocation\(\), page_referrer: '', page_title: safeTitle\(\) \}\)/); assert.match(a, /allow_google_signals: false/); assert.match(a, /allow_ad_personalization_signals: false/); assert.match(a, /ad_storage: 'denied'/);
+  // F1/F2 аудита: свободный текст не уходит; повторное согласие возобновляет сбор; другие вкладки синхронизируются
+  assert.doesNotMatch(a, /item_name/); assert.doesNotMatch(readFileSync('site/assets/js/car.js', 'utf8'), /item_name/);
+  assert.match(a, /const METHODS = \[/); assert.match(a, /function resume\(\)/); assert.match(a, /addEventListener\('storage'/); assert.match(a, /!active/);
+  assert.match(readFileSync('site/assets/js/cars.js', 'utf8'), /confirmedSearch\(p\)/);
   assert.match(a, /consent\(\) !== 'granted'/); assert.match(a, /location\.hostname !== HOST \|\| navigator\.webdriver/); assert.match(a, /globalPrivacyControl/);
   assert.ok(!/innerHTML|insertAdjacentHTML|eval\(|yandex|mc\.yandex|doubleclick|googleadservices/i.test(a));
   for (const ev of ['page_view', 'login', 'sign_up', 'view_item', 'search', 'contact_click', 'listing_created', 'generate_lead']) assert.match(a, new RegExp(`\\b${ev}\\b`));

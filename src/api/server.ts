@@ -93,6 +93,18 @@ export async function sendTelegramPhoto(
   }
 }
 
+/**
+ * CSP серверной карточки /car/. Стандартная политика helmet (script-src 'self', connect-src только 'self') блокировала бы Google tag и отправку событий;
+ * статические страницы nginx отдаёт без CSP. Здесь — узкое разрешение ТОЛЬКО для GA4 (без рекламных доменов doubleclick/googleadservices и без 'unsafe-inline' для скриптов).
+ */
+export const CAR_PAGE_CSP = [
+  "default-src 'self'", "base-uri 'self'", "object-src 'none'", "frame-ancestors 'self'", "form-action 'self'",
+  "script-src 'self' https://www.googletagmanager.com",
+  "connect-src 'self' https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com",
+  "img-src 'self' data: https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com",
+  "style-src 'self' 'unsafe-inline'", "font-src 'self' data:", 'upgrade-insecure-requests',
+].join('; ');
+
 export function buildServer(bot?: Bot) {
   const app = Fastify({ logger: false, trustProxy: config.trustProxy as any, bodyLimit: 64 * 1024 });
 
@@ -127,7 +139,7 @@ export function buildServer(bot?: Bot) {
     // Карточка с серверной SEO-разметкой (nginx проксирует сюда только /car/; при недоступности приложения отдаёт статический файл)
     pub.get('/car/', async (req, reply) => {
       const r = await renderCarPage((req.query as any)?.id);
-      return reply.code(r.status).header('content-type', 'text/html; charset=utf-8').header('cache-control', r.status === 200 ? 'public, max-age=300' : 'public, max-age=60').send(r.html);
+      return reply.code(r.status).header('content-security-policy', CAR_PAGE_CSP).header('content-type', 'text/html; charset=utf-8').header('cache-control', r.status === 200 ? 'public, max-age=300' : 'public, max-age=60').send(r.html);
     });
     pub.get('/sitemap.xml', async (_req, reply) => {
       reply.header('content-type', 'application/xml; charset=utf-8').header('cache-control', 'public, max-age=900');

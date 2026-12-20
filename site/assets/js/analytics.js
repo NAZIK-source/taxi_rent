@@ -20,44 +20,65 @@ let mem = null;
 const consent = () => read() || mem;
 
 // Параметры: белый список по событиям; значения — короткие безопасные строки/числа.
+// Свободный текст пользователя в GA не уходит никогда: название объявления не отправляется вообще, method — из закрытого списка,
+// item_id — только число, city — slug города из справочника, search_term — только марка/модель, ПОДТВЕРЖДЁННЫЕ справочником каталога (это проверяет cars.js,
+// здесь — вторая, независимая защита: только буквы/цифры/пробел/дефис/точка, ≤ 40 символов, не больше 5 цифр суммарно; телефоны, имена с «()», токены не проходят).
 const ALLOWED = {
-  page_view: [], login: ['method'], sign_up: ['method'], view_item: ['item_id', 'item_name'], search: ['search_term', 'city'],
+  page_view: [], login: ['method'], sign_up: ['method'], view_item: ['item_id'], search: ['search_term', 'city'],
   contact_click: ['method', 'item_id'], listing_created: ['item_id'], generate_lead: ['item_id'],
 };
+const METHODS = ['telegram', 'email', 'site', 'call', 'whatsapp'];
 const cleanVal = (k, v) => {
   if (v === undefined || v === null) return null;
-  if (k === 'item_id') return /^[0-9]{1,12}$/.test(String(v)) ? String(v) : null;
-  const s = String(v).replace(/\s+/g, ' ').trim().slice(0, 60);
-  if (!s || /@|https?:|[0-9]{5,}|\+\d/.test(s)) return null;                          // e-mail, ссылки, длинные числа (телефоны) не отправляем
-  return s;
+  const raw = String(v);
+  if (k === 'item_id') return /^[0-9]{1,12}$/.test(raw) ? raw : null;
+  if (k === 'method') return METHODS.includes(raw) ? raw : null;
+  if (k === 'city') return /^[a-z][a-z0-9-]{1,30}$/.test(raw) ? raw : null;
+  if (k === 'search_term') {
+    const t = raw.replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 40 || !/^[\p{L}\p{N} .+-]+$/u.test(t) || (t.match(/[0-9]/g) || []).length > 5) return null;
+    return t;
+  }
+  return null;
 };
+// Заголовок страницы для GA — фиксированный по типу страницы: настоящий <title> может содержать пользовательский текст (марка/модель из объявления).
+const TITLES = { '/': 'Главная', '/cars/': 'Каталог автомобилей', '/car/': 'Карточка автомобиля', '/place/': 'Размещение объявления', '/account/': 'Личный кабинет',
+  '/privacy/': 'Политика конфиденциальности', '/terms/': 'Условия использования', '/delete-account/': 'Удаление аккаунта' };
+const safeTitle = () => TITLES[location.pathname] || 'TaxiRent';
 const safeLocation = () => {
   const id = location.pathname === '/car/' ? new URLSearchParams(location.search).get('id') : null;
   return location.origin + location.pathname + (id && /^[0-9]{1,12}$/.test(id) ? `?id=${id}` : '');   // остальные параметры адреса (фильтры, токены) не уходят
 };
 
-let loaded = false;
+let loaded = false, active = false;                       // loaded — gtag.js подключён на этой странице; active — сбор сейчас разрешён
 const once = new Set();
 function gtag() { (window.dataLayer = window.dataLayer || []).push(arguments); }
 
 function load() {
-  if (loaded) return; loaded = true;
+  if (loaded) { resume(); return; }
+  loaded = true; active = true;
   window['ga-disable-' + GA_ID] = false;
   window.dataLayer = window.dataLayer || [];
   gtag('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' });
   gtag('consent', 'update', { analytics_storage: 'granted' });
   gtag('set', 'ads_data_redaction', true);
-  gtag('set', { page_location: safeLocation(), page_referrer: '' });          // действует на ВСЕ события, в т.ч. автоматические (page_view, view_search_results): без query, токенов и referrer
+  gtag('set', { page_location: safeLocation(), page_referrer: '', page_title: safeTitle() });          // действует на ВСЕ события, в т.ч. автоматические (page_view, view_search_results): без query, токенов и referrer
   gtag('js', new Date());
   gtag('config', GA_ID, {
     allow_google_signals: false, allow_ad_personalization_signals: false,
-    cookie_flags: 'SameSite=Lax;Secure', page_location: safeLocation(), page_referrer: '',
+    cookie_flags: 'SameSite=Lax;Secure', page_location: safeLocation(), page_referrer: '', page_title: safeTitle(),
   });
   const s = document.createElement('script'); s.async = true; s.referrerPolicy = 'no-referrer';
   s.src = TEST && location.hostname !== HOST ? TEST.src : 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(GA_ID);
   document.head.append(s);
 }
+/** Повторное согласие на уже загруженной странице: снимаем блокировку и возвращаем analytics_storage; тег не подключаем второй раз, page_view не повторяем. */
+function resume() {
+  active = true; window['ga-disable-' + GA_ID] = false;
+  gtag('consent', 'update', { analytics_storage: 'granted' });
+}
 function stop() {
+  active = false;
   window['ga-disable-' + GA_ID] = true;
   if (loaded) gtag('consent', 'update', { analytics_storage: 'denied' });
   for (const n of document.cookie.split(';').map((c) => c.split('=')[0].trim()).filter((n) => n === '_ga' || n.startsWith('_ga_'))) {
@@ -68,7 +89,7 @@ function stop() {
 
 /** Отправка события. Без согласия и вне боевого домена — ничего не происходит. `key` — защита от повторов в рамках страницы. */
 export function track(name, params = {}, key = '') {
-  if (!allowedEnv() || consent() !== 'granted' || !ALLOWED[name] || !loaded) return false;
+  if (!allowedEnv() || consent() !== 'granted' || !ALLOWED[name] || !loaded || !active || window['ga-disable-' + GA_ID]) return false;
   if (key) { const k = name + ':' + key; if (once.has(k)) return false; once.add(k); }
   const p = {};
   for (const k of ALLOWED[name]) { const v = cleanVal(k, params[k]); if (v !== null) p[k] = v; }
@@ -115,7 +136,18 @@ function mountControls() {
 }
 const allowedEnvOrShown = () => allowedEnv() || !!document.getElementById('analytics-settings');
 
+/** Привести состояние страницы к сохранённому решению (вызывается при смене решения в другой вкладке и при возврате во вкладку). */
+function sync() {
+  if (consent() === 'granted' && allowedEnv()) { if (!active) load(); }       // load() на уже загруженной странице только возобновляет сбор
+  else if (active) stop();
+  paint();
+}
+
 export function initAnalytics() {
   mountControls(); paint();
   if (allowedEnv() && consent() === 'granted') { load(); }
+  // Решение приняли/отозвали в другой вкладке: localStorage сообщает об этом событием storage — подчиняемся без перезагрузки.
+  window.addEventListener('storage', (e) => { if (e.key === KEY || e.key === null) sync(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+  window.addEventListener('pageshow', () => sync());
 }

@@ -1,9 +1,9 @@
 import { ApiError, getContact, getListing, photoUrl, recordView } from './api.js?v=b41041b152';
-import { reportBlock } from './report.js?v=c8c47ff12e';
+import { reportBlock } from './report.js?v=2d4a2d193f';
 import { createContactAction, contactNavUrl } from './contact.js?v=0dce5541bd';
-import { track } from './analytics.js?v=76ac44716a';
-import { levelBadge } from './level.js?v=d1d2074a10';
-import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=02cf691aea';
+import { track } from './analytics.js?v=ddd39c0064';
+import { levelBadge } from './level.js?v=298a094bb9';
+import { botButton, conditionBadges, emptyState, fuelLabel, gearLabel, h, initChrome, mainPrice, money, photoImg, placeholder, toast } from './ui.js?v=d30f3f4358';
 
 initChrome();
 const view = document.getElementById('view');
@@ -45,7 +45,7 @@ async function init() {
     return view.replaceChildren(emptyState({ title: 'Не удалось загрузить объявление', text: (e.message || 'Ошибка') + '. Попробуйте ещё раз.', actions: [h('button', { class: 'btn btn-dark', type: 'button', onclick: () => location.reload() }, 'Обновить')] }));
   }
   render(l);
-  if (l.status === 'active') { recordView(id); track('view_item', { item_id: l.id, item_name: l.title }, String(l.id)); }
+  if (l.status === 'active') { recordView(id); track('view_item', { item_id: l.id }, String(l.id)); }
 }
 
 function gallery(l, title) {

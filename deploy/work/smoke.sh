@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Проверка рабочего окружения. ВНИМАНИЕ: по умолчанию INDEX=on (домен открыт). Пока индексация закрыта — запускать с INDEX=off. Токен бота и адрес чужого webhook не печатаются. На сервере:
+# Проверка рабочего окружения. По умолчанию INDEX=off (безопасный режим: ждём, что домен ЗАКРЫТ от индексации). После осознанного открытия индексации запускать с INDEX=on. Токен бота и адрес чужого webhook не печатаются. На сервере:
 #   STAGE=api bash deploy/work/smoke.sh   — этап A (без Telegram)      bash deploy/work/smoke.sh   — этап B (полная)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -47,6 +47,9 @@ for f in icon-512.png assets/img/og-default.jpg; do [ "$(code "$URL/$f")" = 200 
 for pg in privacy terms delete-account cars; do [ "$(code "$URL/$pg/")" = 200 ] && ok "/$pg/ 200" || bad "/$pg/ не отдаётся"; done
 curl -s --max-time 15 "$URL/privacy/" | grep -q 'id="analytics"' && ok "политика: раздел про аналитику" || bad "в политике нет раздела про аналитику (id=analytics)"
 curl -s --max-time 15 "$URL/" | grep -qi 'googletagmanager.com' && bad "Google-скрипт вшит в HTML (должен грузиться только после согласия)" || ok "в HTML нет прямой загрузки Google (только после согласия, analytics.js)"
+# Альтернативный адрес шаблона не должен отдавать пустую заготовку 200: только редирект на канонический /car/?id=…
+ALT="$(curl -s -o /dev/null -D - --max-time 10 "$URL/car/index.html?id=999" | tr -d '\r')"; AC="$(printf '%s' "$ALT" | head -1 | awk '{print $2}')"
+{ [ "$AC" = 301 ] && printf '%s' "$ALT" | grep -qi '^location: .*/car/?id=999'; } && ok "/car/index.html?id=999 → 301 на /car/?id=999" || bad "/car/index.html?id=999 → $AC (ждали 301 на каноническую карточку)"
 for bad_id in 999999999 abc ""; do
   H="$(curl -s -o /tmp/.car404.b -D - --max-time 15 "$URL/car/?id=$bad_id" | tr -d '\r')"; C="$(printf '%s' "$H" | head -1 | awk '{print $2}')"
   { [ "$C" = 404 ] && grep -qi 'name="robots" content="noindex' /tmp/.car404.b; } && ok "/car/?id=$bad_id → настоящий 404 + noindex" || bad "/car/?id=$bad_id → $C (ждали 404 и noindex; при 200 это soft-404, при 503 приложение недоступно)"
@@ -56,16 +59,17 @@ if [ -n "${CID:-}" ]; then
   B="$(curl -s -o /tmp/.car.b -w '%{http_code}' --max-time 15 "$URL/car/?id=$CID")"
   { [ "$B" = 200 ] && grep -q 'rel="canonical"' /tmp/.car.b && grep -q 'application/ld+json' /tmp/.car.b && grep -q "property=\"og:title\"" /tmp/.car.b; } && ok "/car/?id=$CID: 200, canonical, JSON-LD, og:title на сервере" || bad "/car/?id=$CID: нет серверной разметки (код $B)"
 else echo "  (публичных объявлений нет — проверка живой карточки пропущена)"; fi
-echo "== Индексация (INDEX=on — основной домен открыт, INDEX=off — закрыт; по умолчанию on)"
+echo "== Индексация (INDEX=on — основной домен открыт, INDEX=off — закрыт; по умолчанию off)"
 XR="$(curl -sI --max-time 10 "$URL/" | tr -d '\r' | grep -i '^x-robots-tag' || true)"; RB="$(curl -s --max-time 10 "$URL/robots.txt")"
-if [ "${INDEX:-on}" = on ]; then
+if [ "${INDEX:-off}" = on ]; then
   [ -z "$XR" ] && ok "X-Robots-Tag нет" || bad "остался заголовок: $XR"
   printf '%s' "$RB" | grep -q '^Allow: /' && printf '%s' "$RB" | grep -q '^Disallow: /api/' && printf '%s' "$RB" | grep -q '^Sitemap: https://taxirent.kz/sitemap.xml' && ! printf '%s' "$RB" | grep -qx 'Disallow: /' && ok "robots.txt: Allow, закрыты /api/ и /telegram/, Sitemap" || bad "robots.txt не соответствует открытой политике"
   SM="$(curl -s --max-time 15 -D /tmp/.sm.h "$URL/sitemap.xml")"; grep -qi '^content-type: application/xml' /tmp/.sm.h && printf '%s' "$SM" | grep -q '<urlset' && ok "sitemap.xml: XML, $(printf '%s' "$SM" | grep -o '/car/?id=' | wc -l) объявлений" || bad "sitemap.xml не отдаётся как XML"; rm -f /tmp/.sm.h
   printf '%s' "$SM" | grep -q '/account/\|/place/\|/api/' && bad "в sitemap попали служебные адреса" || ok "в sitemap нет служебных адресов"
   [ "$(curl -s "$URL/account/" | grep -c 'name="robots" content="noindex')" -ge 1 ] && ok "/account/ — noindex" || bad "/account/ без noindex"
 else
-  [ -n "$XR" ] && ok "X-Robots-Tag: noindex (закрыто)" || bad "заголовка noindex нет, а домен должен быть закрыт"
+  printf '%s' "$XR" | tr -d ' ' | grep -qi '^x-robots-tag:noindex' && ok "X-Robots-Tag: $(printf '%s' "$XR" | cut -d: -f2- | tr -d ' ') (закрыто)" || bad "точного заголовка noindex нет (получено: ${XR:-пусто}), а домен должен быть закрыт"
+  SMC="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$URL/sitemap.xml")"; [ "$SMC" = 404 ] && ok "sitemap.xml в закрытом режиме → 404" || bad "sitemap.xml в закрытом режиме отдаёт $SMC (ждали 404)"
   printf '%s' "$RB" | grep -qx 'Disallow: /' && ok "robots.txt: Disallow: /" || bad "robots.txt не закрывает сайт"
 fi
 echo; [ "$FAIL" = 0 ] && echo "ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ" || echo "ЕСТЬ ОШИБКИ"; exit "$FAIL"

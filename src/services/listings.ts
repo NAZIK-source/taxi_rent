@@ -421,7 +421,7 @@ export async function getOwnPhoto(photoId: number, ownerId: number) {
 export async function getMeta() {
   const [cities, makes] = await Promise.all([
     q('SELECT slug, name FROM cities ORDER BY id'),
-    q(`SELECT min(a.make) AS make, count(*)::int AS n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' GROUP BY lower(a.make) ORDER BY n DESC, min(a.make)`),
+    q(`SELECT min(a.make) AS make, count(*)::int AS n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' AND NOT (l.id = ANY($1::bigint[])) GROUP BY lower(a.make) ORDER BY n DESC, min(a.make)`, [config.seoExcludeListingIds]),
   ]);
   return { cities, makes: makes.map((m: any) => ({ ...m, make: brandDisplay(m.make) })), taxiApps: TAXI_APPS.map((id) => ({ id, name: TAXI_APP_LABEL[id] })) };
 }
@@ -430,7 +430,7 @@ export async function getMeta() {
 export async function getPhoto(photoId: number, any = false) {
   return (await q<{ tg_file_id: string | null; storage_key: string | null; thumb_key: string | null; sha256: string | null; bytes: number | null; thumb_sha256: string | null; thumb_bytes: number | null }>(
     `SELECT p.tg_file_id, p.storage_key, p.thumb_key, p.sha256, p.bytes, p.thumb_sha256, p.thumb_bytes FROM photos p JOIN listings l ON l.id=p.listing_id
-     WHERE p.id=$1 AND ($2::boolean OR l.status = ANY($3))`, [photoId, any, PUBLIC_STATUSES]))[0] ?? null;
+     WHERE p.id=$1 AND ($2::boolean OR (l.status = ANY($3) AND NOT (l.id = ANY($4::bigint[]))))`, [photoId, any, PUBLIC_STATUSES, config.seoExcludeListingIds]))[0] ?? null;
 }
 
 // ---------- Публичное представление (без контактов и внутренних полей) ----------
@@ -461,8 +461,8 @@ export async function recordView(listingId: number, ip: string, userAgent: strin
   const viewer = createHash('sha256').update(`${ip}|${userAgent}|${config.viewSalt}`).digest('hex').slice(0, 32);
   const ins = await q(
     `INSERT INTO listing_views (listing_id, viewer_hash)
-     SELECT id, $2 FROM listings WHERE id=$1 AND status = ANY($3)
-     ON CONFLICT DO NOTHING RETURNING 1`, [listingId, viewer, PUBLIC_STATUSES]);
+     SELECT id, $2 FROM listings WHERE id=$1 AND status = ANY($3) AND NOT (id = ANY($4::bigint[]))
+     ON CONFLICT DO NOTHING RETURNING 1`, [listingId, viewer, PUBLIC_STATUSES, config.seoExcludeListingIds]);
   if (!ins[0]) return false;
   await q('UPDATE listings SET views=views+1 WHERE id=$1', [listingId]);
   return true;
@@ -477,7 +477,7 @@ export const ContactRequest = z.object({
 export async function getContactLink(listingId: number, raw: unknown, viewerId?: number | null): Promise<{ kind: string; url: string } | null> {
   const r = ContactRequest.parse(raw);
   const l = (await q<{ contact_phone: string | null; contact_telegram: string | null; owner_id: number }>(
-    `SELECT contact_phone, contact_telegram, owner_id FROM listings WHERE id=$1 AND status='active'`, [listingId]))[0];
+    `SELECT contact_phone, contact_telegram, owner_id FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[]))`, [listingId, config.seoExcludeListingIds]))[0];
   if (!l || (viewerId && (await q('SELECT 1 FROM user_blocks WHERE blocker_id=$1 AND blocked_id=$2', [viewerId, l.owner_id])).length)) return null;
   const { phone: digits, tg } = contactTargets(l.contact_phone, l.contact_telegram);
   const url = r.kind === 'call' && digits ? `tel:+${digits}`
@@ -492,7 +492,7 @@ export async function getContactLink(listingId: number, raw: unknown, viewerId?:
 // ---------- Избранное ----------
 
 export async function addFavorite(userId: number, listingId: number): Promise<boolean> {
-  const ok = await q(`SELECT 1 FROM listings WHERE id=$1 AND status='active'`, [listingId]);
+  const ok = await q(`SELECT 1 FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[]))`, [listingId, config.seoExcludeListingIds]);
   if (!ok[0]) return false;
   await q('INSERT INTO favorites (user_id, listing_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [userId, listingId]);
   return true;
@@ -501,7 +501,7 @@ export async function removeFavorite(userId: number, listingId: number) {
   await q('DELETE FROM favorites WHERE user_id=$1 AND listing_id=$2', [userId, listingId]);
 }
 export async function listFavorites(userId: number) {
-  return q(`${SELECT_LISTING} JOIN favorites f ON f.listing_id=l.id AND f.user_id=$1 WHERE l.status IN ('active','rented','paused') ORDER BY f.created_at DESC`, [userId]);
+  return q(`${SELECT_LISTING} JOIN favorites f ON f.listing_id=l.id AND f.user_id=$1 WHERE l.status IN ('active','rented','paused') AND NOT (l.id = ANY($2::bigint[])) ORDER BY f.created_at DESC`, [userId, config.seoExcludeListingIds]);
 }
 
 // ---------- Аналитика: визиты (UTM) и обращения ----------

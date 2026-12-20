@@ -331,6 +331,29 @@ test('P12: тестовое объявление (SEO_EXCLUDE_LISTING_IDS) ск�
   } finally { (config as any).seoExcludeListingIds = prev; }
 });
 
+test('P15: исключённое объявление закрыто на ВСЕХ публичных поверхностях: фото, миниатюра, просмотры, контакт, избранное, справочник марок; владелец и админ его видят', async () => {
+  const L = await import('../src/services/listings.js');
+  const u = await emailUser(); const a = lid(await mk(u)); const b = lid(await mk(u));
+  await q(`UPDATE listings SET status='active', published_at=now(), contact_phone='+77011112233' WHERE id=ANY($1)`, [[a, b]]);
+  const pa = (await q(`SELECT id FROM photos WHERE listing_id=$1 ORDER BY id LIMIT 1`, [a]))[0].id, pb = (await q(`SELECT id FROM photos WHERE listing_id=$1 ORDER BY id LIMIT 1`, [b]))[0].id;
+  const prev = config.seoExcludeListingIds;
+  try {
+    (config as any).seoExcludeListingIds = [a];
+    assert.equal(await L.getPhoto(pa), null, 'фото исключённого'); assert.ok(await L.getPhoto(pb), 'фото обычного отдаётся');
+    assert.ok(await L.getPhoto(pa, true), 'админка (any=true) видит фото исключённого');
+    assert.ok(await L.getOwnPhoto(pa, u.uid), 'владелец видит своё фото');
+    assert.equal((await app.inject({ method: 'GET', url: `/api/photos/${pa}` })).statusCode, 404); assert.equal((await app.inject({ method: 'GET', url: `/api/photos/${pa}/thumb` })).statusCode, 404);
+    assert.equal(await L.recordView(a, '1.2.3.4', 'Mozilla/5.0 test-browser'), false, 'просмотр исключённого не считается'); assert.equal(await L.recordView(b, '1.2.3.4', 'Mozilla/5.0 test-browser'), true);
+    assert.equal(await L.getContactLink(a, { kind: 'whatsapp' }), null, 'контакт исключённого не выдаётся'); assert.ok(await L.getContactLink(b, { kind: 'whatsapp' }));
+    assert.equal((await app.inject({ method: 'POST', url: `/api/listings/${a}/contact`, payload: { kind: 'call' } })).statusCode, 404);
+    assert.equal(await L.addFavorite(u.uid, a), false); assert.equal(await L.addFavorite(u.uid, b), true);
+    await q('INSERT INTO favorites (user_id, listing_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [u.uid, a]);
+    assert.deepEqual((await L.listFavorites(u.uid)).map((x: any) => Number(x.id)), [b], 'в избранном исключённого нет');
+    const nBefore = (await L.getMeta()).makes.reduce((s: number, m: any) => s + m.n, 0); assert.equal(nBefore, 1, 'справочник марок считает только неисключённые');
+    const own = await L.getOwnListing(a, u.uid); assert.ok(own, 'владелец видит объявление в кабинете');
+  } finally { (config as any).seoExcludeListingIds = prev; }
+});
+
 test('P13: trustProxy — один прыжок: IP берётся из последней записи X-Forwarded-For (дописанной nginx), подделка клиента не действует', async () => {
   const { default: Fastify } = await import('fastify');
   const mk1 = (tp: any) => { const f = Fastify({ trustProxy: tp }); f.get('/ip', async (r) => ({ ip: r.ip })); return f; };

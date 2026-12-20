@@ -1,7 +1,7 @@
 import { catalogSearch, getListings, getMeta } from './api.js?v=b41041b152';
-import { track } from './analytics.js?v=76ac44716a';
+import { track } from './analytics.js?v=ddd39c0064';
 import { PAGE_SIZE } from './config.js?v=2e2cbf29eb';
-import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, skeletons } from './ui.js?v=02cf691aea';
+import { botButton, carCard, emptyState, errorState, fillSelect, h, initChrome, skeletons } from './ui.js?v=d30f3f4358';
 
 initChrome();
 
@@ -61,6 +61,20 @@ function badge(p) {
   renderActive(p);
 }
 
+// Аналитика: в событие поиска попадают ТОЛЬКО значения, подтверждённые справочником (марка/модель — точное совпадение с name_en из каталога,
+// город — slug из справочника городов). Всё набранное вручную и не найденное в справочнике (имена, телефоны, токены) в GA не отправляется.
+let knownCities = new Set();
+async function confirmedSearch(p) {
+  let term = '', slug;
+  try {
+    const mk = (p.make || '').trim(), md = (p.model || '').trim(), out = [];
+    if (mk) { const m = (await catalogSearch({ q: mk, kind: 'make', limit: 1 })).makes?.[0]; if (m && m.name_en.toLowerCase() === mk.toLowerCase()) { out.push(m.name_en); slug = m.slug; } }
+    if (md && (!mk || slug)) { const r = (await catalogSearch({ q: md, kind: 'model', make: slug, limit: 1 })).models?.[0]; if (r && r.name_en.toLowerCase() === md.toLowerCase()) out.push(r.name_en); }
+    term = out.join(' ');
+  } catch { term = ''; }
+  return { term, city: knownCities.has(p.city) ? p.city : '' };
+}
+
 // ── загрузка ──
 async function load({ append = false } = {}) {
   const my = ++seq, p = readForm();
@@ -71,8 +85,8 @@ async function load({ append = false } = {}) {
     if (my !== seq) return;                       // пришёл ответ на устаревший запрос
     total = r.total;
     if (!append && Object.keys(p).some((k) => k !== 'sort')) {                      // поиск: только выбранные из справочника марка/модель и город; свободный текст и цены не отправляются
-      const term = [p.make, p.model].filter(Boolean).join(' ');
-      track('search', { search_term: term, city: p.city }, term + '|' + (p.city || '') + '|' + JSON.stringify(p));
+      const key = JSON.stringify(p);
+      confirmedSearch(p).then((c) => track('search', { search_term: c.term, city: c.city }, key));
     }
     if (!append) grid.replaceChildren();
     if (!r.items.length && !append) {
@@ -194,6 +208,7 @@ let catalogInit = () => {};
   try {
     const meta = await getMeta();
     fillSelect($('f-city'), meta.cities.map((c) => ({ value: c.slug, label: c.name })), 'Все города');
+    knownCities = new Set(meta.cities.map((c) => c.slug));
     catalogInit(meta.makes);
     fillSelect($('f-app'), meta.taxiApps.map((a) => ({ value: a.id, label: a.name })), 'Любое');
   } catch {

@@ -1,10 +1,10 @@
 // Размещение объявления через сайт (этап B2): пошаговая форма для телефона — фото, автомобиль, условия, телефон, предпросмотр, отправка на модерацию.
 // Токены недоступны этому коду (HttpOnly-cookie); владелец определяется сервером из сессии. Любой текст вставляется через textContent (см. h()).
 // Черновик: поля формы и порядок фото хранятся в localStorage (ключ привязан к аккаунту), сами фото — на сервере (24 часа) под тем же draft_id.
-import { auth, authedGet, checkSession, onAuth, openLogin, refreshOnce } from './auth.js?v=f4faa80fdc';
+import { auth, authedGet, checkSession, onAuth, openLogin, refreshOnce } from './auth.js?v=b81e8ba087';
 import { catalogSearch, getCatalogMakes, getCatalogModels, getMeta } from './api.js?v=b41041b152';
-import { track } from './analytics.js?v=76ac44716a';
-import { botButton, h, initChrome, money, toast } from './ui.js?v=02cf691aea';
+import { track } from './analytics.js?v=ddd39c0064';
+import { botButton, h, initChrome, money, toast } from './ui.js?v=d30f3f4358';
 
 initChrome();
 const root = document.getElementById('place');

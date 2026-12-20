@@ -5,6 +5,7 @@
 #   sudo bash deploy/work/rollback.sh site   — вернуть предыдущий релиз файлов сайта
 #   sudo bash deploy/work/rollback.sh snapshot — ПЕРЕД обновлением: сохранить текущий образ приложения как taxirent-work-app:prev (+ метка с временем)
 #   sudo bash deploy/work/rollback.sh app    — вернуть приложение на образ :prev (БД не трогает; текущий образ сохраняется как :failed-<время>)
+#   Перед миграцией 019: прочитать deploy/work/preflight-019.sql (только чтение: дубликаты открытых жалоб ломают уникальный индекс) и сделать backup.sh + проверку восстановления. 019_down.sql НЕ запускать (стирает данные).
 #   sudo bash deploy/work/rollback.sh stop   — остановить приложение и БД рабочего стека (том с данными сохраняется)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -24,7 +25,14 @@ case "${1:-}" in
   snapshot)  # перед `up -d --build app`: запоминаем рабочий образ, чтобы можно было вернуться без пересборки
     IMG="${APP_IMAGE:-taxirent-work-app}"
     docker image inspect "$IMG:local" >/dev/null 2>&1 || { echo "Нет образа $IMG:local — запоминать нечего"; exit 1; }
-    TS="$(date +%Y%m%d-%H%M%S)"; docker tag "$IMG:local" "$IMG:prev" && docker tag "$IMG:local" "$IMG:prev-$TS"
+    # :prev должен быть ИМЕННО тем образом, из которого сейчас работает контейнер. Если :local уже пересобран (контейнер ещё на старом) — берём образ контейнера по его ID.
+    CID="$(dc ps -q app 2>/dev/null | head -1 || true)"; RUN_ID=""; [ -n "$CID" ] && RUN_ID="$(docker inspect -f '{{.Image}}' "$CID" 2>/dev/null || true)"
+    LOC_ID="$(docker image inspect -f '{{.Id}}' "$IMG:local")"
+    if [ -n "$RUN_ID" ] && [ "$RUN_ID" != "$LOC_ID" ]; then echo "ВНИМАНИЕ: $IMG:local ($LOC_ID) уже не тот образ, что работает в контейнере ($RUN_ID) — сохраняю образ контейнера"; SRC="$RUN_ID"; else SRC="$LOC_ID"; fi
+    docker image inspect "$SRC" >/dev/null 2>&1 || { echo "Образ $SRC недоступен — снимок не сделан, обновлять приложение нельзя"; exit 1; }
+    TS="$(date +%Y%m%d-%H%M%S)"; docker tag "$SRC" "$IMG:prev" && docker tag "$SRC" "$IMG:prev-$TS"
+    [ -n "$RUN_ID" ] || echo "Контейнер app сейчас не запущен — сохранён образ $IMG:local"
+    echo "ID сохранённого образа: $SRC"
     echo "Сохранён образ: $IMG:prev (и $IMG:prev-$TS). Дальше можно обновлять; откат: rollback.sh app";;
   app)  # откат приложения на сохранённый образ. Базу данных НЕ откатываем (миграция 019 совместима со старым кодом; 019_down.sql стирает данные — не запускать)
     IMG="${APP_IMAGE:-taxirent-work-app}"
@@ -33,6 +41,7 @@ case "${1:-}" in
     docker image inspect "$IMG:local" >/dev/null 2>&1 && docker tag "$IMG:local" "$IMG:failed-$TS"
     docker tag "$IMG:prev" "$IMG:local"
     dc up -d --no-build --force-recreate app
+    NEW_CID="$(dc ps -q app | head -1)"; [ "$(docker inspect -f '{{.Image}}' "$NEW_CID" 2>/dev/null)" = "$(docker image inspect -f '{{.Id}}' "$IMG:prev")" ] && echo "Контейнер app работает на образе $IMG:prev" || echo "ВНИМАНИЕ: контейнер app работает НЕ на образе $IMG:prev"
     OKH=0; for i in $(seq 1 20); do sleep 2; [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${HEALTH_URL:-http://127.0.0.1:3200/api/health}")" = 200 ] && { OKH=1; break; }; done
     [ "$OKH" = 1 ] && echo "Приложение откатено на $IMG:prev, /api/health отвечает 200. Проблемный образ сохранён: $IMG:failed-$TS" || { echo "ВНИМАНИЕ: после отката /api/health не ответил 200 за 40 с — смотрите логи: docker compose … logs app"; exit 1; };;
   stop) dc stop; echo "Рабочий стек остановлен (данные в томе сохранены). Если бот был в режиме webhook, он перестанет отвечать, пока стек не запущен.";;
