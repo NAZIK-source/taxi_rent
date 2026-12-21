@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import { q } from '../db.js';
 
 const MAX_URLS = 45_000;                                       // лимит протокола sitemap — 50 000
-const STATIC_PAGES = ['/', '/cars/', '/privacy/', '/terms/', '/delete-account/'];
+const STATIC_PAGES = ['/', '/cars/', '/calculator/', '/calculator/driver/', '/calculator/owner/', '/privacy/', '/terms/', '/delete-account/'];
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
