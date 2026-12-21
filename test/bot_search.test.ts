@@ -401,3 +401,47 @@ test('F6: диапазоны суточной аренды и обработка
   n = calls.length; await send(cb(3505, 'sr:s:g:...3.:m')); v = lastView(n); assert.match(textOf(v), /Диапазоны цены обновились/); assert.match(textOf(v), /Коробка: Механика/, 'прочие фильтры сохраняются');
   n = calls.length; await send(cb(3506, 'sr:l:p:...3.:0')); v = lastView(n); assert.match(textOf(v), /Аренда в сутки/); assert.ok(labels(v).includes('до 8 000 ₸'));
 });
+
+// ---------- повторный аудит F5 ----------
+test('F5-1: «Убрать модель/марку» снимает и текстовые значения (modelTxt, makeTxt)', async () => {
+  const { textKey } = await import('../src/services/botSearch.js');
+  const u = await upsertTelegramUser({ id: 8401, username: 'own8401', name: 'Т1' }); const id = await createCarListing(u.id, car({ make: 'Zetamark', model: 'Qmodel', priceDay: 9000 }) as any);
+  await approveListing(id, admin.user.id); await q('UPDATE car_attrs SET make_id=NULL, model_id=NULL WHERE listing_id=$1', [id]);
+  const F = { makeTxt: textKey('Zetamark'), modelTxt: textKey('Qmodel'), price: 0 };               // цена ≤ 8000 → нет результатов
+  const n = calls.length; await send(cb(3601, `sr:r:${encodeFilters(F)}:0`)); const v = lastView(n);
+  assert.match(textOf(v), /не найдено/);
+  const dec = (re: RegExp) => decodeFilters(find(v, re).callback_data.replace(/^sr:h:/, ''))!;
+  const noModel = dec(/Убрать модель/); assert.equal(noModel.modelTxt, undefined); assert.equal(noModel.model, undefined); assert.equal(noModel.makeTxt, F.makeTxt);
+  const noMake = dec(/Убрать марку/); assert.deepEqual([noMake.make, noMake.makeTxt, noMake.model, noMake.modelTxt], [undefined, undefined, undefined, undefined]); assert.equal(noMake.price, 0);
+  await q(`UPDATE listings SET status='archived' WHERE id=$1`, [id]);
+});
+
+test('F5-2: модель из активного справочника без объявлений выбирается, показывается ноль результатов', async () => {
+  const mk = (await q<{ id: number }>(`SELECT id FROM car_makes WHERE slug='toyota'`))[0].id;
+  const mdl = (await q<{ id: number; name_en: string }>(`SELECT id, name_en FROM car_models WHERE make_id=$1 AND is_active AND id NOT IN (SELECT model_id FROM car_attrs WHERE model_id IS NOT NULL) ORDER BY id LIMIT 1`, [mk]))[0];
+  assert.ok(mdl, 'нужна модель Toyota без объявлений');
+  const r = await resolveFilters({ make: mk, model: mdl.id }); assert.equal(r.dropped, false); assert.equal(r.f.model, mdl.id); assert.equal(r.model?.name, mdl.name_en);
+  let n = calls.length; await send(cb(3602, `sr:s:o:${encodeFilters({ make: mk })}:${mdl.id}`)); let v = lastView(n);
+  assert.match(textOf(v), new RegExp('Модель: ' + mdl.name_en)); assert.match(textOf(v), /Подходящих автомобилей пока нет/); assert.doesNotMatch(textOf(v), /устарела/);
+  n = calls.length; await send(cb(3602, `sr:r:${encodeFilters({ make: mk, model: mdl.id })}:0`)); v = lastView(n);
+  assert.match(textOf(v), /не найдено/); assert.doesNotMatch(textOf(v), /устарела/);
+  assert.equal(decodeFilters(find(v, /Убрать модель/).callback_data.replace(/^sr:h:/, ''))!.model, undefined);
+  // несуществующая модель по-прежнему снимается
+  assert.equal((await resolveFilters({ make: mk, model: 999999 })).dropped, true);
+});
+
+test('F5-3: текстовая марка с неактивным make_id предлагается и затем разрешается', async () => {
+  const { textKey } = await import('../src/services/botSearch.js');
+  const mid2 = (await q<{ id: number }>(`INSERT INTO car_makes (slug, name_en, name_ru) VALUES ('inactivebrand','Inactivebrand','Неактивная') ON CONFLICT (slug) DO UPDATE SET name_en=EXCLUDED.name_en RETURNING id`))[0].id;
+  await q('UPDATE car_makes SET is_active=false WHERE id=$1', [mid2]);
+  const u = await upsertTelegramUser({ id: 8403, username: 'own8403', name: 'Т3' }); const id = await createCarListing(u.id, car({ make: 'Inactivebrand', model: 'Oldie', priceDay: 9500 }) as any);
+  await approveListing(id, admin.user.id); await q('UPDATE car_attrs SET make_id=$2, model_id=NULL WHERE listing_id=$1', [id, mid2]);
+  const key = textKey('Inactivebrand');
+  let n = calls.length; await send(cb(3603, `sr:l:m:${EMPTY_F}:0`)); let v = lastView(n);
+  const b = find(v, /^Inactivebrand$/); assert.ok(b, 'марка предлагается: ' + labels(v).join('|')); assert.ok(b.callback_data.endsWith(':' + key));
+  ({ v } = await press(3603, v, /^Inactivebrand$/)); assert.doesNotMatch(textOf(v), /устарела/); assert.match(textOf(v), /Марка: Inactivebrand/); assert.match(textOf(v), /Подходит автомобилей: 1/);
+  const r = await resolveFilters({ makeTxt: key }); assert.equal(r.dropped, false); assert.equal(r.make?.txt, key);
+  ({ v } = await press(3603, v, /Модель/)); assert.ok(labels(v).includes('Oldie'));
+  await q(`UPDATE listings SET status='archived' WHERE id=$1`, [id]);
+  await q('DELETE FROM car_attrs WHERE listing_id=$1', [id]).catch(() => {});
+});

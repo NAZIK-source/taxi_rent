@@ -157,7 +157,7 @@ export function registerBotSearch(bot: Bot<any>) {
     const code = encodeFilters(r.f);
     const kb = new InlineKeyboard();
     const rm: [string, Filters][] = [];
-    const drop = (label: string, key: keyof Filters) => { const f = { ...r.f }; delete f[key]; if (key === 'make') delete f.model; rm.push([label, f]); };
+    const drop = (label: string, key: keyof Filters) => { const f = { ...r.f }; delete f[key]; if (key === 'model') delete f.modelTxt; if (key === 'make') { delete f.makeTxt; delete f.model; delete f.modelTxt; } rm.push([label, f]); };
     if (r.city) drop(`✖ Убрать город: ${r.city.name}`, 'city');
     if (r.model) drop(`✖ Убрать модель: ${r.model.name}`, 'model');
     if (r.make) drop(`✖ Убрать марку: ${r.make.name}`, 'make');

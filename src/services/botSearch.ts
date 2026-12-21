@@ -93,9 +93,12 @@ async function makeOf(r: LegacyRow, names: Map<number, { name: string; popular: 
 
 const catalogMakes = async () => new Map((await q<{ id: number; name_en: string; popular: number }>('SELECT id, name_en, popular FROM car_makes WHERE is_active')).map((m) => [m.id, { name: m.name_en, popular: m.popular }]));
 
+/** Текстовые марки — ровно те, что предлагает makeOptions (make_id пуст, неактивен или не совпал со справочником). */
 async function legacyMakes(): Promise<Map<string, string>> {
-  const rows = await q<{ make: string }>(`SELECT DISTINCT a.make FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' AND a.make_id IS NULL AND NOT (l.id = ANY($1::bigint[]))`, [EX()]);
-  return new Map(rows.map((r) => [textKey(r.make), r.make]));
+  const names = await catalogMakes();
+  const out = new Map<string, string>();
+  for (const row of await activePairs(null)) { const o = await makeOf(row, names); if (o.txt) out.set(o.txt, row.make); }
+  return out;
 }
 
 /** Сверка фильтров со справочниками и объявлениями: несуществующее значение снимается; модель без своей марки снимается. */
@@ -118,6 +121,10 @@ export async function resolveFilters(raw: Filters): Promise<Resolved> {
   if (raw.model || raw.modelTxt) {
     let found: Opt | undefined;
     if (r.make) found = (await modelOptions(r.make, null, true)).find((o) => (raw.model ? o.id === raw.model : o.txt === raw.modelTxt));
+    if (!found && raw.model && r.make?.id) {                  // модель из активного справочника без объявлений: выбор валиден, результатов будет ноль
+      const cm = (await q<{ id: number; name_en: string }>('SELECT id, name_en FROM car_models WHERE id=$1 AND make_id=$2 AND is_active', [raw.model, r.make.id]))[0];
+      if (cm) found = { id: cm.id, name: cm.name_en };
+    }
     if (found) r.model = found; else { delete r.f.model; delete r.f.modelTxt; r.dropped = true; }
   }
   return r;
