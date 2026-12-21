@@ -3,21 +3,26 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { pool, q } from '../src/db.js';
 import { config } from '../src/config.js';
+import { HttpError } from 'grammy';
 import { createBot } from '../src/bot/bot.js';
+import { photoGate, SEARCH_PER_MINUTE } from '../src/bot/searchFlow.js';
 import { MENU } from '../src/bot/menu.js';
 import { createCarListing, upsertTelegramUser } from '../src/services/listings.js';
 import { approveListing } from '../src/services/moderation.js';
-import { blockUser } from '../src/services/moderation.js';
-import { decodeFilters, encodeFilters, EMPTY_F, PRICE_BUCKETS } from '../src/services/botSearch.js';
+import { decodeFilters, encodeFilters, EMPTY_F, Gate, PRICE_BUCKETS, resolveFilters, runSearch } from '../src/services/botSearch.js';
+import { getListing } from '../src/services/listings.js';
+import { listingCaption } from '../src/services/channel.js';
 import { makeAdmin, resetDb, car } from './helpers.js';
 
 let uid = 1, msgId = 500, mid = 70000;
 const calls: { method: string; payload: any }[] = [];
 let failPhoto = false;
+let inject: null | ((m: string, p: any) => any) = null;
 const bot = createBot('123456:FAKE_TOKEN_FOR_TESTS');
 (bot as any).botInfo = { id: 1, is_bot: true, first_name: 'T', username: 'tr_bot', can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false };
 bot.api.config.use(async (_p, method, payload: any) => {
   calls.push({ method, payload });
+  const inj = inject?.(method, payload); if (inj) { if (inj instanceof Error) throw inj; return inj; }
   if (method === 'sendPhoto' && failPhoto) return { ok: false, error_code: 400, description: 'Bad Request: wrong file identifier' } as any;
   if (method.startsWith('send')) return { ok: true, result: { message_id: ++mid, chat: { id: payload.chat_id, type: 'private' }, date: 0 } } as any;
   return { ok: true, result: true } as any;
@@ -65,10 +70,12 @@ after(async () => { config.seoExcludeListingIds.length = 0; await pool.end(); })
 test('S1: фильтры кодируются туда и обратно, мусор отвергается, callback_data ≤ 64 байт', () => {
   const full = { city: 999999, make: 999999, model: 9999999, price: PRICE_BUCKETS.length - 1, gb: 'manual' as const };
   assert.deepEqual(decodeFilters(encodeFilters(full)), full);
-  assert.deepEqual(decodeFilters(EMPTY_F), {}); assert.deepEqual(decodeFilters(encodeFilters({ price: 0 })), { price: 0 });
-  for (const bad of ['', 'x', '1.2.3.4', '1.2.3.4.z', '1.2.3.9.a', '0.0.0..', '1234567.1.1.1.a', '1.2.3.4.a;DROP', ' ....', '-1.2.3.4.a']) assert.equal(decodeFilters(bad), null, bad);
-  const worst = encodeFilters(full);
-  for (const d of [`sr:s:m:${worst}:9999999`, `sr:l:c:${worst}:999`, `sr:r:${worst}:9999`, 'sr:t:9999999999']) assert.ok(Buffer.byteLength(d) <= 64, d + ' ' + Buffer.byteLength(d));
+  assert.deepEqual(decodeFilters(EMPTY_F), {}); assert.deepEqual(decodeFilters(encodeFilters({ price: 0 })), { price: 0 }); assert.equal(encodeFilters({ price: 5 }), '...f.');
+  assert.deepEqual(decodeFilters('1.2.3.4.a'), { city: 1, make: 2, model: 3, legacyPrice: true, gb: 'auto' }, 'прежний цифровой код цены распознаётся как устаревший');
+  const tx = { city: 1, makeTxt: 'x0123abcd', modelTxt: 'xffffffff', price: 2 }; assert.deepEqual(decodeFilters(encodeFilters(tx)), tx);
+  for (const bad of ['', 'x', '1.2.3.4', '1.2.3.4.z', '1.2.3.g.a', 'x0123abcd.1.1.a.a', '1.xZZZZZZZZ.1.a.a', '1.x0123abc.1.a.a', '0.0.0..', '1234567.1.1.1.a', '1.2.3.4.a;DROP', ' ....', '-1.2.3.4.a']) assert.equal(decodeFilters(bad), null, bad);
+  const worst = encodeFilters({ ...full, make: undefined, makeTxt: 'x0123abcd', model: undefined, modelTxt: 'x89abcdef' });
+  for (const d of [`sr:s:m:${worst}:x0123abcd`, `sr:s:o:${worst}:9999999`, `sr:l:c:${worst}:999`, `sr:r:${worst}:9999`, 'sr:t:9999999999']) assert.ok(Buffer.byteLength(d) <= 64, d + ' ' + Buffer.byteLength(d));
 });
 
 // ---------- вход и фильтры ----------
@@ -97,7 +104,7 @@ test('S3: фильтры город → марка → модель → цена
   ({ v } = await press(id, v, /^Camry$/)); assert.match(textOf(v), /Модель: Camry/); assert.match(textOf(v), /Подходит автомобилей: 1/);
   ({ v } = await press(id, v, /Марка/)); ({ v } = await press(id, v, /^Hyundai$/)); assert.match(textOf(v), /Марка: Hyundai/); assert.ok(!/Модель: Camry/.test(textOf(v)), 'смена марки сбрасывает модель');
   ({ v } = await press(id, v, /Марка/)); ({ v } = await press(id, v, /Любая марка/)); assert.ok(!labels(v).some((l) => /Модель/.test(l)));
-  ({ v } = await press(id, v, /Цена/)); assert.ok(labels(v).includes('15 000 – 20 000 ₸')); ({ v } = await press(id, v, /^15 000 – 20 000 ₸$/)); assert.match(textOf(v), /15 000 – 20 000 ₸/); assert.match(textOf(v), /Подходит автомобилей: 1/);
+  ({ v } = await press(id, v, /Цена/)); assert.deepEqual(labels(v).filter((l) => /₸/.test(l)), ['до 8 000 ₸', '8 001 – 10 000 ₸', '10 001 – 12 000 ₸', '12 001 – 15 000 ₸', '15 001 – 20 000 ₸', 'свыше 20 000 ₸']); ({ v } = await press(id, v, /^15 001 – 20 000 ₸$/)); assert.match(textOf(v), /15 001 – 20 000 ₸/); assert.match(textOf(v), /Подходит автомобилей: 1/);
   ({ v } = await press(id, v, /Коробка/)); ({ v } = await press(id, v, /^Автомат$/)); assert.match(textOf(v), /Коробка: Автомат/); assert.match(textOf(v), /Подходит автомобилей: 1/);
   ({ v } = await press(id, v, /Коробка/)); ({ v } = await press(id, v, /^Механика$/)); assert.match(textOf(v), /Подходящих автомобилей пока нет/);
   ({ v } = await press(id, v, /Сбросить/)); assert.match(textOf(v), /Город: любой/); assert.match(textOf(v), /Подходит автомобилей: 3/);
@@ -176,15 +183,24 @@ test('S7: только актуальные опубликованные; бло
   n = calls.length; await send(cb(id, `sr:t:${ids.X}`)); assert.match(since(n).find((c) => c.method === 'answerCallbackQuery')!.payload.text, /недоступно/, 'тестовое объявление');
 });
 
-test('S8: «Связаться» — ссылки владельца через общий getContactLink, статистика, лимит', async () => {
-  const id = 3007; const before = (await q('SELECT count(*)::int n FROM contact_events'))[0].n;
+test('S8: «Связаться» — меню способов без записи событий; одно обращение = одно событие; лимит', async () => {
+  const id = 3007; const ev = async () => (await q('SELECT count(*)::int n FROM contact_events'))[0].n; const e0 = await ev();
   let n = calls.length; await send(cb(id, `sr:t:${ids.A}`));
-  const m = since(n).find((c) => c.method === 'sendMessage')!; const urls = kbOf(m).map((b) => b.url);
-  assert.ok(urls.includes('https://t.me/owner_aliya')); assert.ok(urls.includes('https://wa.me/77011112233'));
-  assert.equal((await q('SELECT count(*)::int n FROM contact_events'))[0].n, before + 2);
-  n = calls.length; await send(cb(id, `sr:t:${ids.B}`)); const m2 = since(n).find((c) => c.method === 'sendMessage')!; assert.deepEqual(kbOf(m2).map((b) => b.url).filter((u) => u && !u.includes('taxirent')), ['https://wa.me/77022223344']);
-  const last = calls.length; for (let i = 0; i < 25; i++) await send(cb(id, `sr:t:${ids.A}`));
-  assert.ok(since(last).some((c) => c.method === 'answerCallbackQuery' && /Слишком часто/.test(c.payload.text ?? '')), 'после 20 запросов за 10 минут — отказ');
+  const menu = since(n).find((c) => c.method === 'sendMessage')!; assert.equal(await ev(), e0, 'открытие меню способов событий не пишет');
+  assert.deepEqual(labels(menu), ['✈️ Telegram', '💬 WhatsApp']);
+  n = calls.length; await send(cb(id, `sr:k:t:${ids.A}`)); const m1 = since(n).find((c) => c.method === 'sendMessage')!;
+  assert.ok(kbOf(m1).map((b) => b.url).includes('https://t.me/owner_aliya')); assert.equal(await ev(), e0 + 1);
+  n = calls.length; await send(cb(id, `sr:k:w:${ids.A}`)); const m2 = since(n).find((c) => c.method === 'sendMessage')!; assert.ok(kbOf(m2).map((b) => b.url).includes('https://wa.me/77011112233')); assert.equal(await ev(), e0 + 2);
+  const kinds = (await q<{ kind: string }>('SELECT kind FROM contact_events ORDER BY id DESC LIMIT 2')).map((r) => r.kind).sort(); assert.deepEqual(kinds, ['telegram', 'whatsapp']);
+  // у B только телефон: в меню один способ; недоступный способ — отказ без события
+  n = calls.length; await send(cb(id, `sr:t:${ids.B}`)); assert.deepEqual(labels(since(n).find((c) => c.method === 'sendMessage')!), ['💬 WhatsApp']);
+  const e1 = await ev(); n = calls.length; await send(cb(id, `sr:k:t:${ids.B}`)); assert.equal(await ev(), e1); assert.match(since(n).find((c) => c.method === 'answerCallbackQuery')!.payload.text, /недоступен/);
+  await q(`UPDATE listings SET status='paused' WHERE id=$1`, [ids.A]);
+  n = calls.length; await send(cb(id, `sr:k:t:${ids.A}`)); assert.equal(await ev(), e1, 'неактивное объявление: события нет'); await send(cb(id, `sr:t:${ids.A}`));
+  assert.ok(since(n).filter((c) => c.method === 'answerCallbackQuery').every((c) => /недоступ|снято/.test(c.payload.text ?? ''))); await q(`UPDATE listings SET status='active' WHERE id=$1`, [ids.A]);
+  const id2 = 3020; const last = calls.length; for (let i = 0; i < 25; i++) await send(cb(id2, `sr:k:t:${ids.A}`));
+  assert.ok(since(last).some((c) => c.method === 'answerCallbackQuery' && /Слишком часто/.test(c.payload.text ?? '')), 'после 20 обращений за 10 минут — отказ');
+  assert.equal((await q('SELECT count(*)::int n FROM contact_events'))[0].n - e1, 20, 'события — только по выданным ссылкам');
   const idNone = 3008; n = calls.length; await send(cb(idNone, 'sr:t:99999999')); assert.match(since(n).find((c) => c.method === 'answerCallbackQuery')!.payload.text, /недоступно/);
 });
 
@@ -204,7 +220,7 @@ test('S9: незавершённое объявление и калькулят�
 
 test('S10: устаревшие, повреждённые и чужие callback-кнопки безопасны', async () => {
   const id = 3010; const stale = /устарела/;
-  for (const d of ['sr:h:garbage', 'sr:h:1.2.3.9.a', 'sr:x', 'sr:r:foo:1', 'sr:s:c:....:abc', 'sr:l:c:....:99999', 'sr:s:p:....:9', "sr:s:c:1.2.3.4.a:1';DROP TABLE users;--"]) {
+  for (const d of ['sr:h:garbage', 'sr:h:1.2.3.g.a', 'sr:x', 'sr:r:foo:1', 'sr:s:c:....:abc', 'sr:l:c:....:99999', 'sr:s:p:....:9', "sr:s:c:1.2.3.4.a:1';DROP TABLE users;--"]) {
     const n = calls.length; await send(cb(id, d));
     const answers = since(n).filter((c) => c.method === 'answerCallbackQuery'); assert.ok(answers.length >= 1, d);
     if (!/sr:l:c:\.\.\.\.:99999/.test(d)) assert.ok(since(n).every((c) => c.method === 'answerCallbackQuery'), 'нет побочных действий: ' + d);
@@ -224,7 +240,7 @@ test('S10: устаревшие, повреждённые и чужие callback
 test('S11: параллельные нажатия не приводят к сбоям и не оставляют состояния', async () => {
   const id = 3011; const n = calls.length;
   await Promise.all([...Array.from({ length: 12 }, (_, i) => send(cb(id, `sr:r:${EMPTY_F}:${i % 4}`))), ...Array.from({ length: 4 }, () => send(cb(id, `sr:h:${EMPTY_F}`))), ...Array.from({ length: 4 }, () => send(cb(id, `sr:t:${ids.A}`)))]);
-  assert.ok(since(n).length > 12); assert.equal(await stateOf(id), 'null');
+  assert.ok(since(n).length >= 4); assert.equal(await stateOf(id), 'null');
   const idD = 3012; await q(`INSERT INTO bot_state (tg_id, step, data) VALUES ($1,'photos',$2::jsonb)`, [idD, JSON.stringify({ draftId: 'd2' })]); const s0 = await stateOf(idD);
   await Promise.all(Array.from({ length: 10 }, (_, i) => send(cb(idD, `sr:r:${EMPTY_F}:${i % 3}`)))); assert.equal(await stateOf(idD), s0);
   await q('DELETE FROM bot_state WHERE tg_id=$1', [idD]);
@@ -254,5 +270,134 @@ test('S12: ограничения Telegram — подпись ≤ 1024, callback
 test('S13: вход (авторизация deep-link) и меню не нарушены', async () => {
   const id = 3014; let n = calls.length; await send(text(id, '/start abc', { entities: [{ type: 'bot_command', offset: 0, length: 6 }] })); assert.match(textOf(lastView(n)), /недействительна/);
   n = calls.length; await send(cmd(id, '/start')); assert.ok(JSON.stringify(lastView(n).payload.reply_markup).includes(MENU.find));
-  await blockUser(ownerA, admin.user.id, 'x').catch(() => {});
+});
+
+// ================= Регрессии повторного аудита F1–F6 =================
+test('F2: ограничение частоты, один пользователь — одно действие, ограничитель фото', async () => {
+  // частота
+  const id = 3101; let denied = 0;
+  for (let i = 0; i < SEARCH_PER_MINUTE + 3; i++) { const n = calls.length; await send(cb(id, `sr:h:${EMPTY_F}`)); if (since(n).some((c) => c.method === 'answerCallbackQuery' && /Слишком много/.test(c.payload.text ?? ''))) denied++; }
+  assert.equal(denied, 3, 'после лимита запросы отклоняются, остальные выполнены');
+  const nn = calls.length; await send(text(id, MENU.find)); assert.ok(since(nn).some((c) => c.method === 'sendMessage' && /Слишком много/.test(c.payload.text)), 'вход тоже под лимитом');
+  // параллельные нажатия одного пользователя
+  const id2 = 3102; const n = calls.length;
+  await Promise.all(Array.from({ length: 10 }, () => send(cb(id2, `sr:r:${EMPTY_F}:0`))));
+  const handled = since(n).filter((c) => c.method === 'editMessageText' || c.method === 'sendMessage').length;
+  const waited = since(n).filter((c) => c.method === 'answerCallbackQuery' && /Подождите/.test(c.payload.text ?? '')).length;
+  assert.ok(handled >= 1 && handled <= 3 && waited >= 7, `выполнено ${handled}, отклонено ${waited}`);
+  // другой пользователь не блокируется
+  const id3 = 3103; const n3 = calls.length; await send(cb(id3, `sr:h:${EMPTY_F}`)); assert.ok(since(n3).some((c) => c.method === 'editMessageText'));
+  // Gate: 1 одновременно, очередь 2, переполнение → null, ожидание ограничено по времени
+  const g = new Gate(1, 2, 60); const a = await g.acquire(); assert.ok(a); const pb = g.acquire(), pc = g.acquire(); const d = await g.acquire(); assert.equal(d, null, 'очередь заполнена');
+  assert.deepEqual(g.load, { running: 1, queued: 2 }); a!(); a!(); const b = await pb; assert.ok(b); assert.equal(g.load.running, 1, 'двойной release не освобождает чужое место');
+  assert.equal(await pc, null, 'не дождался за waitMs'); b!(); assert.deepEqual(g.load, { running: 0, queued: 0 });
+  // карточка с сайтовым фото при занятом ограничителе — без фото, без падения, ограничитель освобождается
+  const owner = await upsertTelegramUser({ id: 8101, username: 'own8101', name: 'Фото' }); const lid = await createCarListing(owner.id, car({ make: 'Lada', model: 'Vesta', priceDay: 9000 }) as any); await approveListing(lid, admin.user.id);
+  await q(`INSERT INTO photos (listing_id, storage_key, sha256, bytes, position) VALUES ($1,'ph/1/1-abcdef01-full.webp',repeat('0',64),10,1)`, [lid]);
+  const hold = await photoGate.acquire(); assert.ok(hold); const q1 = photoGate.acquire(), q2 = photoGate.acquire(), q3 = photoGate.acquire();
+  const id4 = 3104; const m = calls.length; await send(cb(id4, `sr:r:${encodeFilters({ price: 1 })}:0`)); const v = lastView(m);
+  assert.ok(!since(m).some((c) => c.method === 'sendPhoto'), 'фото не отправлялось'); assert.match(textOf(v), /Lada Vesta/);
+  hold!(); for (const p of [q1, q2, q3]) (await p)?.(); assert.deepEqual(photoGate.load, { running: 0, queued: 0 });
+  // обычный путь: тоже освобождает
+  const m2 = calls.length; await send(cb(3105, `sr:r:${encodeFilters({ price: 1 })}:0`)); assert.match(textOf(lastView(m2)), /Lada Vesta/); assert.deepEqual(photoGate.load, { running: 0, queued: 0 });
+  await q(`UPDATE listings SET status='archived' WHERE id=$1`, [lid]);
+});
+
+test('F3: сбои Telegram — старое сообщение не удаляется до успешной отправки; при 429/5xx/сети повторов нет', async () => {
+  const code = encodeFilters({ price: 4 });                                        // 15 001–20 000: C без фото
+  const codePhoto = encodeFilters({ price: 5 });                                   // свыше 20 000: A с фото
+  const names = (n: number) => since(n).map((c) => c.method);
+  const err = (error_code: number, description: string) => ({ ok: false, error_code, description });
+  // 1) правка на месте: 429 / 500 / обрыв сети → ровно один запрос, никаких запасных отправок и удалений
+  for (const [label, e] of [['429', err(429, 'Too Many Requests: retry after 5')], ['500', err(500, 'Internal Server Error')], ['сеть', new HttpError('Network request failed', new Error('ECONNRESET'))]] as const) {
+    inject = (m) => (m === 'editMessageText' ? e : undefined); const n = calls.length;
+    await send(cb(3201, `sr:r:${code}:0`)); inject = null;
+    assert.deepEqual(names(n).filter((x) => x !== 'answerCallbackQuery'), ['editMessageText'], 'правка: ' + label);
+  }
+  // 2) смена типа (фото → текст): отправка нового не удалась — старое НЕ удаляется
+  for (const e of [err(429, 'Too Many Requests'), err(502, 'Bad Gateway'), new HttpError('Network request failed', new Error('x'))]) {
+    inject = (m) => (m === 'sendMessage' ? e : undefined); const n = calls.length;
+    await send(cb(3202, `sr:r:${code}:0`, true)); inject = null;
+    assert.deepEqual(names(n).filter((x) => x !== 'answerCallbackQuery'), ['sendMessage'], 'ни удаления, ни повторов');
+  }
+  // 3) то же при отправке фото: без запасного текстового сообщения
+  for (const e of [err(429, 'Too Many Requests'), err(500, 'x')]) {
+    inject = (m) => (m === 'sendPhoto' ? e : undefined); const n = calls.length;
+    await send(cb(3203, `sr:r:${codePhoto}:0`)); inject = null;
+    assert.deepEqual(names(n).filter((x) => x !== 'answerCallbackQuery'), ['sendPhoto'], 'без запасного sendMessage');
+  }
+  // 4) определённый отказ 4xx правки («нельзя редактировать») → новое сообщение, затем удаление старого (именно в таком порядке)
+  inject = (m) => (m === 'editMessageText' ? err(400, 'Bad Request: message to edit not found') : undefined); let n = calls.length;
+  await send(cb(3204, `sr:r:${code}:0`)); inject = null;
+  assert.deepEqual(names(n).filter((x) => x !== 'answerCallbackQuery'), ['editMessageText', 'sendMessage', 'deleteMessage']);
+  // 5) нормальная смена типа: сначала отправка, потом удаление
+  n = calls.length; await send(cb(3205, `sr:r:${code}:0`, true)); assert.deepEqual(names(n).filter((x) => x !== 'answerCallbackQuery'), ['sendMessage', 'deleteMessage']);
+  // 6) сбой удаления старого не мешает
+  inject = (m) => (m === 'deleteMessage' ? err(400, "Bad Request: message can't be deleted") : undefined); n = calls.length; await send(cb(3206, `sr:r:${code}:0`, true)); inject = null; assert.deepEqual(names(n).filter((x) => x !== 'answerCallbackQuery'), ['sendMessage', 'deleteMessage']);
+  // 7) «не изменено» — не ошибка, дубликатов нет
+  inject = (m) => (m === 'editMessageText' ? err(400, 'Bad Request: message is not modified') : undefined); n = calls.length; await send(cb(3207, `sr:r:${code}:0`)); inject = null; assert.deepEqual(names(n).filter((x) => x !== 'answerCallbackQuery'), ['editMessageText']);
+  // 8) «Связаться»: сбой отправки меню — не падает
+  inject = (m) => (m === 'sendMessage' ? err(429, 'Too Many Requests') : undefined); await assert.doesNotReject(send(cb(3208, `sr:t:${ids.A}`))); inject = null;
+});
+
+test('F4: телефон в поисковой карточке не показывается при CHANNEL_SHOW_PHONE=true; канал не затронут', async () => {
+  const cfg = config as any; const prev = cfg.channelShowPhone; cfg.channelShowPhone = true;
+  try {
+    const l = await getListing(ids.A);
+    assert.match(listingCaption(l, { forChannel: true, noStatus: true }), /7011112233/, 'канал по-прежнему показывает телефон по флагу');
+    assert.doesNotMatch(listingCaption(l, { forChannel: true, noStatus: true, noPhone: true }), /7011112233|📞/);
+    const n = calls.length; await send(cb(3301, `sr:r:${encodeFilters({ price: 5 })}:0`)); const v = lastView(n);
+    assert.match(textOf(v), /Toyota Camry/); assert.doesNotMatch(textOf(v), /7011112233|\+7701|📞/);
+    assert.doesNotMatch(JSON.stringify(v.payload.reply_markup).replace(/https:\/\/wa\.me\/\d+/g, ''), /7011112233/, 'и в кнопках карточки телефона нет (только по «Связаться»)');
+  } finally { cfg.channelShowPhone = prev; }
+});
+
+test('F5: старые объявления без привязки к справочнику находятся и предлагаются; скрытые владельцы не влияют на варианты', async () => {
+  const mkL = async (tg: number, o: object) => { const u = await upsertTelegramUser({ id: tg, username: 'own' + tg, name: 'Ст' + tg }); const id = await createCarListing(u.id, car(o) as any); await approveListing(id, admin.user.id); await q('UPDATE car_attrs SET make_id=NULL, model_id=NULL WHERE listing_id=$1', [id]); return { id, uid: u.id }; };
+  const mosk = await mkL(8201, { make: 'Moskvich', model: 'Aleko', priceDay: 7000, contactTelegram: 'mosk_owner' });
+  const leg = await mkL(8202, { make: 'Toyota', model: 'Zzz Special', priceDay: 9000 });                        // марка есть в справочнике, запись не привязана; модели в справочнике нет
+  const viewerId = 3401; const viewerU = await upsertTelegramUser({ id: viewerId, username: 'user' + viewerId, name: 'V' });
+  let n = calls.length; await send(cb(viewerId, `sr:l:m:${EMPTY_F}:0`)); let v = lastView(n);
+  const lab = () => labels(v); assert.ok(lab().includes('Moskvich'), 'текстовая марка старого объявления доступна: ' + lab().join('|')); assert.ok(lab().includes('Toyota'));
+  assert.equal(lab().filter((l) => l === 'Toyota').length, 1, 'нет дубля Toyota (привязанные и непривязанные — одна кнопка)');
+  ({ v } = await press(viewerId, v, /^Moskvich$/)); assert.match(textOf(v), /Марка: Moskvich/); assert.match(textOf(v), /Подходит автомобилей: 1/);
+  ({ v } = await press(viewerId, v, /Модель/)); assert.deepEqual(lab().filter((l) => /Aleko/.test(l)), ['Aleko']); ({ v } = await press(viewerId, v, /^Aleko$/)); assert.match(textOf(v), /Модель: Aleko/); assert.match(textOf(v), /Подходит автомобилей: 1/);
+  ({ v } = await press(viewerId, v, /Показать/)); assert.match(textOf(v), /Moskvich Aleko/i);
+  // непривязанная модель под справочной маркой
+  n = calls.length; await send(cb(viewerId, `sr:h:${EMPTY_F}`)); v = lastView(n); ({ v } = await press(viewerId, v, /Марка/)); ({ v } = await press(viewerId, v, /^Toyota$/)); assert.match(textOf(v), /Подходит автомобилей: 3/, 'A, B + непривязанная Toyota (+ тест) учтены: ' + textOf(v));
+  ({ v } = await press(viewerId, v, /Модель/)); assert.ok(lab().includes('Zzz Special') && lab().includes('Camry')); ({ v } = await press(viewerId, v, /^Zzz Special$/)); assert.match(textOf(v), /Подходит автомобилей: 1/);
+  // скрытый владелец: вариантов у этого пользователя нет, у остальных есть
+  await q('INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1,$2)', [viewerU.id, mosk.uid]);
+  n = calls.length; await send(cb(viewerId, `sr:l:m:${EMPTY_F}:0`)); v = lastView(n); assert.ok(!lab().includes('Moskvich'), 'скрытый владелец не создаёт вариантов');
+  n = calls.length; await send(cb(3402, `sr:l:m:${EMPTY_F}:0`)); v = lastView(n); assert.ok(lab().includes('Moskvich'), 'другой пользователь вариант видит');
+  // скрыт единственный владелец непривязанной модели → модель не предлагается этому пользователю
+  await q('INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1,$2)', [viewerU.id, leg.uid]);
+  n = calls.length; await send(cb(viewerId, `sr:l:o:${encodeFilters({ make: (await q<{ id: number }>(`SELECT id FROM car_makes WHERE slug='toyota'`))[0].id })}:0`)); v = lastView(n); assert.ok(!lab().includes('Zzz Special'), 'модель скрытого владельца не предлагается');
+  n = calls.length; await send(cb(3402, `sr:l:o:${encodeFilters({ make: (await q<{ id: number }>(`SELECT id FROM car_makes WHERE slug='toyota'`))[0].id })}:0`)); v = lastView(n); assert.ok(lab().includes('Zzz Special'));
+  await q('DELETE FROM user_blocks WHERE blocker_id=$1', [viewerU.id]);
+  // кнопка текстовой марки, объявление которой уже снято: условие снимается, поиск не падает
+  const code = encodeFilters({ makeTxt: (await import('../src/services/botSearch.js')).textKey('Moskvich') });
+  await q(`UPDATE listings SET status='archived' WHERE id=$1`, [mosk.id]);
+  n = calls.length; await send(cb(viewerId, `sr:h:${code}`)); v = lastView(n); assert.match(textOf(v), /устарела и снята/); assert.match(textOf(v), /Марка: любой/);
+  await q(`UPDATE listings SET status='archived' WHERE id=ANY($1)`, [[leg.id]]);
+});
+
+test('F6: диапазоны суточной аренды и обработка старых кнопок', async () => {
+  assert.deepEqual(PRICE_BUCKETS.map((b) => [b.min ?? null, b.max ?? null]), [[null, 8000], [8001, 10000], [10001, 12000], [12001, 15000], [15001, 20000], [20001, null]]);
+  const prices = [8000, 8001, 10000, 10001, 12000, 12001, 15000, 15001, 20000, 20001]; const made: Record<number, number> = {};
+  for (const [i, pr] of prices.entries()) { const u = await upsertTelegramUser({ id: 8300 + i, username: 'own' + (8300 + i), name: 'Ц' + i }); const id = await createCarListing(u.id, car({ make: 'Lada', model: 'Granta', priceDay: pr }) as any); await approveListing(id, admin.user.id); made[pr] = id; }
+  const expected = [[8000], [8001, 10000], [10001, 12000], [12001, 15000], [15001, 20000], [20001]];
+  for (const [i, exp] of expected.entries()) {
+    const r = await resolveFilters({ price: i, make: (await q<{ id: number }>(`SELECT id FROM car_makes WHERE slug='lada'`))[0].id });
+    const got = (await runSearch(r, null, 0, 50)).items.map((x: any) => x.price_day).sort((a: number, b: number) => a - b);
+    assert.deepEqual(got, exp, 'диапазон ' + PRICE_BUCKETS[i].label);
+  }
+  // новая кнопка выбора цены
+  let n = calls.length; await send(cb(3501, `sr:s:p:${EMPTY_F}:f`)); assert.match(textOf(lastView(n)), /свыше 20 000/);
+  // старые кнопки (цифровой код цены прежних диапазонов): цена не применяется, пользователю объяснено
+  for (const old of ['1.2.3.2.a', '..3.0.', '....1'.replace('....1', '...3.')]) { n = calls.length; await send(cb(3502, `sr:h:${old}`)); const v = lastView(n); assert.match(textOf(v), /Диапазоны цены обновились/, old); assert.match(textOf(v), /Аренда в сутки: любая/); }
+  n = calls.length; await send(cb(3503, 'sr:r:...3.:0')); let v = lastView(n); assert.match(textOf(v), /Поиск автомобиля/); assert.match(textOf(v), /Диапазоны цены обновились/); assert.ok(!/Вариант/.test(textOf(v)), 'выдача по неверному диапазону не показывается');
+  n = calls.length; await send(cb(3504, 'sr:s:p:....:3')); assert.ok(since(n).every((c) => c.method === 'answerCallbackQuery' && /устарела/.test(c.payload.text)), 'старый выбор цены отвергнут');
+  n = calls.length; await send(cb(3505, 'sr:s:g:...3.:m')); v = lastView(n); assert.match(textOf(v), /Диапазоны цены обновились/); assert.match(textOf(v), /Коробка: Механика/, 'прочие фильтры сохраняются');
+  n = calls.length; await send(cb(3506, 'sr:l:p:...3.:0')); v = lastView(n); assert.match(textOf(v), /Аренда в сутки/); assert.ok(labels(v).includes('до 8 000 ₸'));
 });

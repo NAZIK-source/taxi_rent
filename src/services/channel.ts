@@ -28,10 +28,11 @@ export const CAPTION_MAX = 990;
  * Единый вид публикации: канал, бот и предпросмотр используют одну функцию.
  * forChannel: номер телефона текстом показываем только если CHANNEL_SHOW_PHONE=true (кнопки связи остаются).
  */
-export function listingCaption(l: any, o: { forChannel?: boolean; maxLen?: number; noStatus?: boolean } = {}): string {
+export function listingCaption(l: any, o: { forChannel?: boolean; maxLen?: number; noStatus?: boolean; noPhone?: boolean } = {}): string {
   const maxLen = o.maxLen ?? CAPTION_MAX;
   // Телефон в канале — только если включён CHANNEL_SHOW_PHONE и объявление active: у занятого/на паузе контактов нет нигде.
-  const showPhone = o.forChannel ? config.channelShowPhone && !INACTIVE_PUBLIC.includes(l.status) : true;
+  // noPhone (поиск в боте): телефон не показывается никогда, независимо от CHANNEL_SHOW_PHONE; контакты — только по кнопке «Связаться».
+  const showPhone = o.noPhone ? false : o.forChannel ? config.channelShowPhone && !INACTIVE_PUBLIC.includes(l.status) : true;
   const prices = [
     l.price_day ? `${fmt(l.price_day)} ₸/сутки` : '',
     l.price_week ? `${fmt(l.price_week)} ₸/неделя` : '',
