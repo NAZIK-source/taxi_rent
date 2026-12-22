@@ -15,7 +15,7 @@ import { challengeForStart, confirmChallengeByBot, START_TOKEN_RE } from '../ser
 import { hasAcceptedTerms, recordTermsConsent } from '../services/compliance.js';
 import { withTx } from '../db.js';
 import { startMessage } from './authNotice.js';
-import { routeToModeration, listAutoDecisions, overrideAutoDecision, OverrideError } from '../services/automod.js';
+import { routeToModeration, listAutoDecisions, overrideAutoDecision, OverrideError, recheckListing } from '../services/automod.js';
 import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
@@ -305,6 +305,12 @@ export function createBot(token: string) {
   // Последние решения бота-модератора с кнопками отмены
   bot.command('automod', async (ctx) => {
     if (!isAdmin(ctx)) return;
+    const arg = Number(String(ctx.match ?? '').trim());
+    if (Number.isInteger(arg) && arg > 0) {            // /automod 5 — перепроверить объявление правилами (без действий над ним)
+      const v = await recheckListing(arg);
+      if (!v) return void (await ctx.reply(`#${arg}: не найдено`));
+      return void (await ctx.reply(`🤖 #${arg}: ${({ approve: 'одобрил бы', review: 'ручная проверка', reject: 'предлагает отклонить' } as any)[v.decision]}${v.reasons.length ? '\n' + v.reasons.map((x) => `${x.severity === 'warn' ? '⚠️' : '•'} ${x.message}`).join('\n') : ''}\n(пробная проверка, объявление не изменено)`));
+    }
     const rows = (await listAutoDecisions(undefined, 10)) as any[];
     if (!rows.length) return void (await ctx.reply('Решений бота-модератора пока нет.'));
     for (const r of rows) {

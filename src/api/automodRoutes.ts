@@ -5,7 +5,7 @@ import { q } from '../db.js';
 import { config } from '../config.js';
 import { getPhoto } from '../services/listings.js';
 import { approveListing, rejectListing, listPending, PhotosUnavailableError } from '../services/moderation.js';
-import { listAutoDecisions, overrideAutoDecision, OverrideError } from '../services/automod.js';
+import { listAutoDecisions, overrideAutoDecision, OverrideError, recheckListing } from '../services/automod.js';
 import { verifyAccessToken } from '../services/jwt.js';
 import { loadSessionPrincipal } from '../services/sessions.js';
 import { cookiesOf, COOKIE, csrfOk } from './webAuth.js';
@@ -54,6 +54,11 @@ export async function automodWebRoutes(app: FastifyInstance, opts: { bot?: Bot }
   app.post('/api/web/admin/moderation/:id/reject', async (req, reply) => {
     const { reason } = z.object({ reason: z.string().trim().min(3).max(500) }).parse(req.body);
     return (await rejectListing(idOf(req), adminId(req), reason, opts.bot?.api)) ? { ok: true } : reply.code(404).send({ error: 'Не на модерации' });
+  });
+  // Перепроверка правилами (без действий над объявлением; результат пишется в журнал как пробный)
+  app.post('/api/web/admin/moderation/:id/check', async (req, reply) => {
+    const v = await recheckListing(idOf(req));
+    return v ? { decision: v.decision, reasons: v.reasons } : reply.code(404).send({ error: 'Не найдено' });
   });
   app.post('/api/web/admin/moderation/:id/automod-override', async (req, reply) => {
     const { action } = z.object({ action: z.enum(['approve', 'revoke']) }).parse(req.body);

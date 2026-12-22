@@ -46,6 +46,6 @@ export async function notifyAutoDecision(api: Api, listingId: number, decision: 
   const kb = new InlineKeyboard();
   if (decision === 'approve') kb.text('🚫 Отменить: снять с публикации', `am:rv:${listingId}`);
   else kb.text('✅ Отменить отказ и одобрить', `am:ok:${listingId}`);
-  const text = decision === 'approve' ? `🤖 Бот одобрил #${listingId} ${t}` : `🤖 Бот отклонил #${listingId} ${t}\n${reasons.map((r) => '• ' + r).join('\n').slice(0, 800)}`;
+  const text = decision === 'approve' ? `🤖 Бот одобрил #${listingId} ${t}${reasons.length ? '\n' + reasons.map((r) => '⚠️ ' + r).join('\n').slice(0, 800) : ''}` : `🤖 Бот отклонил #${listingId} ${t}\n${reasons.map((r) => '• ' + r).join('\n').slice(0, 800)}`;
   for (const adminId of await listAdminTelegramIds()) await api.sendMessage(adminId, text, { reply_markup: kb }).catch((e) => console.error('notifyAutoDecision', safeErr(e)));
 }

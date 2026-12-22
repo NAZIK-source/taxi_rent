@@ -15,7 +15,7 @@ async function api(path, method = 'GET', body) {
   return j;
 }
 const act = async (label, fn) => { note(label + '…'); try { await fn(); note('Готово'); await load(); } catch (e) { note(e.message); } };
-const reasons = (rs) => { const ul = el('ul', 'md-why'); for (const r of rs || []) ul.append(el('li', '', r.message)); return ul; };
+const reasons = (rs) => { const ul = el('ul', 'md-why'); for (const r of rs || []) ul.append(el('li', '', (r.severity === 'warn' ? '⚠ ' : '') + r.message)); return ul; };
 
 function btn(text, cls, fn) { const b = el('button', 'btn btn-sm ' + cls, text); b.type = 'button'; b.addEventListener('click', fn); return b; }
 
@@ -30,6 +30,10 @@ function pendingCard(p) {
   if (ph.children.length) c.append(ph);
   const a = el('div', 'md-acts');
   a.append(btn('✅ Одобрить', 'btn-y', () => act('Одобряю', () => api(`moderation/${p.id}/approve`, 'POST', {}))));
+  a.append(btn('🤖 Перепроверить', 'btn-line', async () => {
+    note('Проверяю…');
+    try { const r = await api(`moderation/${p.id}/check`, 'POST', {}); note(`#${p.id}: бот — ${DEC[r.decision] || r.decision}. ` + (r.reasons.map((x) => x.message).join('; ') || 'замечаний нет')); await load(); } catch (e) { note(e.message); }
+  }));
   a.append(btn('❌ Отклонить', 'btn-line', () => {
     const why = prompt('Причина отклонения (её получит владелец):');
     if (why && why.trim().length >= 3) act('Отклоняю', () => api(`moderation/${p.id}/reject`, 'POST', { reason: why.trim() }));

@@ -22,7 +22,8 @@ import { notifyAdmins, notifyAutoDecision } from '../bot/moderationNotice.js';
  * для ручной проверки (их причины всегда понижаются до 'review'): ИИ не может ни одобрить то, что отметили правила, ни отклонить объявление в одиночку.
  */
 export const RULES_VERSION = '1';
-export type Severity = 'reject' | 'review';
+/** reject — автоотказ; review — ручная проверка; warn — предупреждение: записывается и показывается, но решение не блокирует. */
+export type Severity = 'reject' | 'review' | 'warn';
 export type Reason = { code: string; severity: Severity; message: string; field?: string };
 export type Decision = 'approve' | 'review' | 'reject';
 export type Verdict = { decision: Decision; reasons: Reason[]; moderator: string; rulesVersion: string };
@@ -33,24 +34,30 @@ export type Subject = {
   contactPhone: string | null; contactTelegram: string | null; citySlug: string | null;
   make: string | null; model: string | null; year: number | null; taxiApps: string[];
   photos: { id: number; tgFileId: string | null; storageKey: string | null; sha256: string | null; width: number | null; height: number | null; bytes: number | null }[];
-  facts: { makeKnown: boolean; modelKnown: boolean; recentOwnerListings: number; exactDuplicateOf: number | null; sameTextOtherOwner: number | null; photoSharedWithOtherOwner: number | null;
+  facts: { ownerVerified: boolean; makeKnown: boolean; modelKnown: boolean; recentOwnerListings: number; exactDuplicateOf: number | null; sameTextOtherOwner: number | null; photoSharedWithOtherOwner: number | null;
     openReportsOnOwner: number; unreadablePhotos: number };
 };
 export interface Moderator { name: string; version: string; evaluate(s: Subject): Reason[] | Promise<Reason[]> }
 
 // ───── правила ─────
-const MIN_PHOTO_W = 400, MIN_PHOTO_H = 300;
-const LIMITS = { dayMin: 3_000, dayMax: 150_000, depositMax: 1_500_000, recentListingsMax: 5, yearOld: 2000 };
+// Минимальный размер фото: ориентация не важна (длинная сторона ≥ 400, короткая ≥ 300).
+const MIN_LONG = 400, MIN_SHORT = 300;
+const lowRes = (w: number, h: number) => Math.max(w, h) < MIN_LONG || Math.min(w, h) < MIN_SHORT;
+const LIMITS = { dayMin: 3_000, dayMax: 150_000, depositMax: 1_500_000, recentListingsNewOwnerMax: 10, yearOld: 2000 };
 const LETTER = '\\p{L}';
 const word = (alts: string) => new RegExp(`(?<!${LETTER})(?:${alts})`, 'iu');
+// Очевидные нарушения — автоотказ.
 const FORBIDDEN: { code: string; re: RegExp; message: string }[] = [
-  { code: 'profanity', re: word('хуй|хуе|хуё|пизд|бляд|блят|ебан|ебат|ебал|ебут|мудак|пидор|пидар|залуп|гандон|сука|суки|шлюх'), message: 'В тексте есть ненормативная лексика' },
-  { code: 'illegal_goods', re: word('наркот|гашиш|героин|кокаин|амфетамин|мефедрон|спайс|закладк|оружи|пистолет|автомат калаш|патроны'), message: 'В тексте упомянуты запрещённые товары или вещества' },
-  { code: 'adult_gambling', re: word('казино|букмекер|ставки на спорт|интим|эскорт|проституц|секс-услуг|знакомств'), message: 'В тексте упомянуты запрещённые услуги' },
+  { code: 'profanity', re: word('хуй|хуе|хуё|пизд|бляд|блят|ебан|ебат|ебал|ебут|мудак|пидор|пидар|залуп|гандон'), message: 'В тексте есть ненормативная лексика' },
+  { code: 'illegal_goods', re: word('гашиш|героин|кокаин|амфетамин|мефедрон|спайс'), message: 'В тексте упомянуты запрещённые вещества' },
+  { code: 'adult_services', re: word('эскорт|проституц|секс-услуг'), message: 'В тексте упомянуты запрещённые услуги' },
   { code: 'fake_documents', re: word('поддельн\\p{L}* (?:прав|документ)|купить права|права без экзамен|липов\\p{L}* (?:прав|документ)'), message: 'В тексте упомянуты поддельные документы' },
 ];
+// Неоднозначные слова и признаки риска — ручная проверка (могут встретиться в обычном тексте).
 const SUSPICIOUS: { code: string; re: RegExp; message: string }[] = [
-  { code: 'link_or_contact_in_text', re: /https?:\/\/|www\.|\bt\.me\/|\bwa\.me\/|(?<![\p{L}\d])@[a-z0-9_]{4,}|\+?\d[\d\s().-]{9,}\d/iu, message: 'В тексте есть ссылка, @-контакт или номер телефона (контакты указываются в отдельном поле)' },
+  { code: 'ambiguous_word', re: word('наркот|закладк|оружи|пистолет|патроны|автомат калаш|казино|букмекер|ставки на спорт|интим|знакомств|сука|суки|шлюх'), message: 'В тексте есть слово, требующее проверки человеком' },
+  { code: 'link_in_text', re: /https?:\/\/|www\.|\bt\.me\/|\bwa\.me\/|(?<![\p{L}\d])@[a-z0-9_]{4,}/iu, message: 'В тексте есть ссылка или @-контакт (контакты указываются в отдельном поле)' },
+  { code: 'card_number', re: /(?<!\d)(?:\d[ -]?){15}\d(?!\d)/, message: 'В тексте похоже на номер банковской карты' },
   { code: 'prepayment_scam', re: word('предоплат|перевед\\p{L}* на карт|перевод на карт|скинь\\p{L}* на карт|гаранти\\p{L}* 100|без договор|оплата вперёд|оплата вперед'), message: 'В тексте есть признаки мошеннических условий (предоплата, перевод на карту, без договора)' },
   { code: 'unlicensed_driver', re: word('без прав|права не нужны|без водительск'), message: 'В тексте предлагается аренда без водительских прав' },
 ];
@@ -87,15 +94,18 @@ export const ruleModerator: Moderator = {
 
     // фотографии
     if (!s.photos.length) add('reject', 'no_photos', 'Добавьте хотя бы одну фотографию автомобиля', 'photos');
-    const small = s.photos.filter((p) => p.width !== null && p.height !== null && (p.width < MIN_PHOTO_W || p.height < MIN_PHOTO_H));
-    if (small.length) add('reject', 'photo_small', `Фото слишком маленькое (нужно не меньше ${MIN_PHOTO_W}×${MIN_PHOTO_H}), загрузите снимок лучшего качества`, 'photos');
-    if (s.facts.unreadablePhotos > 0) add('review', 'photo_unreadable', 'Часть фотографий не читается: нужна ручная проверка', 'photos');
+    const dims = s.photos.map((p, i) => ({ n: i + 1, w: p.width, h: p.height })).filter((x) => x.w !== null && x.h !== null) as { n: number; w: number; h: number }[];
+    const low = dims.filter((x) => lowRes(x.w, x.h));
+    if (s.photos.length && low.length === s.photos.length) add('review', 'photos_all_low_res', `Все фото низкого разрешения: ${low.map((x) => `№${x.n} ${x.w}×${x.h}`).join(', ')} (нужно от ${MIN_LONG}×${MIN_SHORT})`, 'photos');
+    else for (const x of low) add('warn', 'photo_low_res', `Фото №${x.n}: ${x.w}×${x.h}, низкое разрешение (нужно от ${MIN_LONG}×${MIN_SHORT})`, 'photos');
+    if (s.photos.length && s.facts.unreadablePhotos >= s.photos.length) add('review', 'photos_all_unreadable', 'Ни одно фото не читается: нужна ручная проверка', 'photos');
+    else if (s.facts.unreadablePhotos > 0) add('review', 'photo_unreadable', 'Часть фотографий не читается: одобрить автоматически нельзя', 'photos');
     const shas = s.photos.map((p) => p.sha256).filter(Boolean) as string[];
     if (new Set(shas).size < shas.length) add('review', 'photo_repeat', 'В объявлении повторяется одно и то же фото', 'photos');
     if (s.facts.photoSharedWithOtherOwner) add('review', 'photo_other_owner', `Такое же фото уже есть в объявлении #${s.facts.photoSharedWithOtherOwner} другого пользователя`, 'photos');
 
     // дубликаты
-    if (s.facts.exactDuplicateOf) add('reject', 'duplicate', `Такое объявление у вас уже есть (#${s.facts.exactDuplicateOf}). Измените его вместо создания копии`);
+    if (s.facts.exactDuplicateOf) add('review', 'possible_duplicate', `Возможный дубль своего объявления #${s.facts.exactDuplicateOf} (у автопарка могут быть одинаковые машины)`);
     if (s.facts.sameTextOtherOwner) add('review', 'text_copy', `Текст совпадает с объявлением #${s.facts.sameTextOtherOwner} другого пользователя`, 'description');
 
     // содержимое и спам
@@ -105,7 +115,7 @@ export const ruleModerator: Moderator = {
     if (letters >= 20 && upper / letters > 0.6) add('review', 'caps', 'Текст написан в основном заглавными буквами', 'description');
     if (/(.)\1{7,}/u.test(text) || /[!?]{4,}/.test(text)) add('review', 'repeat_chars', 'Повторяющиеся символы или много восклицательных знаков', 'description');
     if ([...text.matchAll(/\p{Extended_Pictographic}/gu)].length > 10) add('review', 'emoji', 'Слишком много эмодзи', 'description');
-    if (s.facts.recentOwnerListings > LIMITS.recentListingsMax) add('review', 'many_new', `Более ${LIMITS.recentListingsMax} объявлений за сутки`);
+    if (!s.facts.ownerVerified && s.facts.recentOwnerListings > LIMITS.recentListingsNewOwnerMax) add('review', 'many_new', `Новый арендодатель: более ${LIMITS.recentListingsNewOwnerMax} объявлений за сутки`);
     if (s.facts.openReportsOnOwner > 0) add('review', 'owner_reports', 'На объявления владельца есть открытые жалобы');
     return r;
   },
@@ -122,7 +132,7 @@ export async function evaluate(s: Subject): Promise<Verdict> {
     try { for (const x of await m.evaluate(s)) reasons.push({ ...x, severity: 'review', code: `${m.name}:${x.code}` }); }
     catch { reasons.push({ severity: 'review', code: `${m.name}:error`, message: 'Дополнительный модератор недоступен' }); }       // сбой ИИ не блокирует и не одобряет: уходит человеку
   }
-  const decision: Decision = reasons.some((x) => x.severity === 'reject') ? 'reject' : reasons.length ? 'review' : 'approve';
+  const decision: Decision = reasons.some((x) => x.severity === 'reject') ? 'reject' : reasons.some((x) => x.severity === 'review') ? 'review' : 'approve';   // warn решение не блокирует
   return { decision, reasons, moderator: ['rules', ...extra.map((m) => m.name)].join('+'), rulesVersion: RULES_VERSION };
 }
 
@@ -152,6 +162,7 @@ export async function loadSubject(id: number): Promise<Subject | null> {
   const recent = owner ? Number((await q<any>(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND prepared_by IS NULL AND created_at > now() - interval '24 hours'`, [owner]))[0].n) : 0;
   const reports = owner ? Number((await q<any>(
     `SELECT count(*)::int n FROM reports r JOIN listings l2 ON l2.id=r.listing_id WHERE r.status='open' AND l2.owner_id=$1`, [owner]))[0].n) : 0;
+  const verified = owner ? Number((await q<any>(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND id<>$2 AND published_at IS NOT NULL AND status::text NOT IN ('blocked','rejected')`, [owner, id]))[0].n) > 0 : false;
   let unreadable = 0;
   const storage = photoStorage();
   for (const p of photos) if (!p.tg_file_id) { if (!storage || (await inspectStored(storage, p)).state !== 'ok') unreadable++; }
@@ -161,7 +172,7 @@ export async function loadSubject(id: number): Promise<Subject | null> {
     mileageLimitKm: l.mileage_limit_km, contactPhone: l.contact_phone, contactTelegram: l.contact_telegram, citySlug: l.city_slug, make: l.make, model: l.model, year: l.year,
     taxiApps: l.taxi_apps ?? [],
     photos: photos.map((p: any) => ({ id: Number(p.id), tgFileId: p.tg_file_id, storageKey: p.storage_key, sha256: p.sha256, width: p.width, height: p.height, bytes: p.bytes })),
-    facts: { makeKnown: !!makeRow, modelKnown: !!modelRow, recentOwnerListings: recent, exactDuplicateOf: dup ? Number(dup.id) : null, sameTextOtherOwner: textOther ? Number(textOther.id) : null,
+    facts: { ownerVerified: verified, makeKnown: !!makeRow, modelKnown: !!modelRow, recentOwnerListings: recent, exactDuplicateOf: dup ? Number(dup.id) : null, sameTextOtherOwner: textOther ? Number(textOther.id) : null,
       photoSharedWithOtherOwner: photoOther ? Number(photoOther.id) : null, openReportsOnOwner: reports, unreadablePhotos: unreadable },
   };
 }
@@ -202,7 +213,7 @@ export async function routeToModeration(api: Api | undefined, listingId: number,
   let s: Subject | null = null, v: Verdict | null = null;
   try { s = await loadSubject(listingId); v = s ? await evaluate(s) : null; } catch (e) { console.error('automod.evaluate', (e as any)?.name ?? 'error'); }
   if (!s || !v || s.status !== 'pending') { if (s && s.status === 'pending') await notify(); return null; }      // сбой правил или не pending: безопасный путь — человеку / ничего не делать
-  const note = v.reasons.length ? `🤖 Бот-модератор (${v.decision === 'review' ? 'нужна ручная проверка' : v.decision === 'reject' ? 'предлагает отклонить' : 'одобрил бы'}):\n` + v.reasons.map((x) => `• ${x.message}`).join('\n') : undefined;
+  const note = v.reasons.length ? `🤖 Бот-модератор (${v.decision === 'review' ? 'нужна ручная проверка' : v.decision === 'reject' ? 'предлагает отклонить' : 'одобрил бы'}):\n` + v.reasons.map((x) => `${x.severity === 'warn' ? '⚠️' : '•'} ${x.message}`).join('\n') : undefined;
   if (mode === 'shadow') { await record(listingId, v, 'shadow', false); await notify(note); return v.decision; }
 
   const actor = await automodActorId();
@@ -210,7 +221,7 @@ export async function routeToModeration(api: Api | undefined, listingId: number,
     if (v.decision === 'approve') {
       const ok = await approveListing(listingId, actor, api);
       await record(listingId, v, 'on', ok);
-      if (ok && api) await notifyAutoDecision(api, listingId, 'approve', []).catch(() => {});
+      if (ok && api) await notifyAutoDecision(api, listingId, 'approve', v.reasons.filter((x) => x.severity === 'warn').map((x) => x.message)).catch(() => {});
     } else if (v.decision === 'reject') {
       const ok = await rejectListing(listingId, actor, reasonText(v.reasons) || 'Объявление не прошло автоматическую проверку', api);
       await record(listingId, v, 'on', ok);
@@ -261,4 +272,13 @@ export async function listAutoDecisions(decision?: string, limit = 50) {
   return q(
     `SELECT a.id, a.listing_id, a.decision, a.mode, a.applied, a.moderator, a.reasons, a.created_at, a.overridden_by, a.overridden_at, l.status::text AS status, l.title
        FROM listing_automod a JOIN listings l ON l.id=a.listing_id WHERE ($1::text IS NULL OR a.decision=$1) ORDER BY a.id DESC LIMIT $2`, [decision ?? null, Math.min(Math.max(limit, 1), 200)]);
+}
+
+/** Перепроверка правилами без каких-либо действий над объявлением: результат записывается в журнал как пробный (shadow, applied=false). */
+export async function recheckListing(listingId: number): Promise<Verdict | null> {
+  const s = await loadSubject(listingId);
+  if (!s) return null;
+  const v = await evaluate(s);
+  await record(listingId, v, 'shadow', false);
+  return v;
 }
