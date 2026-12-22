@@ -19,6 +19,7 @@ import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { closeReport, DeletionError, eraseUser, listReports } from '../services/compliance.js';
 import { viewerOf } from './viewer.js';
+import { whatsappWebhook } from './whatsappWebhook.js';
 import { isOwnerHidden } from '../services/userBlocks.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
@@ -125,6 +126,11 @@ export function buildServer(bot?: Bot) {
       hook.post('/telegram/webhook', { config: { rateLimit: false } },
         webhookCallback(bot, 'fastify', { secretToken: config.webhookSecret }) as any);
     });
+  }
+
+  // ---------- WhatsApp Business webhook (без CORS; подлинность — по подписи Meta) ----------
+  if (config.whatsappAppSecret && config.whatsappVerifyToken) {
+    app.register(whatsappWebhook, { appSecret: config.whatsappAppSecret, verifyToken: config.whatsappVerifyToken });
   }
 
   // ---------- публичное API (CORS только для разрешённых сайтов) ----------

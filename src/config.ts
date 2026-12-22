@@ -86,6 +86,9 @@ export const config = {
   botMode,
   webhookUrl: env.WEBHOOK_URL || '',        // https://api.example.kz/telegram/webhook
   webhookSecret: env.WEBHOOK_SECRET || '',  // секрет, который Telegram присылает в заголовке
+  // WhatsApp Business: endpoint включается только когда заданы оба значения
+  whatsappAppSecret: env.WHATSAPP_APP_SECRET || '',
+  whatsappVerifyToken: env.WHATSAPP_VERIFY_TOKEN || '',
   allowWebhookOverwrite: env.ALLOW_WEBHOOK_OVERWRITE === 'true', // явное разрешение заменить уже установленный чужой webhook
   bootstrapAdminTgIds: (env.ADMIN_TG_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean),
   seoExcludeListingIds: (env.SEO_EXCLUDE_LISTING_IDS || '').split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0),
@@ -121,6 +124,9 @@ if (isProd) {
   if (botMode === 'webhook' && !apiOnly) {
     if (!isPublicHttps(config.webhookUrl)) errors.push('WEBHOOK_URL должен быть публичным https-адресом');
     if (config.webhookSecret.length < 16) errors.push('WEBHOOK_SECRET должен быть не короче 16 символов');
+  }
+  if (config.whatsappAppSecret || config.whatsappVerifyToken) {
+    if (config.whatsappAppSecret.length < 16 || config.whatsappVerifyToken.length < 16) errors.push('WHATSAPP_APP_SECRET и WHATSAPP_VERIFY_TOKEN задаются вместе, не короче 16 символов');
   }
   if (config.emailLogin) {
     if (!config.smtp.host) errors.push('EMAIL_LOGIN_ENABLED=true требует SMTP_HOST');
