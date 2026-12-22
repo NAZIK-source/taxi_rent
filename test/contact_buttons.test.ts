@@ -97,7 +97,7 @@ test('car.js: нет window.open (источник двойной навигац
   assert.equal((js.match(/location\.assign\(/g) ?? []).length, 1);
   assert.doesNotMatch(js, /location\.href\s*=/);
   assert.match(js, /createContactAction/);
-  const html = readFileSync(new URL('../site/car/index.html', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../site/car/index.html', import.meta.url), 'utf8').replace(/<p class="ftr-contacts">.*?<\/p>/s, '');   // контакты самой платформы в подвале разрешены
   assert.doesNotMatch(html, /tel:|wa\.me|\+7\d{9}/);
   assert.deepEqual([...html.matchAll(/t\.me\/([A-Za-z0-9_]+)/g)].map((m) => m[1]).filter((u) => u !== "TaxiRent_kz_bot" && u !== "TaxiRent_kz"), [], "в HTML только бот и канал платформы (контактов владельцев нет)");
 });

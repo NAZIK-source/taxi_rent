@@ -281,10 +281,10 @@ export async function deletePreparedDraft(actorId: number, listingId: number) {
 /**
  * Привязка предварительной карточки к зарегистрированному аккаунту. Решение принимает администратор вручную:
  *  • номер аккаунта должен совпасть с номером карточки (иначе phone_mismatch);
- *  • номер подтверждён, если получен из Telegram (users.phone); номер, введённый вручную, не подтверждён — нужен явный accept_unverified;
+ *  • передача возможна ТОЛЬКО на номер, подтверждённый через Telegram (users.phone); номер, введённый вручную, не подтверждён — обхода нет;
  *  • одна транзакция: блокировки карточки и пользователя → UPDATE listings.owner_id → статус карточки → журнал. Любая ошибка откатывает всё.
  */
-export async function transferProspect(actorId: number, prospectId: number, userId: number, opts: { acceptUnverified?: boolean } = {}) {
+export async function transferProspect(actorId: number, prospectId: number, userId: number) {
   return withTx(async (tx) => {
     const p = (await tx.query('SELECT status, phone, phone_key FROM landlord_prospects WHERE id=$1 FOR UPDATE', [prospectId])).rows[0];
     if (!p) throw new ProspectError('notfound', 'Карточка не найдена');
@@ -298,11 +298,11 @@ export async function transferProspect(actorId: number, prospectId: number, user
     const verified = !!u.phone && samePhone(u.phone, p.phone);
     const matchesManual = !!manual && samePhone(manual, p.phone);
     if (!verified && !matchesManual) throw new ProspectError('phone_mismatch', 'Номер аккаунта не совпадает с номером карточки');
-    if (!verified && !opts.acceptUnverified) throw new ProspectError('unverified_phone', 'Номер введён вручную и не подтверждён через Telegram. Подтвердите передачу явно', { accept_unverified_required: true });
+    if (!verified) throw new ProspectError('unverified_phone', 'Номер аккаунта не подтверждён через Telegram. Передача возможна только после подтверждения номера арендодателем в боте')
     const moved = await tx.query(`UPDATE listings SET owner_id=$2, updated_at=now() WHERE prospect_id=$1 AND owner_id IS NULL RETURNING id`, [prospectId, userId]);
     await tx.query(`UPDATE landlord_prospects SET status='linked', linked_user_id=$2, linked_by=$3, linked_at=now(), updated_at=now() WHERE id=$1`, [prospectId, userId, actorId]);
-    await writeAudit(tx, actorId, 'prospect.transfer', 'prospect', prospectId, { user_id: userId, listings: moved.rowCount, phone_verified: verified });
-    return { prospect_id: prospectId, user_id: userId, listings: moved.rows.map((r: any) => Number(r.id)), phone_verified: verified };
+    await writeAudit(tx, actorId, 'prospect.transfer', 'prospect', prospectId, { user_id: userId, listings: moved.rowCount });
+    return { prospect_id: prospectId, user_id: userId, listings: moved.rows.map((r: any) => Number(r.id)) };
   });
 }
 

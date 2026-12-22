@@ -148,6 +148,8 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .ftr { background: var(--surf); border-top: 1px solid var(--line); margin-top: 48px; }
 .ftr .wrap { padding-top: 36px; padding-bottom: 28px; display: grid; gap: 24px; }
 .ftr p { color: var(--ink-3); margin: 8px 0 0; max-width: 46ch; font-size: 14px; }
+.ftr .ftr-contacts { max-width: none; }
+.ftr .ftr-contacts a { color: inherit; text-decoration: underline; }
 .ftr nav { display: flex; flex-wrap: wrap; gap: 8px 22px; font-weight: 600; }
 .ftr nav a:hover { text-decoration: underline; text-decoration-color: var(--y); text-decoration-thickness: 3px; }
 .ftr small { color: var(--ink-3); }

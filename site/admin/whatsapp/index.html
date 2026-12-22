@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>WhatsApp — TaxiRent</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/css/style.css?v=2a748841b7">
+<style>
+  [hidden] { display: none !important; }
+  .wa { max-width: 640px; margin: 0 auto; padding: 12px; }
+  .wa-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .wa-bar h1 { flex: 1; font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+  .wa-chat { display: block; width: 100%; text-align: left; padding: 12px; margin-bottom: 8px; border: 1px solid #ddd; border-radius: 12px; background: #fff; font: inherit; overflow-wrap: anywhere; }
+  .wa-msg { max-width: 85%; margin: 0 0 8px; padding: 8px 12px; border-radius: 12px; background: #f1f1f1; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .wa-out { margin-left: auto; background: var(--y-soft); }
+  .wa-meta { display: block; font-size: 12px; opacity: .7; }
+  .wa-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .wa textarea { width: 100%; box-sizing: border-box; min-height: 90px; font: inherit; font-size: 16px; padding: 10px; border-radius: 12px; border: 1px solid #ccc; }
+</style>
+</head>
+<body>
+<main class="wa">
+  <div class="wa-bar">
+    <button class="btn btn-line btn-sm" id="back" type="button" hidden>Назад</button>
+    <h1 id="title">WhatsApp</h1>
+    <button class="btn btn-line btn-sm" id="reload" type="button">Обновить</button>
+  </div>
+  <p id="note" role="status" aria-live="polite"></p>
+  <div id="list"></div>
+  <form id="reply" hidden>
+    <textarea id="text" maxlength="4096" placeholder="Ответ клиенту" aria-label="Ответ клиенту"></textarea>
+    <button class="btn btn-y" type="submit">Создать черновик</button>
+  </form>
+</main>
+<script type="module" src="/assets/js/wa.js?v=779a7fac43"></script>
+</body>
+</html>

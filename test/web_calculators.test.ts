@@ -117,7 +117,7 @@ test('W9: внутренние ссылки страниц калькулято�
       const p = m[1]; if (/^\/(account|api)\//.test(p) || p === '/') continue;
       const file = p.endsWith('/') ? p + 'index.html' : p; assert.ok(existsSync(new URL('../site' + file, import.meta.url)), `${f}: нет ${p}`);
     }
-    for (const m of h.matchAll(/href="(https:\/\/[^"]+)"/g)) assert.ok(/^https:\/\/(t\.me|www\.instagram\.com|www\.tiktok\.com|taxirent\.kz)\//.test(m[1]), m[1]);
+    for (const m of h.matchAll(/href="(https:\/\/[^"]+)"/g)) assert.ok(/^https:\/\/(t\.me|wa\.me|www\.instagram\.com|www\.tiktok\.com|taxirent\.kz)\//.test(m[1]), m[1]);
   }
   const js = readFileSync(new URL('../site/assets/js/calculator.js', import.meta.url), 'utf8'); assert.doesNotMatch(js, /innerHTML|eval\(|document\.write/);
 });

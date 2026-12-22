@@ -111,7 +111,7 @@ test('P3: передача карточки: проверка номера, ру
   assert.equal((await rows('SELECT status FROM landlord_prospects'))[0].status, 'active');
   const ok = await verifiedUser('+7 700 123 45 67');
   r = await call('POST', `/api/admin/prospects/${pid}/transfer`, { user_id: ok }); assert.equal(r.statusCode, 200, r.body);
-  assert.deepEqual(r.json().listings.sort(), ids.sort()); assert.equal(r.json().phone_verified, true);
+  assert.deepEqual(r.json().listings.sort(), ids.sort());
   const after = await rows('SELECT l.id, l.owner_id, l.status::text s, l.price_day, l.deposit, (SELECT array_agg(p.id ORDER BY p.id) FROM photos p WHERE p.listing_id=l.id) ph FROM listings l ORDER BY l.id');
   for (const [i, a] of after.entries()) { assert.equal(a.owner_id, ok); assert.equal(a.s, 'draft'); assert.equal(a.price_day, before[i].price_day); assert.deepEqual(a.ph, before[i].ph, 'те же фото'); }
   const p = (await rows('SELECT status, linked_user_id, linked_by FROM landlord_prospects'))[0]; assert.equal(p.status, 'linked'); assert.equal(Number(p.linked_user_id), ok); assert.equal(Number(p.linked_by), adm.user.id);
@@ -128,14 +128,42 @@ test('P3: передача карточки: проверка номера, ру
   assert.equal(await approveListing(ids[0], adm.user.id), true); assert.equal((await rows('SELECT status::text s FROM listings WHERE id=$1', [ids[0]]))[0].s, 'active');
 });
 
-test('P4: неподтверждённый номер передаётся только по явному решению администратора; заблокированный аккаунт — нет', async () => {
+test('P4: на неподтверждённый номер передать нельзя никак (accept_unverified не существует); заблокированный аккаунт — нет', async () => {
   const pid = (await prospect()).json().id; const d = uuid(40);
   await call('POST', `/api/admin/prospects/${pid}/listings`, body(d, [await photo(d, 50)]));
   const manual = await manualUser('+7 700 123 45 67');
-  const r = await call('POST', `/api/admin/prospects/${pid}/transfer`, { user_id: manual, accept_unverified: true }); assert.equal(r.statusCode, 200, r.body); assert.equal(r.json().phone_verified, false);
-  assert.equal((await rows(`SELECT (details->>'phone_verified') v FROM audit_log WHERE action='prospect.transfer'`))[0].v, 'false', 'в журнале отмечено, что номер не подтверждён');
+  let r = await call('POST', `/api/admin/prospects/${pid}/transfer`, { user_id: manual }); assert.equal(r.statusCode, 409); assert.equal(r.json().error, 'unverified_phone');
+  r = await call('POST', `/api/admin/prospects/${pid}/transfer`, { user_id: manual, accept_unverified: true }); assert.equal(r.statusCode, 422, 'лишнее поле отвергается, обхода нет');
+  assert.equal((await rows('SELECT owner_id FROM listings WHERE prospect_id=$1', [pid]))[0].owner_id, null, 'ничего не передано');
+  assert.equal((await rows(`SELECT status FROM landlord_prospects WHERE id=$1`, [pid]))[0].status, 'active');
   const p2 = (await prospect('+7 701 555 66 77')).json().id; const blocked = await verifiedUser('+77015556677'); await q('UPDATE users SET is_blocked=true WHERE id=$1', [blocked]);
   assert.equal((await call('POST', `/api/admin/prospects/${p2}/transfer`, { user_id: blocked })).statusCode, 403);
+});
+
+test('W: веб-страница админа: только cookie-сессия admin + CSRF; полный путь карточка → фото → черновик → передача', async () => {
+  const base = '/api/web/admin';
+  const session = await createSession(adm.user.id, { method: 'telegram_bot' });
+  const csrf = { origin: 'https://taxirent.test', 'x-taxirent-client': 'web' };
+  const h = { cookie: `tr_at=${session.accessToken}`, ...csrf };
+  const web = (method: string, url: string, payload?: any, headers: Record<string, string> = h) => app.inject({ method: method as any, url, headers, payload });
+  assert.equal((await web('GET', `${base}/prospects`, undefined, {})).statusCode, 401, 'без сессии');
+  const plain = await upsertTelegramUser({ id: ++tg, username: 'p' + tg, name: 'Plain' }); const ps = await createSession(plain.id, { method: 'telegram_bot' });
+  assert.equal((await web('GET', `${base}/prospects`, undefined, { cookie: `tr_at=${ps.accessToken}` })).statusCode, 403, 'не админ');
+  assert.equal((await web('POST', `${base}/prospects`, { kind: 'private', name: 'X', phone: '+77001234567', consent_note: 'устно' }, { cookie: h.cookie })).statusCode, 403, 'без CSRF');
+  let r = await web('POST', `${base}/prospects`, { kind: 'private', name: 'Ербол', city: 'almaty', phone: '+7 700 999 88 77', consent_note: 'согласие по телефону' }); assert.equal(r.statusCode, 201, r.body); const pid = r.json().id;
+  assert.equal((await web('POST', `${base}/prospects`, { kind: 'private', name: 'Ещё', phone: '+7 700 999 88 77', consent_note: 'повтор' })).statusCode, 409, 'дубль номера');
+  const d = uuid(90);
+  const up = await app.inject({ method: 'POST', url: `${base}/staged-photos?draft=${d}`, headers: { ...h, 'content-type': 'image/jpeg' }, payload: await img(33) }); assert.equal(up.statusCode, 201, up.body);
+  r = await web('POST', `${base}/prospects/${pid}/listings`, body(d, [up.json().photo.id])); assert.equal(r.statusCode, 201, r.body);
+  assert.equal((await web('POST', `${base}/prospects/${pid}/listings`, body(d, [up.json().photo.id]))).statusCode, 200, 'повтор того же черновика не создаёт второй');
+  const list = (await web('GET', `${base}/prospects`)).json().items.find((x: any) => x.id === pid); assert.equal(list.cars, 1); assert.equal(list.status_label, 'Ожидает регистрации');
+  const manual = await manualUser('+7 700 999 88 77');
+  assert.equal((await web('POST', `${base}/prospects/${pid}/transfer`, { user_id: manual })).statusCode, 409, 'номер не подтверждён');
+  const ok = await verifiedUser('+77009998877');
+  assert.equal((await web('GET', `${base}/prospects/${pid}`)).json().candidates.find((c: any) => c.user_id === ok).phone_verified, true);
+  r = await web('POST', `${base}/prospects/${pid}/transfer`, { user_id: ok }); assert.equal(r.statusCode, 200, r.body);
+  assert.equal((await rows('SELECT owner_id::int o FROM listings WHERE prospect_id=$1', [pid]))[0].o, ok);
+  assert.equal((await web('GET', `${base}/prospects?status=linked`)).json().items[0].status_label, 'Подключён');
 });
 
 test('P5: зарегистрированный арендодатель: черновик на его аккаунте; админ правит без модерации; владелец подтверждает; чужой не может', async () => {

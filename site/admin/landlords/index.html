@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Арендодатели — TaxiRent</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/css/style.css?v=2a748841b7">
+<style>
+  [hidden] { display: none !important; }
+  .ll { max-width: 720px; margin: 0 auto; padding: 12px; }
+  .ll-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .ll-bar h1 { flex: 1; font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+  .ll section { margin-bottom: 18px; }
+  .ll h2 { font-size: 15px; margin: 0 0 8px; }
+  .ll-row { display: block; width: 100%; text-align: left; padding: 10px 12px; margin-bottom: 6px; border: 1px solid #ddd; border-radius: 12px; background: #fff; font: inherit; overflow-wrap: anywhere; }
+  .ll-card { padding: 10px 12px; margin-bottom: 6px; border: 1px solid #ddd; border-radius: 12px; background: #fff; overflow-wrap: anywhere; }
+  .ll-meta { display: block; font-size: 12px; opacity: .7; }
+  .ll-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .ll form { display: grid; gap: 8px; }
+  .ll label { display: grid; gap: 3px; font-size: 13px; }
+  .ll input:not([type=checkbox]):not([type=file]), .ll select, .ll textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; padding: 9px; border-radius: 10px; border: 1px solid #ccc; }
+  .ll .ll-chk { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .ll .ll-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #note { min-height: 1.3em; }
+</style>
+</head>
+<body>
+<main class="ll">
+  <div class="ll-bar">
+    <button class="btn btn-line btn-sm" id="back" type="button" hidden>Назад</button>
+    <h1 id="title">Арендодатели</h1>
+  </div>
+  <p id="note" role="status" aria-live="polite"></p>
+
+  <div id="home">
+    <section>
+      <h2>Поиск по телефону</h2>
+      <form id="find">
+        <label>Телефон арендодателя<input id="find-phone" type="tel" inputmode="tel" autocomplete="off" placeholder="+7 7__ ___ __ __" required></label>
+        <button class="btn btn-y" type="submit">Найти</button>
+      </form>
+      <div id="found"></div>
+    </section>
+    <section>
+      <h2>Предварительные карточки</h2>
+      <label>Показывать
+        <select id="flt"><option value="">Все</option><option value="active">Ожидают регистрации</option><option value="linked">Подключённые</option><option value="archived">В архиве</option></select>
+      </label>
+      <div id="plist"></div>
+    </section>
+    <section>
+      <h2>Новая карточка</h2>
+      <form id="newp">
+        <label>Вид<select id="np-kind"><option value="private">Частное лицо</option><option value="company">Компания</option></select></label>
+        <label>Название компании или имя<input id="np-name" maxlength="80" required></label>
+        <div class="ll-two">
+          <label>Город<select id="np-city"></select></label>
+          <label>Телефон<input id="np-phone" type="tel" inputmode="tel" required></label>
+        </div>
+        <label>Как получено согласие (коротко)<input id="np-consent" minlength="3" maxlength="300" placeholder="Например: согласие по телефону 22.12" required></label>
+        <button class="btn btn-y" type="submit">Создать карточку</button>
+      </form>
+    </section>
+  </div>
+
+  <div id="detail" hidden></div>
+
+  <form id="car" hidden>
+    <h2 id="car-title">Новое авто</h2>
+    <div class="ll-two">
+      <label>Марка<input id="c-make" list="makes" maxlength="40" required></label>
+      <label>Модель<input id="c-model" maxlength="40" required></label>
+    </div>
+    <datalist id="makes"></datalist>
+    <div class="ll-two">
+      <label>Год<input id="c-year" type="number" inputmode="numeric" required></label>
+      <label>Залог, ₸<input id="c-deposit" type="number" inputmode="numeric" min="0"></label>
+    </div>
+    <div class="ll-two">
+      <label>Цена за сутки, ₸<input id="c-day" type="number" inputmode="numeric" min="0"></label>
+      <label>За неделю, ₸<input id="c-week" type="number" inputmode="numeric" min="0"></label>
+    </div>
+    <label>За месяц, ₸<input id="c-month" type="number" inputmode="numeric" min="0"></label>
+    <div class="ll-two">
+      <label>Пробег<select id="c-mil"><option value="unl">Без ограничений</option><option value="lim">Лимит км/сутки</option></select></label>
+      <label>Км/сутки<input id="c-km" type="number" inputmode="numeric" min="1" max="5000" disabled></label>
+    </div>
+    <div class="ll-two">
+      <label>Коробка<select id="c-gear"><option value="">—</option><option value="auto">Автомат</option><option value="manual">Механика</option></select></label>
+      <label>Топливо<select id="c-fuel"><option value="">—</option><option value="petrol">Бензин</option><option value="gas">Газ</option><option value="hybrid">Гибрид</option><option value="diesel">Дизель</option><option value="electric">Электро</option></select></label>
+    </div>
+    <div id="c-apps"></div>
+    <label class="ll-chk"><input id="c-nodown" type="checkbox"> Без первоначального взноса</label>
+    <label class="ll-chk"><input id="c-buyout" type="checkbox"> Возможен выкуп</label>
+    <label class="ll-chk"><input id="c-deliv" type="checkbox"> Доставка</label>
+    <label>Условия парка<textarea id="c-terms" rows="3" maxlength="1000"></textarea></label>
+    <label>Описание<textarea id="c-desc" rows="3" maxlength="2000"></textarea></label>
+    <label>Фотографии (JPEG, PNG, WebP)<input id="c-photos" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+    <div class="ll-acts">
+      <button class="btn btn-y" type="submit">Сохранить черновик</button>
+      <button class="btn btn-line" id="car-cancel" type="button">Отмена</button>
+    </div>
+  </form>
+</main>
+<script type="module" src="/assets/js/landlords.js?v=b0fc869183"></script>
+</body>
+</html>

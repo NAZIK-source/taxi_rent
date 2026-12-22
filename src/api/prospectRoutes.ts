@@ -7,6 +7,9 @@ import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
 import {
   archiveProspect, createPreparedListing, createProspect, deletePreparedDraft, getProspect, listProspects, ProspectError, searchByPhone, transferProspect, updateProspect,
 } from '../services/prospects.js';
+import { verifyAccessToken } from '../services/jwt.js';
+import { loadSessionPrincipal } from '../services/sessions.js';
+import { cookiesOf, COOKIE, csrfOk } from './webAuth.js';
 import { editWebListing, EditError, getEditForm } from '../services/listingEdit.js';
 
 /**
@@ -19,7 +22,7 @@ const HTTP: Record<string, number> = {
 };
 const STAGING_HTTP: Record<string, number> = { disabled: 503, draft_full: 409, quota: 429, rate: 429, storage_full: 507, storage: 503, gone: 404, busy: 429 };
 
-export function registerProspectAdminRoutes(admin: FastifyInstance, ADMIN: { preHandler: preHandlerHookHandler | preHandlerHookHandler[] | any }, adminId: (req: FastifyRequest) => number) {
+export function registerProspectAdminRoutes(admin: FastifyInstance, ADMIN: { preHandler?: preHandlerHookHandler | preHandlerHookHandler[] | any }, adminId: (req: FastifyRequest) => number, base = '/api/admin') {
   const idOf = (req: FastifyRequest) => z.coerce.number().int().positive().parse((req.params as any).id);
   const fail = (reply: FastifyReply, e: unknown) => {
     if (e instanceof ProspectError) return reply.code(HTTP[e.code] ?? 500).send({ error: e.code, message: e.message, ...e.extra });
@@ -27,13 +30,13 @@ export function registerProspectAdminRoutes(admin: FastifyInstance, ADMIN: { pre
     throw e;
   };
 
-  admin.get('/api/admin/landlords/search', ADMIN, async (req, reply) => {
+  admin.get(`${base}/landlords/search`, ADMIN, async (req, reply) => {
     try { return await searchByPhone((req.query as any)?.phone); } catch (e) { return fail(reply, e); }
   });
 
   // Фото для черновиков: те же обработка и хранилище, что у загрузок сайта; фото принадлежат администратору до привязки к черновику (24 часа).
   admin.addContentTypeParser(['image/jpeg', 'image/png', 'image/webp'], { parseAs: 'buffer', bodyLimit: PHOTO_MAX_INPUT_BYTES + 1024 }, (_req, body, done) => done(null, body));
-  admin.post('/api/admin/staged-photos', { ...ADMIN, bodyLimit: PHOTO_MAX_INPUT_BYTES + 1024 }, async (req, reply) => {
+  admin.post(`${base}/staged-photos`, { ...ADMIN, bodyLimit: PHOTO_MAX_INPUT_BYTES + 1024 }, async (req, reply) => {
     if (!photoStorage()) return reply.code(503).send({ error: 'disabled', message: 'Хранилище фото не настроено' });
     const draft = String((req.query as any)?.draft ?? '');
     if (!DRAFT_ID_RE.test(draft)) return reply.code(422).send({ error: 'invalid', field: 'draft', message: 'Не указан черновик' });
@@ -52,40 +55,59 @@ export function registerProspectAdminRoutes(admin: FastifyInstance, ADMIN: { pre
     } finally { slot(); }
   });
 
-  admin.get('/api/admin/prospects', ADMIN, async (req) => ({ items: await listProspects(z.enum(['active', 'linked', 'archived']).optional().parse((req.query as any)?.status)) }));
-  admin.post('/api/admin/prospects', { ...ADMIN, bodyLimit: 4 * 1024 }, async (req, reply) => {
+  admin.get(`${base}/prospects`, ADMIN, async (req) => ({ items: await listProspects(z.enum(['active', 'linked', 'archived']).optional().parse((req.query as any)?.status)) }));
+  admin.post(`${base}/prospects`, { ...ADMIN, bodyLimit: 4 * 1024 }, async (req, reply) => {
     try { return reply.code(201).send(await createProspect(adminId(req), req.body)); } catch (e) { return fail(reply, e); }
   });
-  admin.get('/api/admin/prospects/:id', ADMIN, async (req, reply) => {
+  admin.get(`${base}/prospects/:id`, ADMIN, async (req, reply) => {
     const p = await getProspect(idOf(req)); return p ?? reply.code(404).send({ error: 'notfound' });
   });
-  admin.patch('/api/admin/prospects/:id', { ...ADMIN, bodyLimit: 4 * 1024 }, async (req, reply) => {
+  admin.patch(`${base}/prospects/:id`, { ...ADMIN, bodyLimit: 4 * 1024 }, async (req, reply) => {
     try { return await updateProspect(adminId(req), idOf(req), req.body); } catch (e) { return fail(reply, e); }
   });
-  admin.post('/api/admin/prospects/:id/archive', ADMIN, async (req, reply) => {
+  admin.post(`${base}/prospects/:id/archive`, ADMIN, async (req, reply) => {
     try { return await archiveProspect(adminId(req), idOf(req)); } catch (e) { return fail(reply, e); }
   });
-  admin.post('/api/admin/prospects/:id/transfer', { ...ADMIN, bodyLimit: 1024 }, async (req, reply) => {
+  admin.post(`${base}/prospects/:id/transfer`, { ...ADMIN, bodyLimit: 1024 }, async (req, reply) => {
     try {
-      const b = z.object({ user_id: z.number().int().positive(), accept_unverified: z.boolean().optional() }).strict().parse(req.body);
-      return await transferProspect(adminId(req), idOf(req), b.user_id, { acceptUnverified: b.accept_unverified === true });
+      const b = z.object({ user_id: z.number().int().positive() }).strict().safeParse(req.body);
+      if (!b.success) return reply.code(422).send({ error: 'invalid', message: 'Нужен только user_id' });
+      return await transferProspect(adminId(req), idOf(req), b.data.user_id);
     } catch (e) { return fail(reply, e); }
   });
 
   // Черновики объявлений
-  admin.post('/api/admin/prospects/:id/listings', { ...ADMIN, bodyLimit: 16 * 1024 }, async (req, reply) => {
+  admin.post(`${base}/prospects/:id/listings`, { ...ADMIN, bodyLimit: 16 * 1024 }, async (req, reply) => {
     try { const r = await createPreparedListing(adminId(req), { prospectId: idOf(req) }, req.body); return reply.code(r.created ? 201 : 200).send(r); } catch (e) { return fail(reply, e); }
   });
-  admin.post('/api/admin/users/:id/draft-listings', { ...ADMIN, bodyLimit: 16 * 1024 }, async (req, reply) => {
+  admin.post(`${base}/users/:id/draft-listings`, { ...ADMIN, bodyLimit: 16 * 1024 }, async (req, reply) => {
     try { const r = await createPreparedListing(adminId(req), { ownerId: idOf(req) }, req.body); return reply.code(r.created ? 201 : 200).send(r); } catch (e) { return fail(reply, e); }
   });
-  admin.get('/api/admin/draft-listings/:id', ADMIN, async (req, reply) => {
+  admin.get(`${base}/draft-listings/:id`, ADMIN, async (req, reply) => {
     const f = await getEditForm(adminId(req), idOf(req), { admin: true }); return f ? { listing: f } : reply.code(404).send({ error: 'notfound' });
   });
-  admin.patch('/api/admin/draft-listings/:id', { ...ADMIN, bodyLimit: 16 * 1024 }, async (req, reply) => {
+  admin.patch(`${base}/draft-listings/:id`, { ...ADMIN, bodyLimit: 16 * 1024 }, async (req, reply) => {
     try { return await editWebListing(adminId(req), idOf(req), req.body, { admin: true }); } catch (e) { return fail(reply, e); }
   });
-  admin.delete('/api/admin/draft-listings/:id', ADMIN, async (req, reply) => {
+  admin.delete(`${base}/draft-listings/:id`, ADMIN, async (req, reply) => {
     try { return await deletePreparedDraft(adminId(req), idOf(req)); } catch (e) { return fail(reply, e); }
   });
+}
+
+/**
+ * Тот же раздел для веб-страницы /admin/landlords/: только HttpOnly-cookie сессия с ролью admin (роли и отзыв сессии читаются из БД на каждом запросе),
+ * небезопасные методы — с CSRF-проверкой, без CORS и кэша. Бизнес-логика общая с админ-API выше.
+ */
+export async function prospectWebRoutes(app: FastifyInstance) {
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('cache-control', 'private, no-store');
+    if (req.method !== 'GET' && !csrfOk(req)) return reply.code(403).send({ error: 'forbidden' });
+    const at = cookiesOf(req)[COOKIE.access];
+    const v = at ? await verifyAccessToken(at) : null;
+    const p = v?.ok ? await loadSessionPrincipal(v.claims.userId, v.claims.sessionId) : null;
+    if (!p) return reply.code(401).send({ error: 'unauthorized' });
+    if (!p.roles.includes('admin')) return reply.code(403).send({ error: 'forbidden' });
+    req.auth = { userId: p.userId, roles: p.roles, via: 'jwt', sessionId: p.sessionId };
+  });
+  registerProspectAdminRoutes(app, {}, (req) => req.auth!.userId, '/api/web/admin');
 }
