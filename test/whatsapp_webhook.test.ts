@@ -13,6 +13,7 @@ process.env.WHATSAPP_PHONE_NUMBER_ID = '1';
 const { buildServer } = await import('../src/api/server.js');
 const { config } = await import('../src/config.js');
 const wa = await import('../src/services/whatsapp.js');
+const { createSession } = await import('../src/services/sessions.js');
 const { resetDb, makeAdmin } = await import('./helpers.js');
 const { pool, q } = await import('../src/db.js');
 await resetDb();
@@ -53,12 +54,18 @@ test('повтор не обрабатывается дважды; в журна
 test('переписка: зашифрована, только admin, отправка — по подтверждению и один раз', async () => {
   const row = (await q('SELECT * FROM whatsapp_messages'))[0];
   assert.ok(!row.body_enc.toString('utf8').includes('личный') && !row.phone_enc.toString('utf8').includes('7000000'));
-  assert.equal((await app.inject('/api/admin/whatsapp/chats')).statusCode, 401);
-  const { user, headers } = await makeAdmin();
-  const [chat] = (await app.inject({ url: '/api/admin/whatsapp/chats', headers })).json().items;
+  const base = '/api/web/admin/whatsapp';
+  assert.equal((await app.inject(`${base}/chats`)).statusCode, 401);
+  const { user } = await makeAdmin();
+  const session = await createSession(user.id, { method: 'telegram_bot' });
+  const csrf = { origin: 'https://taxirent.test', 'x-taxirent-client': 'web' };
+  const headers = { cookie: `tr_at=${session.accessToken}`, ...csrf };
+  const [chat] = (await app.inject({ url: `${base}/chats`, headers })).json().items;
   assert.equal(chat.last.text, 'личный текст');
-  const draft = (await app.inject({ method: 'POST', url: `/api/admin/whatsapp/chats/${chat.contact}/drafts`, headers, payload: { text: 'ответ' } })).json();
-  const send = (payload: object) => app.inject({ method: 'POST', url: `/api/admin/whatsapp/drafts/${draft.id}/send`, headers, payload });
+  const payload = { text: 'ответ' }, drafts = `${base}/chats/${chat.contact}/drafts`;
+  assert.equal((await app.inject({ method: 'POST', url: drafts, headers: { cookie: headers.cookie }, payload })).statusCode, 403);   // без CSRF
+  const draft = (await app.inject({ method: 'POST', url: drafts, headers, payload })).json();
+  const send = (payload: object) => app.inject({ method: 'POST', url: `${base}/drafts/${draft.id}/send`, headers, payload });
   assert.equal((await send({})).statusCode, 400);
   assert.equal((await send({ confirm: true })).statusCode, 503);   // отправка выключена по умолчанию
 
@@ -69,8 +76,21 @@ test('переписка: зашифрована, только admin, отпра
   assert.deepEqual(r.sort(), ['not_draft', 'sent']);
   assert.equal(calls, 1);
 
+  // неизвестный исход блокирует следующие отправки в чат, пока админ не отметит результат
+  const lost = await wa.createDraft(chat.contact, 'два', user.id);
+  assert.equal(await wa.sendDraft(lost!, user.id, (async () => { throw new Error('net'); }) as typeof fetch), 'unknown');
+  const next = await wa.createDraft(chat.contact, 'два', user.id);
+  assert.equal(await wa.sendDraft(next!, user.id, http), 'unresolved');
+  assert.equal(calls, 1);
+  assert.ok(await wa.resolveUnknown(lost!, false, user.id));
+  assert.equal(await wa.sendDraft(next!, user.id, http), 'sent');
+
   await q(`UPDATE whatsapp_messages SET created_at = now() - interval '25 hours' WHERE direction='in'`);
   const late = await wa.createDraft(chat.contact, 'поздно', user.id);
   assert.equal(await wa.sendDraft(late!, user.id, http), 'window_closed');
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
+
+  await makeAdmin(700002);   // последнего администратора снять нельзя
+  await q(`DELETE FROM user_roles WHERE user_id=$1 AND role='admin'`, [user.id]);   // роль читается из БД на каждом запросе
+  assert.equal((await app.inject({ url: `${base}/chats`, headers })).statusCode, 403);
 });

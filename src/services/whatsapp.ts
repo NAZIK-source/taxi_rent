@@ -54,8 +54,11 @@ export async function readChat(contact: string, adminId: number) {
   return withTx(async (tx) => {
     const rows = (await tx.query('SELECT * FROM (SELECT * FROM whatsapp_messages WHERE contact=$1 ORDER BY id DESC LIMIT 200) t ORDER BY id', [contact])).rows;
     if (!rows.length) return null;
-    await writeAudit(tx, adminId, 'whatsapp_read', 'whatsapp_chat', null, { contact: contact.slice(0, 12) });
-    return { phone: open(rows[0].phone_enc), messages: rows.map(view) };
+    const ref = contact.slice(0, 12);
+    const seen = await tx.query(`SELECT 1 FROM audit_log WHERE actor_id=$1 AND action='whatsapp_read' AND details->>'contact'=$2 AND created_at > now() - interval '10 minutes' LIMIT 1`, [adminId, ref]);
+    if (!seen.rowCount) await writeAudit(tx, adminId, 'whatsapp_read', 'whatsapp_chat', null, { contact: ref });
+    const win = await tx.query(`SELECT 1 FROM whatsapp_messages WHERE contact=$1 AND direction='in' AND created_at > now() - interval '24 hours' LIMIT 1`, [contact]);
+    return { phone: open(rows[0].phone_enc), canReply: !!win.rowCount, sendEnabled: config.whatsappSendEnabled, messages: rows.map(view) };
   });
 }
 
@@ -80,7 +83,7 @@ export async function cancelDraft(id: number, adminId: number): Promise<boolean>
   });
 }
 
-export type SendResult = 'sent' | 'disabled' | 'not_draft' | 'window_closed' | 'rejected' | 'unknown';
+export type SendResult = 'sent' | 'disabled' | 'not_draft' | 'unresolved' | 'window_closed' | 'rejected' | 'unknown';
 
 /**
  * Отправка по явному подтверждению администратора; других вызовов нет — автоответов не существует.
@@ -91,6 +94,10 @@ export async function sendDraft(id: number, adminId: number, http: typeof fetch 
   const claim = await withTx(async (tx) => {
     const m = (await tx.query(`SELECT * FROM whatsapp_messages WHERE id=$1 AND status='draft' FOR UPDATE`, [id])).rows[0];
     if (!m) return 'not_draft' as const;
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [m.contact]);   // отправки одному клиенту — по очереди
+    // Пока исход прошлой отправки неизвестен, новые в этот чат запрещены: иначе клиент может получить ответ дважды.
+    const pend = await tx.query(`SELECT 1 FROM whatsapp_messages WHERE contact=$1 AND status IN ('sending','unknown') LIMIT 1`, [m.contact]);
+    if (pend.rowCount) return 'unresolved' as const;
     const open24 = await tx.query(`SELECT 1 FROM whatsapp_messages WHERE contact=$1 AND direction='in' AND created_at > now() - interval '24 hours' LIMIT 1`, [m.contact]);
     if (!open24.rowCount) return 'window_closed' as const;
     await tx.query(`UPDATE whatsapp_messages SET status='sending', sent_by=$2, sent_at=now() WHERE id=$1`, [id, adminId]);
@@ -113,6 +120,17 @@ export async function sendDraft(id: number, adminId: number, http: typeof fetch 
       console.error(`whatsapp send: http=${res.status}`);
     }
   } catch { console.error('whatsapp send: нет ответа'); }
-  await q('UPDATE whatsapp_messages SET status=$2, wamid_hash=$3 WHERE id=$1', [id, result === 'rejected' ? 'failed' : result, wamid ? sha256(wamid) : null]);
+  await q('UPDATE whatsapp_messages SET status=$2, wamid_hash=$3 WHERE id=$1 AND status=\'sending\'', [id, result === 'rejected' ? 'failed' : result, wamid ? sha256(wamid) : null]);
   return result;
+}
+
+/** Ручное решение по отправке с неизвестным исходом (администратор проверил в WhatsApp). Само ничего не отправляет. */
+export async function resolveUnknown(id: number, delivered: boolean, adminId: number): Promise<boolean> {
+  return withTx(async (tx) => {
+    const ok = !!(await tx.query(
+      `UPDATE whatsapp_messages SET status=$2 WHERE id=$1 AND (status='unknown' OR (status='sending' AND sent_at < now() - interval '1 minute')) RETURNING 1`,
+      [id, delivered ? 'sent' : 'failed'])).rowCount;
+    if (ok) await writeAudit(tx, adminId, 'whatsapp_resolve', 'whatsapp_message', id, { delivered });
+    return ok;
+  });
 }

@@ -21,3 +21,5 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
 );
 CREATE INDEX IF NOT EXISTS whatsapp_messages_contact_idx ON whatsapp_messages (contact, id);
 CREATE INDEX IF NOT EXISTS whatsapp_messages_wamid_idx ON whatsapp_messages (wamid_hash) WHERE wamid_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS whatsapp_messages_created_by_idx ON whatsapp_messages (created_by);
+CREATE INDEX IF NOT EXISTS whatsapp_messages_sent_by_idx ON whatsapp_messages (sent_by);

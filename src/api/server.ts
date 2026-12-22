@@ -20,7 +20,7 @@ import { registerAuthRoutes } from './authRoutes.js';
 import { closeReport, DeletionError, eraseUser, listReports } from '../services/compliance.js';
 import { viewerOf } from './viewer.js';
 import { whatsappWebhook } from './whatsappWebhook.js';
-import { cancelDraft, createDraft, listChats, readChat, sendDraft } from '../services/whatsapp.js';
+import { whatsappAdminRoutes } from './whatsappAdminRoutes.js';
 import { isOwnerHidden } from '../services/userBlocks.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
@@ -216,6 +216,8 @@ export function buildServer(bot?: Bot) {
   // ---------- сайт: вход через Telegram с HttpOnly-cookie и приватные данные владельца (без CORS) ----------
   app.register(registerWebAuthRoutes, { bot });
 
+  if (config.whatsappDataKey) app.register(whatsappAdminRoutes);
+
   // ---------- админ (без CORS; Bearer-токен конкретного администратора) ----------
   app.register(async (admin) => {
     // Единый middleware: JWT-сессия или прежний trx_-токен; роли — из user_roles. Права по маршрутам: матрица ниже.
@@ -287,29 +289,6 @@ export function buildServer(bot?: Bot) {
     });
     admin.post('/api/admin/users/:id/unblock', ADMIN, async (req, reply) =>
       (await unblockUser(idOf(req), adminId(req))) ? { ok: true } : notFound(reply, 'Не заблокирован'));
-
-    // Переписка WhatsApp — только admin. Ответ: черновик → отдельное подтверждение отправки.
-    if (config.whatsappDataKey) {
-      const contactOf = (req: FastifyRequest) => z.string().regex(/^[0-9a-f]{64}$/).parse((req.params as any).contact);
-      const noStore = (reply: FastifyReply) => reply.header('cache-control', 'private, no-store');
-      admin.get('/api/admin/whatsapp/chats', ADMIN, async (_req, reply) => { noStore(reply); return { items: await listChats() }; });
-      admin.get('/api/admin/whatsapp/chats/:contact', ADMIN, async (req, reply) => {
-        noStore(reply);
-        return (await readChat(contactOf(req), adminId(req))) ?? notFound(reply, 'Нет переписки');
-      });
-      admin.post('/api/admin/whatsapp/chats/:contact/drafts', ADMIN, async (req, reply) => {
-        const { text } = z.object({ text: z.string().trim().min(1).max(4096) }).strict().parse(req.body);
-        const id = await createDraft(contactOf(req), text, adminId(req));
-        return id ? reply.code(201).send({ id, status: 'draft' }) : notFound(reply, 'Нет переписки');
-      });
-      admin.post('/api/admin/whatsapp/drafts/:id/send', ADMIN, async (req, reply) => {
-        z.object({ confirm: z.literal(true) }).strict().parse(req.body);
-        const r = await sendDraft(idOf(req), adminId(req));
-        return reply.code({ sent: 200, disabled: 503, not_draft: 409, window_closed: 422, rejected: 502, unknown: 502 }[r]).send({ result: r });
-      });
-      admin.post('/api/admin/whatsapp/drafts/:id/cancel', ADMIN, async (req, reply) =>
-        (await cancelDraft(idOf(req), adminId(req))) ? { ok: true } : notFound(reply, 'Черновик не найден'));
-    }
 
     // Админ видит фото любых объявлений (для модерации).
     admin.get('/api/admin/photos/:id', STAFF, async (req, reply) => sendTelegramPhoto(bot, await getPhoto(idOf(req), true), reply, false));
