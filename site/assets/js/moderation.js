@@ -3,7 +3,7 @@ const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Ac
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 const $ = (id) => document.getElementById(id);
 const note = (t) => { $('note').textContent = t || ''; };
-const DEC = { approve: 'одобрено', review: 'на ручную проверку', reject: 'отклонено' };
+const DEC = { approve: 'одобрено', review: 'на ручную проверку', reject: 'рекомендует отклонить' };
 
 async function api(path, method = 'GET', body) {
   const opt = { method, headers: { ...HDR }, credentials: 'same-origin' };

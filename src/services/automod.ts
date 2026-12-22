@@ -3,7 +3,7 @@ import { q, withTx } from '../db.js';
 import { config } from '../config.js';
 import { photoStorage } from './photoStorage.js';
 import { inspectStored } from './photoIntegrity.js';
-import { approveListing, rejectListing, blockListing, PhotosUnavailableError } from './moderation.js';
+import { approveListing, blockListing, PhotosUnavailableError } from './moderation.js';
 import { notifyAdmins, notifyAutoDecision } from '../bot/moderationNotice.js';
 
 /**
@@ -12,7 +12,8 @@ import { notifyAdmins, notifyAutoDecision } from '../bot/moderationNotice.js';
  *   approve — объявление корректно: одобряется существующим approveListing (тот же механизм публикации и очередь канала, статус-гард pending → active
  *             исключает повторную публикацию);
  *   review  — сомнительно: остаётся pending, администратору уходит обычное уведомление с причинами;
- *   reject  — явное нарушение или нехватка данных: существующий rejectListing, владелец получает причину и может исправить и отправить заново.
+ *   reject  — «рекомендую отклонить» (нет обязательных данных/фото, телефон в тексте): бот сам НЕ отклоняет — как и review, объявление остаётся
+ *             pending, администратор получает причины и принимает окончательное решение (сайт или Telegram).
  *
  * Работает единым путём для сайта, Android (он использует сайт) и Telegram-бота: все точки, где объявление становится pending, вызывают routeToModeration.
  * Режим AUTOMOD_MODE: off (по умолчанию, поведение прежнее) / shadow (только запись решений) / on.
@@ -165,7 +166,6 @@ export async function automodActorId(): Promise<number> {
   return id;
 }
 
-const reasonText = (reasons: Reason[]) => reasons.filter((x) => x.severity === 'reject').map((x) => x.message).join('; ').slice(0, 480);
 const record = (listingId: number, v: Verdict, mode: 'shadow' | 'on', applied: boolean) => q(
   `INSERT INTO listing_automod (listing_id, decision, mode, applied, moderator, rules_version, reasons) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
   [listingId, v.decision, mode, applied, v.moderator, v.rulesVersion, JSON.stringify(v.reasons)]);
@@ -191,11 +191,7 @@ export async function routeToModeration(api: Api | undefined, listingId: number,
       const ok = await approveListing(listingId, actor, api);
       await record(listingId, v, 'on', ok);
       if (ok && api) await notifyAutoDecision(api, listingId, 'approve', v.reasons.filter((x) => x.severity === 'warn').map((x) => x.message)).catch(() => {});
-    } else if (v.decision === 'reject') {
-      const ok = await rejectListing(listingId, actor, reasonText(v.reasons) || 'Объявление не прошло автоматическую проверку', api);
-      await record(listingId, v, 'on', ok);
-      if (ok && api) await notifyAutoDecision(api, listingId, 'reject', v.reasons.filter((x) => x.severity === 'reject').map((x) => x.message)).catch(() => {});
-    } else { await record(listingId, v, 'on', false); await notify(note); }
+    } else { await record(listingId, v, 'on', false); await notify(note); }       // review и reject: решает администратор (сайт или Telegram), бот сам не отклоняет
   } catch (e) {
     if (e instanceof PhotosUnavailableError) { await record(listingId, { ...v, decision: 'review', reasons: [...v.reasons, { severity: 'review', code: 'photo_unreadable', message: 'Фото недоступны для просмотра' }] }, 'on', false); await notify(note); }
     else { console.error('automod.apply', (e as any)?.name ?? 'error'); await notify(note); }       // любой сбой → человеку, объявление остаётся pending

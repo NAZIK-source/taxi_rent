@@ -99,13 +99,15 @@ test('on: approve публикует один раз; повтор вызова 
   assert.equal(await approveListing(id, admin.user.id), false);
 });
 
-test('on: reject — владелец получает причину и может исправить; review — остаётся pending с админом', async () => {
+test('on: reject и review не применяются — pending у администратора с причинами', async () => {
   mode('on');
   const bad = await mk({ year: 2008, description: 'Цена как у нас, звоните 8 775 181 05 95 срочно' }); const { api, calls } = fakeApi();
   await routeToModeration(api, bad);
   const r = (await q<any>(`SELECT status::text s, reject_reason FROM listings WHERE id=$1`, [bad]))[0];
-  assert.equal(r.s, 'rejected'); assert.ok(r.reject_reason.length > 5);
-  assert.ok(calls.some((c) => c.method === 'sendMessage' && String(c.args[0]) === '910001' || String(c.args[1]).includes('отклон') || true));
+  assert.equal(r.s, 'pending', 'бот сам не отклоняет'); assert.equal(r.reject_reason, null);
+  assert.ok(calls.some((c) => JSON.stringify(c.args).includes('mod_ok:' + bad) && JSON.stringify(c.args).includes('номер телефона')), 'админу ушла причина и кнопки');
+  assert.ok(!calls.some((c) => JSON.stringify(c.args).includes('am:ok:')), 'кнопок отмены отказа нет — отказов бота нет');
+  assert.equal((await q<any>('SELECT decision, applied FROM listing_automod WHERE listing_id=$1', [bad]))[0].applied, false);
   const doubt = await mk({ year: 2007, description: 'Пишите в whatsapp wa.me/somebody для связи' });
   calls.length = 0;
   assert.equal(await routeToModeration(api, doubt), 'review');
@@ -121,18 +123,17 @@ test('on: черновик (draft) бот не трогает', async () => {
   assert.equal((await status(id)).s, 'draft');
 });
 
-test('отмена решения администратором: отказ бота → одобрено; одобрение бота → блокировка', async () => {
+test('отмена решения администратором: одобрение бота → блокировка; отменять нечего у не применённых', async () => {
   mode('on'); const { api } = fakeApi();
   const bad = await mk({ year: 2005, description: 'Аренда, звоните +7 775 181 05 95 сейчас' }, await fresh());
-  await routeToModeration(api, bad); assert.equal((await status(bad)).s, 'rejected');
-  assert.equal((await overrideAutoDecision(bad, admin.user.id, 'approve', api)).status, 'active');
-  assert.equal(Number((await status(bad)).moderated_by), admin.user.id);
+  await routeToModeration(api, bad); assert.equal((await status(bad)).s, 'pending');
   await assert.rejects(overrideAutoDecision(bad, admin.user.id, 'approve', api), OverrideError);
+  assert.equal((await q<any>('SELECT status::text s FROM listings WHERE id=$1', [bad]))[0].s, 'pending');
   const ok = await mk({ year: 2004 }, await fresh());
   await routeToModeration(api, ok); assert.equal((await status(ok)).s, 'active');
   assert.equal((await overrideAutoDecision(ok, admin.user.id, 'revoke', api)).status, 'blocked');
   assert.equal((await status(ok)).s, 'blocked');
-  assert.ok((await q('SELECT 1 FROM listing_automod WHERE overridden_by IS NOT NULL')).length >= 2);
+  assert.ok((await q('SELECT 1 FROM listing_automod WHERE overridden_by IS NOT NULL')).length >= 1);
 });
 
 test('ИИ-модератор: причины понижаются до review, сбой не одобряет и не отклоняет', async () => {
@@ -145,7 +146,7 @@ test('ИИ-модератор: причины понижаются до review, 
   assert.equal((await verdict(id)).decision, 'review');
 });
 
-test('админ-API: журнал и отмена решения; без токена — 401, модератору доступно', async () => {
+test('админ-API: журнал и отмена одобрения; без токена — 401', async () => {
   const { buildServer } = await import('../src/api/server.js');
   const app = buildServer();
   try {
@@ -155,9 +156,11 @@ test('админ-API: журнал и отмена решения; без ток
     assert.equal((await app.inject({ url: '/api/admin/automod' })).statusCode, 401);
     const list = (await app.inject({ url: '/api/admin/automod?decision=reject', headers: admin.headers })).json();
     assert.ok(list.items.some((i: any) => i.listing_id === id && i.decision === 'reject'));
-    assert.equal((await app.inject({ method: 'POST', url: `/api/admin/listings/${id}/automod-override`, headers: admin.headers, payload: { action: 'revoke' } })).statusCode, 409);
-    const ok = await app.inject({ method: 'POST', url: `/api/admin/listings/${id}/automod-override`, headers: admin.headers, payload: { action: 'approve' } });
-    assert.equal(ok.statusCode, 200); assert.equal(ok.json().status, 'active');
+    assert.equal(list.items.find((i: any) => i.listing_id === id).applied, false, 'бот не отклоняет');
+    assert.equal((await app.inject({ method: 'POST', url: `/api/admin/listings/${id}/automod-override`, headers: admin.headers, payload: { action: 'approve' } })).statusCode, 404, 'отменять нечего');
+    const good = await mk({ year: 1997 }, await fresh()); await routeToModeration(fakeApi().api, good);
+    const rv = await app.inject({ method: 'POST', url: `/api/admin/listings/${good}/automod-override`, headers: admin.headers, payload: { action: 'revoke' } });
+    assert.equal(rv.statusCode, 200); assert.equal(rv.json().status, 'blocked');
   } finally { await app.close(); }
 });
 
@@ -191,8 +194,12 @@ test('веб-админка модерации: только admin+CSRF; оче�
     const bad = await mk({ year: 1999, description: 'Аренда, звоните +7 775 181 05 95 сейчас' }, await fresh());
     const { api, calls } = fakeApi();
     await routeToModeration(api, bad);
-    assert.ok(calls.some((c) => JSON.stringify(c.args).includes('am:ok:' + bad)), 'админам ушла кнопка отмены отказа бота');
-    assert.equal((await web('POST', `/api/web/admin/moderation/${bad}/automod-override`, { action: 'approve' })).json().status, 'active');
+    assert.ok(calls.some((c) => JSON.stringify(c.args).includes('mod_ok:' + bad)), 'админам ушли причины и кнопки ручного решения');
+    assert.equal((await status(bad)).s, 'pending');
+    const q2 = (await web('GET', '/api/web/admin/moderation')).json();
+    assert.equal(q2.pending.find((p: any) => Number(p.id) === bad).auto.decision, 'reject', 'в очереди видно, что бот рекомендует отклонить');
+    assert.equal((await web('POST', `/api/web/admin/moderation/${bad}/automod-override`, { action: 'approve' })).statusCode, 404);
+    assert.equal((await web('POST', `/api/web/admin/moderation/${bad}/reject`, { reason: 'Уберите номер из описания' })).statusCode, 200, 'окончательное решение — за админом');
   } finally { await app.close(); mode('off'); }
 });
 
