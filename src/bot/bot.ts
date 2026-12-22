@@ -15,7 +15,7 @@ import { challengeForStart, confirmChallengeByBot, START_TOKEN_RE } from '../ser
 import { hasAcceptedTerms, recordTermsConsent } from '../services/compliance.js';
 import { withTx } from '../db.js';
 import { startMessage } from './authNotice.js';
-import { notifyAdmins as notifyAdminsOf } from './moderationNotice.js';
+import { routeToModeration } from '../services/automod.js';
 import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
@@ -310,7 +310,7 @@ export function createBot(token: string) {
     await ctx.reply(`Причина отклонения #${id} (напишите текстом, владелец её получит):`);
   });
 
-  const notifyAdmins = (listingId: number) => notifyAdminsOf(bot.api, listingId);
+  const notifyAdmins = (listingId: number) => routeToModeration(bot.api, listingId);
 
   // ---- кнопки мастера добавления ----
   // Кнопки мастера привязаны к черновику (draftId) и шагу: устаревшая, повторная или параллельная кнопка ничего не меняет.

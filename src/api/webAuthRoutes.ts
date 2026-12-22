@@ -33,7 +33,7 @@ import { acquireUploadSlot, deleteStaged, DRAFT_ID_RE, listDraftPhotos, readStag
 import { photoStorage } from '../services/photoStorage.js';
 import { photoLimit } from '../services/photoLimit.js';
 import { PhotoError, PHOTO_MAX_INPUT_BYTES } from '../services/photoProcess.js';
-import { notifyAdmins } from '../bot/moderationNotice.js';
+import { routeToModeration } from '../services/automod.js';
 import { checkDeletionConfirmation, createReport, DeletionError, issueDeletionConfirmation, notifyReport, ReportError, requestAccountDeletion } from '../services/compliance.js';
 import { BlockError, blockOwnerOfListing, listBlockedOwners, unblockOwner } from '../services/userBlocks.js';
 import { editWebListing, EditError, getEditForm } from '../services/listingEdit.js';
@@ -337,7 +337,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (id === null) return reply.code(404).send({ error: 'not_found' });
     try {
       const r = await submitDraft(p.userId, id, { acceptTerms: b.accept_terms === true, expectedVersion: typeof b.version === 'string' && /^[0-9a-f]{32}$/.test(b.version) ? b.version : undefined });
-      if (r.changed && opts.bot) notifyAdmins(opts.bot.api, id).catch((e) => console.error('web.notifyAdmins', e?.name ?? 'error'));
+      if (r.changed) routeToModeration(opts.bot?.api, id).catch((e) => console.error('web.moderation', e?.name ?? 'error'));
       return listingReply(reply, 200, p.userId, id, { ok: true, changed: r.changed });
     } catch (e) {
       if (e instanceof ProspectError) return reply.code(SUBMIT_HTTP[e.code] ?? 500).send({ error: e.code, message: e.message });
@@ -363,7 +363,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const id = idOf(req); if (id === null) return reply.code(404).send({ error: 'not_found' });
     try {
       const r = await editWebListing(p.userId, id, req.body);
-      if (r.changed && r.moderation !== 'none' && opts.bot) notifyAdmins(opts.bot.api, id, true).catch((e) => console.error('web.notifyAdmins', e?.name ?? 'error'));
+      if (r.changed && r.moderation !== 'none') routeToModeration(opts.bot?.api, id, true).catch((e) => console.error('web.moderation', e?.name ?? 'error'));
       return listingReply(reply, 200, p.userId, id, { ok: true, changed: r.changed, moderation: r.moderation });
     } catch (e) {
       if (e instanceof EditError) return reply.code(EDIT_HTTP[e.code] ?? 500).send({ error: e.code, field: e.field, message: e.message });
@@ -508,7 +508,7 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (wrongAccount(req, p.userId)) return accountChanged(reply);
     try {
       const r = await createWebListing(p.userId, req.body);
-      if (r.created && opts.bot) notifyAdmins(opts.bot.api, r.id).catch((e) => console.error('web.notifyAdmins', e?.name ?? 'error'));
+      if (r.created) routeToModeration(opts.bot?.api, r.id).catch((e) => console.error('web.moderation', e?.name ?? 'error'));
       return listingReply(reply, r.created ? 201 : 200, p.userId, r.id, { ok: true, created: r.created });
     } catch (e) {
       if (e instanceof WebListingError) return reply.code(LISTING_HTTP[e.code] ?? 500).send({ error: e.code, field: e.field, message: e.message });

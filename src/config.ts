@@ -90,6 +90,8 @@ export const config = {
   whatsappAppSecret: env.WHATSAPP_APP_SECRET || '',
   whatsappVerifyToken: env.WHATSAPP_VERIFY_TOKEN || '',
   whatsappDataKey: env.WHATSAPP_DATA_KEY || '',                  // шифрование переписки; потеря ключа = потеря истории
+  // Автомодерация объявлений по правилам: off — выключена (как раньше, всё решает администратор); shadow — только записывает, что бы решил бот; on — выполняет решения.
+  automodMode: (['off', 'shadow', 'on'] as const).find((m) => m === (env.AUTOMOD_MODE || 'off').toLowerCase()) ?? 'off',
   whatsappRetentionDays: Math.max(1, Number(env.WHATSAPP_RETENTION_DAYS) || 90),
   whatsappSendEnabled: env.WHATSAPP_SEND_ENABLED === 'true',     // по умолчанию отправка выключена
   whatsappAccessToken: env.WHATSAPP_ACCESS_TOKEN || '',

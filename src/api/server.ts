@@ -25,6 +25,7 @@ import { prospectWebRoutes } from './prospectRoutes.js';
 import { isOwnerHidden } from '../services/userBlocks.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { registerProspectAdminRoutes } from './prospectRoutes.js';
+import { listAutoDecisions, overrideAutoDecision, OverrideError } from '../services/automod.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
 import { matchesStored, type StoredMeta } from '../services/photoIntegrity.js';
 import { photoStorage, type PhotoStorage } from '../services/photoStorage.js';
@@ -277,6 +278,16 @@ export function buildServer(bot?: Bot) {
         if (e instanceof PhotosUnavailableError) return reply.code(409).send({ error: 'photos_unavailable', bad: e.bad, message: 'Часть фото не открывается — одобрить нельзя' });
         throw e;
       }
+    });
+    // Автомодерация: журнал решений бота и отмена решения администратором (единый путь для сайта, Android и Telegram)
+    admin.get('/api/admin/automod', STAFF, async (req) => {
+      const x = z.object({ decision: z.enum(['approve', 'review', 'reject']).optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }).parse(req.query);
+      return { items: await listAutoDecisions(x.decision, x.limit) };
+    });
+    admin.post('/api/admin/listings/:id/automod-override', STAFF, async (req, reply) => {
+      const { action } = z.object({ action: z.enum(['approve', 'revoke']) }).parse(req.body);
+      try { return { ok: true, ...(await overrideAutoDecision(idOf(req), adminId(req), action, bot?.api)) }; }
+      catch (e) { if (e instanceof OverrideError) return reply.code(e.code === 'notfound' ? 404 : 409).send({ error: e.code, message: e.message }); throw e; }
     });
     admin.post('/api/admin/listings/:id/reject', STAFF, async (req, reply) =>
       (await rejectListing(idOf(req), adminId(req), reason(req), bot?.api)) ? { ok: true } : notFound(reply, 'Не на модерации'));
