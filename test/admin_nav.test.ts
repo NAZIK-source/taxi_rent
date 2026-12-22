@@ -30,7 +30,7 @@ test('меню аватара: пункты админа показываютс�
   assert.match(js, /auth\.user\.admin === true/);
   const order = ['Панель управления', 'Арендодатели', 'Объявления', 'Модерация'].map((t) => js.indexOf(`text: '${t}'`));
   assert.ok(order.every((i) => i > 0) && [...order].sort((x, y) => x - y).join() === order.join(), 'порядок пунктов');
-  for (const href of ['/admin/', '/admin/landlords/', '/cars/', 'https://t.me/TaxiRent_kz_bot']) assert.ok(js.includes(`href: '${href}'`), href);
+  for (const href of ['/admin/', '/admin/landlords/', '/cars/', '/admin/moderation/']) assert.ok(js.includes(`href: '${href}'`), href);
   assert.ok(js.indexOf("'Личный кабинет'") < js.indexOf('adminLinks().map') && js.indexOf('adminLinks().map') < js.indexOf("'Выйти'"), 'Личный кабинет → разделы → Выйти');
 });
 

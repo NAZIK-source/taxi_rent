@@ -15,7 +15,7 @@ import { challengeForStart, confirmChallengeByBot, START_TOKEN_RE } from '../ser
 import { hasAcceptedTerms, recordTermsConsent } from '../services/compliance.js';
 import { withTx } from '../db.js';
 import { startMessage } from './authNotice.js';
-import { routeToModeration } from '../services/automod.js';
+import { routeToModeration, listAutoDecisions, overrideAutoDecision, OverrideError } from '../services/automod.js';
 import { revokeAllSessions } from '../services/sessions.js';
 import { throttleHit } from '../services/throttle.js';
 import { photoLimit } from '../services/photoLimit.js';
@@ -289,6 +289,34 @@ export function createBot(token: string) {
   });
 
   // ---- модерация в Telegram (только ADMIN_TG_IDS) ----
+  // Отмена решения бота-модератора (кнопки в уведомлениях и в /automod): am:ok — отменить отказ и одобрить, am:rv — снять одобренное ботом
+  bot.callbackQuery(/^am:(ok|rv):(\d+)$/, async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
+    const id = Number(ctx.match[2]); const admin = await me(ctx);
+    try {
+      const r = await overrideAutoDecision(id, admin.id, ctx.match[1] === 'ok' ? 'approve' : 'revoke', bot.api);
+      await ctx.answerCallbackQuery({ text: 'Готово' });
+      await ctx.reply(r.status === 'active' ? `✅ #${id}: отказ бота отменён, объявление опубликовано` : r.status === 'blocked' ? `🚫 #${id}: одобрение бота отменено, объявление заблокировано` : `#${id}: возвращено на модерацию (одобрить не удалось — проверьте фото)`);
+    } catch (e) {
+      if (!(e instanceof OverrideError)) throw e;
+      await ctx.answerCallbackQuery({ text: e.message, show_alert: true });
+    }
+  });
+  // Последние решения бота-модератора с кнопками отмены
+  bot.command('automod', async (ctx) => {
+    if (!isAdmin(ctx)) return;
+    const rows = (await listAutoDecisions(undefined, 10)) as any[];
+    if (!rows.length) return void (await ctx.reply('Решений бота-модератора пока нет.'));
+    for (const r of rows) {
+      const kb = new InlineKeyboard();
+      const live = r.mode === 'on' && r.applied && !r.overridden_at;
+      if (live && r.decision === 'reject' && r.status === 'rejected') kb.text('✅ Отменить отказ и одобрить', `am:ok:${r.listing_id}`);
+      if (live && r.decision === 'approve' && ['active', 'paused', 'rented'].includes(r.status)) kb.text('🚫 Снять с публикации', `am:rv:${r.listing_id}`);
+      if (r.status === 'pending') kb.text('✅ Одобрить', `mod_ok:${r.listing_id}`).text('❌ Отклонить', `mod_no:${r.listing_id}`);
+      const why = (r.reasons as any[]).map((x) => '• ' + x.message).join('\n').slice(0, 600);
+      await ctx.reply(`#${r.listing_id} ${r.title ?? ''}\nБот: ${({ approve: 'одобрить', review: 'ручная проверка', reject: 'отклонить' } as any)[r.decision]}${r.mode === 'shadow' ? ' (пробный режим)' : r.overridden_at ? ' (отменено)' : ''}; сейчас: ${r.status}${why ? '\n' + why : ''}`, kb.inline_keyboard.length ? { reply_markup: kb } : undefined);
+    }
+  });
   bot.callbackQuery(/^mod_(ok|no):(\d+)$/, async (ctx) => {
     if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
     const id = Number(ctx.match[2]);

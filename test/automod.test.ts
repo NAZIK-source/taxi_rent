@@ -152,3 +152,38 @@ test('админ-API: журнал и отмена решения; без ток
     assert.equal(ok.statusCode, 200); assert.equal(ok.json().status, 'active');
   } finally { await app.close(); }
 });
+
+test('веб-админка модерации: только admin+CSRF; очередь с причинами бота; ручное одобрение/отклонение; отмена решения', async () => {
+  const { buildServer } = await import('../src/api/server.js');
+  const { createSession } = await import('../src/services/sessions.js');
+  const app = buildServer();
+  try {
+    const session = await createSession(admin.user.id, { method: 'telegram_bot' });
+    const csrf = { origin: 'https://taxirent.test', 'x-taxirent-client': 'web' };
+    const h = { cookie: `tr_at=${session.accessToken}`, ...csrf };
+    const web = (method: string, url: string, payload?: any, headers: any = h) => app.inject({ method: method as any, url, headers, payload });
+    const plain = await upsertTelegramUser({ id: 930001, username: 'plainw', name: 'Plain' });
+    const ps = await createSession(plain.id, { method: 'telegram_bot' });
+    assert.equal((await web('GET', '/api/web/admin/moderation', undefined, {})).statusCode, 401);
+    assert.equal((await web('GET', '/api/web/admin/moderation', undefined, { cookie: `tr_at=${ps.accessToken}` })).statusCode, 403, 'не админ');
+    mode('shadow');
+    const id = await mk({ year: 2001 }, await fresh());
+    await routeToModeration(fakeApi().api, id);
+    const d = (await web('GET', '/api/web/admin/moderation')).json();
+    const row = d.pending.find((p: any) => p.id === id || Number(p.id) === id);
+    assert.equal(d.mode, 'shadow'); assert.equal(row.auto.decision, 'approve');
+    assert.equal((await web('POST', `/api/web/admin/moderation/${id}/approve`, {}, { cookie: h.cookie })).statusCode, 403, 'без CSRF нельзя');
+    assert.equal((await web('POST', `/api/web/admin/moderation/${id}/approve`, {})).statusCode, 200);
+    assert.equal((await status(id)).s, 'active');
+    assert.equal((await web('POST', `/api/web/admin/moderation/${id}/approve`, {})).statusCode, 404, 'повтор');
+    const id2 = await mk({ year: 2000 }, await fresh());
+    assert.equal((await web('POST', `/api/web/admin/moderation/${id2}/reject`, { reason: 'Плохие фото, загрузите новые' })).statusCode, 200);
+    assert.equal((await status(id2)).s, 'rejected');
+    mode('on');
+    const bad = await mk({ year: 1999, description: 'Аренда и оружие в комплекте' }, await fresh());
+    const { api, calls } = fakeApi();
+    await routeToModeration(api, bad);
+    assert.ok(calls.some((c) => JSON.stringify(c.args).includes('am:ok:' + bad)), 'админам ушла кнопка отмены отказа бота');
+    assert.equal((await web('POST', `/api/web/admin/moderation/${bad}/automod-override`, { action: 'approve' })).json().status, 'active');
+  } finally { await app.close(); mode('off'); }
+});

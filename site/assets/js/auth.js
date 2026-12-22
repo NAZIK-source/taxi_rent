@@ -101,7 +101,7 @@ function adminLinks() {
     { href: '/admin/', text: 'Панель управления' },
     { href: '/admin/landlords/', text: 'Арендодатели' },
     { href: '/cars/', text: 'Объявления' },
-    { href: 'https://t.me/TaxiRent_kz_bot', text: 'Модерация', ext: true },
+    { href: '/admin/moderation/', text: 'Модерация' },
   ];
 }
 let menuOpen = false;

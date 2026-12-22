@@ -39,3 +39,13 @@ export async function notifyAdmins(api: Api, listingId: number, edited = false, 
     } catch (e) { console.error('notifyAdmins', safeErr(e)); }
   }
 }
+
+/** Короткое уведомление админам о решении бота-модератора (режим on): кнопка отмены решения. Решение уже применено. */
+export async function notifyAutoDecision(api: Api, listingId: number, decision: 'approve' | 'reject', reasons: string[]): Promise<void> {
+  const t = (await q<{ title: string }>('SELECT title FROM listings WHERE id=$1', [listingId]))[0]?.title ?? '';
+  const kb = new InlineKeyboard();
+  if (decision === 'approve') kb.text('🚫 Отменить: снять с публикации', `am:rv:${listingId}`);
+  else kb.text('✅ Отменить отказ и одобрить', `am:ok:${listingId}`);
+  const text = decision === 'approve' ? `🤖 Бот одобрил #${listingId} ${t}` : `🤖 Бот отклонил #${listingId} ${t}\n${reasons.map((r) => '• ' + r).join('\n').slice(0, 800)}`;
+  for (const adminId of await listAdminTelegramIds()) await api.sendMessage(adminId, text, { reply_markup: kb }).catch((e) => console.error('notifyAutoDecision', safeErr(e)));
+}

@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { photoStorage } from './photoStorage.js';
 import { inspectStored } from './photoIntegrity.js';
 import { approveListing, rejectListing, blockListing, PhotosUnavailableError } from './moderation.js';
-import { notifyAdmins } from '../bot/moderationNotice.js';
+import { notifyAdmins, notifyAutoDecision } from '../bot/moderationNotice.js';
 
 /**
  * Автоматическая модерация по программным правилам: бесплатно, без ИИ и внешних сервисов.
@@ -210,9 +210,11 @@ export async function routeToModeration(api: Api | undefined, listingId: number,
     if (v.decision === 'approve') {
       const ok = await approveListing(listingId, actor, api);
       await record(listingId, v, 'on', ok);
+      if (ok && api) await notifyAutoDecision(api, listingId, 'approve', []).catch(() => {});
     } else if (v.decision === 'reject') {
       const ok = await rejectListing(listingId, actor, reasonText(v.reasons) || 'Объявление не прошло автоматическую проверку', api);
       await record(listingId, v, 'on', ok);
+      if (ok && api) await notifyAutoDecision(api, listingId, 'reject', v.reasons.filter((x) => x.severity === 'reject').map((x) => x.message)).catch(() => {});
     } else { await record(listingId, v, 'on', false); await notify(note); }
   } catch (e) {
     if (e instanceof PhotosUnavailableError) { await record(listingId, { ...v, decision: 'review', reasons: [...v.reasons, { severity: 'review', code: 'photo_unreadable', message: 'Фото недоступны для просмотра' }] }, 'on', false); await notify(note); }

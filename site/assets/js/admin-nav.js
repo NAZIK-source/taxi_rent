@@ -5,7 +5,7 @@ const ITEMS = [
   { href: '/admin/', text: 'Панель' },
   { href: '/admin/landlords/', text: 'Арендодатели' },
   { href: '/cars/', text: 'Объявления' },
-  { href: 'https://t.me/TaxiRent_kz_bot', text: 'Модерация', ext: true },
+  { href: '/admin/moderation/', text: 'Модерация' },
   { href: '/account/', text: 'Личный кабинет' },
 ];
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };

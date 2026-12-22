@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Модерация — TaxiRent</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/css/style.css?v=bbe8a7ac32">
+<style>
+  [hidden] { display: none !important; }
+  .md { max-width: 720px; margin: 0 auto; padding: 12px; }
+  .md h1 { font-size: 18px; margin: 0 0 4px; }
+  .md h2 { font-size: 15px; margin: 18px 0 8px; }
+  .md-card { padding: 10px 12px; margin-bottom: 8px; border: 1px solid #ddd; border-radius: 12px; background: #fff; overflow-wrap: anywhere; }
+  .md-meta { display: block; font-size: 12px; opacity: .7; margin-top: 2px; }
+  .md-why { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+  .md-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .md-ph { display: flex; gap: 6px; overflow-x: auto; margin-top: 8px; }
+  .md-ph img { height: 72px; width: auto; border-radius: 8px; flex: none; }
+  .md-tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: #eee; margin-right: 6px; }
+  #note { min-height: 1.3em; }
+</style>
+</head>
+<body>
+<div id="adm-nav" class="adm-wrap"></div>
+<main class="md">
+  <h1>Модерация</h1>
+  <p id="mode" class="md-meta"></p>
+  <p id="note" role="status" aria-live="polite"></p>
+  <h2>На модерации</h2>
+  <div id="pending"></div>
+  <h2>Решения бота-модератора</h2>
+  <div id="recent"></div>
+</main>
+<script type="module" src="/assets/js/admin-nav.js?v=91eeeb7a8a"></script>
+<script type="module" src="/assets/js/moderation.js?v=086e0958af"></script>
+</body>
+</html>

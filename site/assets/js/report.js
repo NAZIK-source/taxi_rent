@@ -1,5 +1,5 @@
 // Жалоба на объявление или арендодателя (нужен вход). Текст из ответов вставляется через textContent (h()).
-import { auth, checkSession, openLogin, refreshOnce } from './auth.js?v=1507b83e8b';
+import { auth, checkSession, openLogin, refreshOnce } from './auth.js?v=e9b7a13789';
 import { h } from './ui.js?v=d30f3f4358';
 
 const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Accept: 'application/json', 'Content-Type': 'application/json' };
