@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../site/', import.meta.url));
-export const PAGES = ['index.html', 'cars/index.html', 'car/index.html', 'account/index.html', 'place/index.html', 'privacy/index.html', 'terms/index.html', 'delete-account/index.html', 'calculator/index.html', 'calculator/driver/index.html', 'calculator/owner/index.html', 'admin/whatsapp/index.html', 'admin/landlords/index.html'];
+export const PAGES = ['index.html', 'cars/index.html', 'car/index.html', 'account/index.html', 'place/index.html', 'privacy/index.html', 'terms/index.html', 'delete-account/index.html', 'calculator/index.html', 'calculator/driver/index.html', 'calculator/owner/index.html', 'admin/whatsapp/index.html', 'admin/landlords/index.html', 'admin/index.html'];
 const jsDir = root + 'assets/js/';
 const IMPORT = /(from\s+'\.\/([\w-]+\.js))(\?v=[0-9a-f]+)?'/g;
 const sha = (s) => createHash('sha256').update(s).digest('hex').slice(0, 10);

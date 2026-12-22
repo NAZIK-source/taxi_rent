@@ -94,6 +94,16 @@ export async function logout() {
 const ico = (n) => h('i', { class: 'ico ico-' + n, 'aria-hidden': 'true' });
 const short = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s);
 function loginBtn(cls) { return h('button', { class: cls, type: 'button', 'data-login': '', onclick: () => openLogin() }, 'Войти'); }
+/** Разделы администратора в меню профиля — только если сервер сообщил роль admin (это подсказка интерфейса; доступ к данным проверяется сервером). */
+function adminLinks() {
+  if (!(auth.status === 'auth' && auth.user && auth.user.admin === true)) return [];
+  return [
+    { href: '/admin/', text: 'Панель управления' },
+    { href: '/admin/landlords/', text: 'Арендодатели' },
+    { href: '/cars/', text: 'Объявления' },
+    { href: 'https://t.me/TaxiRent_kz_bot', text: 'Модерация', ext: true },
+  ];
+}
 let menuOpen = false;
 function closeMenu() { menuOpen = false; const m = document.getElementById('prof-menu'); if (m) m.hidden = true; const b = document.getElementById('prof-btn'); if (b) b.setAttribute('aria-expanded', 'false'); }
 
@@ -108,13 +118,14 @@ function renderHeader() {
         avatarEl('', auth.user && auth.user.initials, auth.user && auth.user.avatar_v), name ? h('span', { class: 'prof-name' }, short(name, 22)) : null);
       const menu = h('div', { class: 'prof-menu', id: 'prof-menu', hidden: true, role: 'menu' },
         h('a', { href: '/account/', role: 'menuitem' }, 'Личный кабинет'),
+        ...adminLinks().map((l) => h('a', { href: l.href, role: 'menuitem', ...(l.ext ? { target: '_blank', rel: 'noopener' } : {}) }, l.text)),
         h('button', { type: 'button', role: 'menuitem', onclick: () => doLogout() }, 'Выйти'));
       menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMenu(); btn.focus(); } });
       slot.replaceChildren(btn, menu);
     }
   }
   if (mslot) {
-    if (auth.status === 'auth') mslot.replaceChildren(h('a', { href: '/account/' }, 'Личный кабинет'), h('button', { class: 'mnav-out', type: 'button', onclick: () => doLogout() }, 'Выйти'));
+    if (auth.status === 'auth') mslot.replaceChildren(h('a', { href: '/account/' }, 'Личный кабинет'), ...adminLinks().map((l) => h('a', { href: l.href, ...(l.ext ? { target: '_blank', rel: 'noopener' } : {}) }, l.text)), h('button', { class: 'mnav-out', type: 'button', onclick: () => doLogout() }, 'Выйти'));
     else if (auth.status === 'anon') mslot.replaceChildren(h('button', { class: 'mnav-in', type: 'button', onclick: () => { const m = document.getElementById('mnav'); if (m) m.hidden = true; openLogin(); } }, 'Войти'));
     else mslot.replaceChildren();
   }
