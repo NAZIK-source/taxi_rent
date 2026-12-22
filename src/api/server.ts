@@ -21,6 +21,7 @@ import { closeReport, DeletionError, eraseUser, listReports } from '../services/
 import { viewerOf } from './viewer.js';
 import { isOwnerHidden } from '../services/userBlocks.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
+import { registerProspectAdminRoutes } from './prospectRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
 import { matchesStored, type StoredMeta } from '../services/photoIntegrity.js';
 import { photoStorage, type PhotoStorage } from '../services/photoStorage.js';
@@ -221,6 +222,7 @@ export function buildServer(bot?: Bot) {
     const reason = (req: FastifyRequest) => z.object({ reason: z.string().trim().min(3).max(500) }).parse(req.body).reason;
     const notFound = (reply: FastifyReply, msg: string) => reply.code(404).send({ error: msg });
 
+    registerProspectAdminRoutes(admin, ADMIN, adminId);
     admin.get('/api/admin/pending', STAFF, async () => ({ items: await listPending() }));
     admin.get('/api/admin/stats', ADMIN, async () => getStats());
     admin.get('/api/admin/audit', ADMIN, async (req) => {

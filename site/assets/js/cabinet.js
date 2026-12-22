@@ -221,6 +221,7 @@ function listingCard(l) {
     if (a.startsWith('to_')) acts.append(btn(a === 'to_active' && l.status === 'paused' ? 'Возобновить' : ACTION_TEXT[a], 'btn-line', () => changeStatus(l, a.slice(3)), busy));
   }
   if (l.actions.includes('edit')) acts.append(h('a', { class: 'btn btn-sm btn-y', href: '/place/?edit=' + l.id }, 'Редактировать объявление'));
+  if (l.actions.includes('submit')) acts.append(btn('Подтвердить и отправить на модерацию', 'btn-y', () => submitDialog(l), busy));
   if (l.actions.includes('price')) acts.append(btn('Изменить цену', 'btn-line', () => priceDialog(l), busy));
   if (l.public_url) acts.append(h('a', { class: 'btn btn-sm btn-line', href: l.public_url }, 'Открыть на сайте'));
   if (l.channel_url) acts.append(h('a', { class: 'btn btn-sm btn-line', href: l.channel_url, target: '_blank', rel: 'noopener' }, 'Открыть в канале'));
@@ -384,6 +385,31 @@ function priceDialog(l) {
         else { ok.disabled = false; ok.textContent = 'Сохранить'; if (r && r.status === 422) { err.textContent = (r.data && r.data.message) || 'Некорректная цена'; err.hidden = false; } }
       };
       ok.addEventListener('click', run); inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+      return [ok, h('button', { class: 'btn btn-line', type: 'button', onclick: close }, 'Отмена')];
+    },
+  });
+}
+
+function submitDialog(l) {
+  const version = l.version;                                                  // версия карточки, которую пользователь видит в момент подтверждения
+  const agree = h('input', { type: 'checkbox', id: 'sub-agree' });
+  const err = h('p', { class: 'modal-err', role: 'alert', hidden: true });
+  modal({
+    title: 'Отправить на модерацию?',
+    body: [h('p', { class: 'modal-p' }, `${l.title} · ID ${l.id}`),
+      h('p', { class: 'modal-p' }, 'Проверьте фото, цены и условия. После проверки модератором объявление появится на сайте. Исправить данные можно кнопкой «Редактировать объявление».'),
+      h('label', { class: 'cab-check', for: 'sub-agree' }, agree, ' Принимаю ', h('a', { href: '/terms/', target: '_blank', rel: 'noopener' }, 'правила сервиса')), err],
+    actions: (close0) => {
+      const close = () => { if (S.dlg && S.dlg.close === close) S.dlg = null; close0(); };
+      S.dlg = { id: l.id, version, close };
+      const ok = h('button', { class: 'btn btn-y', type: 'button' }, 'Отправить');
+      ok.addEventListener('click', async () => {
+        if (ok.disabled) return;
+        if (!agree.checked) { err.textContent = 'Примите правила сервиса'; err.hidden = false; return; }
+        ok.disabled = true; ok.textContent = 'Отправляем…';
+        const r = await act(l, 'submit', { version, accept_terms: true }, (d) => (d.changed ? 'Отправлено на модерацию' : 'Уже на модерации'));
+        if (r && (r.status === 200 || r.status === 404 || r.status === 409)) close(); else if (document.contains(ok)) { ok.disabled = false; ok.textContent = 'Отправить'; }
+      });
       return [ok, h('button', { class: 'btn btn-line', type: 'button', onclick: close }, 'Отмена')];
     },
   });

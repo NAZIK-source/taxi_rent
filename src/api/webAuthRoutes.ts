@@ -37,6 +37,7 @@ import { notifyAdmins } from '../bot/moderationNotice.js';
 import { checkDeletionConfirmation, createReport, DeletionError, issueDeletionConfirmation, notifyReport, ReportError, requestAccountDeletion } from '../services/compliance.js';
 import { BlockError, blockOwnerOfListing, listBlockedOwners, unblockOwner } from '../services/userBlocks.js';
 import { editWebListing, EditError, getEditForm } from '../services/listingEdit.js';
+import { submitDraft, ProspectError } from '../services/prospects.js';
 
 const PRICE_STATUSES = ['pending', 'active', 'paused', 'rented'] as const;
 const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
@@ -55,7 +56,8 @@ export function ownerActions(status: string): string[] {
     case 'paused': return ['to_active', 'to_rented', 'price', 'edit', 'archive'];
     case 'pending': return ['price', 'edit', 'archive'];
     case 'rejected': return ['edit', 'archive'];
-    case 'blocked': case 'draft': return ['archive'];
+    case 'draft': return ['edit', 'submit', 'archive'];                      // черновик (в т.ч. подготовленный администратором): проверить, исправить, отправить на модерацию
+    case 'blocked': return ['archive'];
     default: return [];                                                    // archived: действий нет, восстановления нет
   }
 }
@@ -323,6 +325,24 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     if (r === 'notfound') return reply.code(404).send({ error: 'not_found' });
     if (r === 'stale') return listingReply(reply, 409, p.userId, id, { error: 'stale', message: 'Объявление изменилось (например, в боте). Проверьте данные и подтвердите архив заново.' });
     return listingReply(reply, 200, p.userId, id, { ok: true, changed: r === 'archived' });      // повтор — тоже 200 (идемпотентно)
+  });
+
+  // ───── подтверждение черновика владельцем (в т.ч. подготовленного администратором): draft → pending, дальше обычная модерация ─────
+  const SUBMIT_HTTP: Record<string, number> = { notfound: 404, forbidden: 409, blocked: 403, photos_required: 422, contact_required: 422, too_many_pending: 429, terms_required: 422, stale: 409 };
+  app.post('/api/web/me/listings/:id/submit', { ...lim(20, '1 minute'), bodyLimit: 1024 }, async (req, reply) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req); const b = (req.body ?? {}) as Record<string, unknown>;
+    if (id === null) return reply.code(404).send({ error: 'not_found' });
+    try {
+      const r = await submitDraft(p.userId, id, { acceptTerms: b.accept_terms === true, expectedVersion: typeof b.version === 'string' && /^[0-9a-f]{32}$/.test(b.version) ? b.version : undefined });
+      if (r.changed && opts.bot) notifyAdmins(opts.bot.api, id).catch((e) => console.error('web.notifyAdmins', e?.name ?? 'error'));
+      return listingReply(reply, 200, p.userId, id, { ok: true, changed: r.changed });
+    } catch (e) {
+      if (e instanceof ProspectError) return reply.code(SUBMIT_HTTP[e.code] ?? 500).send({ error: e.code, message: e.message });
+      throw e;
+    }
   });
 
   // ───── редактирование своего объявления ─────

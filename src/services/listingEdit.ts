@@ -50,11 +50,12 @@ export type EditResult = { id: number; changed: boolean; moderation: 'none' | 'p
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-export async function editWebListing(userId: number, listingId: number, raw: unknown): Promise<EditResult> {
+/** opts.admin: администратор правит ПОДГОТОВЛЕННЫЙ им черновик (prepared_by не пуст, статус draft), в том числе без владельца; userId — администратор (владелец загрузок фото). */
+export async function editWebListing(userId: number, listingId: number, raw: unknown, opts: { admin?: boolean } = {}): Promise<EditResult> {
   const parsed = Body.safeParse(raw);
   if (!parsed.success) { const i = parsed.error.issues[0]; throw new EditError('invalid', 'Проверьте поля объявления', String(i?.path?.[0] ?? '')); }
   const b = parsed.data;
-  if (b.photos.length < WEB_MIN_PHOTOS) throw new EditError('photos_required', 'Добавьте хотя бы одну фотографию', 'photo_ids');
+  if (b.photos.length < WEB_MIN_PHOTOS && !opts.admin) throw new EditError('photos_required', 'Добавьте хотя бы одну фотографию', 'photo_ids');
   if (b.photos.length > photoLimit({ ownerId: userId, listingId })) throw new EditError('invalid', `Не более ${photoLimit()} фотографий`, 'photo_ids');
   if (new Set(b.photos.map((p) => `${p.new ? 'n' : 'e'}${p.id}`)).size !== b.photos.length) throw new EditError('invalid', 'Фото повторяются', 'photo_ids');
   let d: z.output<typeof NewCarListing>;
@@ -78,11 +79,11 @@ export async function editWebListing(userId: number, listingId: number, raw: unk
         `SELECT l.id, l.status::text AS status, (SELECT er.prev_status::text FROM listing_edit_review er WHERE er.listing_id=l.id) AS prev_status, l.city_id, l.description, l.price_day, l.price_week, l.price_month, l.deposit, l.mileage_limit_km,
                 l.delivery, l.taxi_apps, l.no_downpayment, l.buyout, l.fleet_terms, u.is_blocked,
                 a.make, a.model, a.year, a.gearbox, a.fuel, a.make_id, a.model_id
-           FROM listings l JOIN car_attrs a ON a.listing_id=l.id JOIN users u ON u.id=l.owner_id
-          WHERE l.id=$1 AND l.owner_id=$2 FOR UPDATE OF l`, [listingId, userId])).rows[0];
+           FROM listings l JOIN car_attrs a ON a.listing_id=l.id LEFT JOIN users u ON u.id=l.owner_id
+          WHERE l.id=$1 AND (l.owner_id=$2 OR ($3::boolean AND l.prepared_by IS NOT NULL AND l.status='draft')) FOR UPDATE OF l`, [listingId, userId, opts.admin === true])).rows[0];
       if (!cur) throw new EditError('notfound', 'Объявление не найдено');
       if (cur.is_blocked) throw new UserBlockedError();
-      if (['archived', 'blocked', 'draft'].includes(cur.status)) throw new EditError('forbidden', 'Это объявление изменить нельзя');
+      if (['archived', 'blocked'].includes(cur.status)) throw new EditError('forbidden', 'Это объявление изменить нельзя');
       const city = (await tx.query('SELECT id FROM cities WHERE slug=$1', [d.citySlug])).rows[0];
       if (!city) throw new EditError('invalid', 'Неизвестный город', 'city');
       const cat = await resolveCatalog(tx, d.make, d.model, { makeId: d.makeId, modelId: d.modelId });
@@ -116,7 +117,8 @@ export async function editWebListing(userId: number, listingId: number, raw: unk
       // Существенная правка скрывает объявление до одобрения в любом статусе. У занятой/приостановленной машины прежний статус запоминается
       // (listing_edit_review) и возвращается после одобрения; у активной возвращается active.
       let status: string = cur.status, prev: string | null = cur.prev_status, moderation: 'none' | 'pending' = 'none';
-      if (cur.status === 'rejected') { status = 'pending'; moderation = 'pending'; prev = null; }                       // отклонённое после правки уходит на модерацию заново
+      if (cur.status === 'draft') { status = 'draft'; moderation = 'none'; prev = null; }                               // черновик: правки без модерации, в канал не идёт
+      else if (cur.status === 'rejected') { status = 'pending'; moderation = 'pending'; prev = null; }                       // отклонённое после правки уходит на модерацию заново
       else if (cur.status === 'pending') { moderation = 'pending'; }                                                     // уже на проверке: прежний статус (если был) сохраняется
       else if (significant) { status = 'pending'; moderation = 'pending'; prev = cur.status === 'rented' || cur.status === 'paused' ? cur.status : null; }
       await tx.query(
@@ -133,7 +135,9 @@ export async function editWebListing(userId: number, listingId: number, raw: unk
         [listingId, make, model, d.year, d.gearbox ?? null, d.fuel ?? null, cat.makeId, cat.modelId]);
       if (!cat.modelId && (cur.make !== make || cur.model !== model)) await createCatalogRequest(tx, { listingId, userId, makeText: make, modelText: model, makeId: cat.makeId });
       if (!pricesSame) await tx.query('INSERT INTO price_history (listing_id, price_day, price_week, price_month) VALUES ($1,$2,$3,$4)', [listingId, d.priceDay ?? null, d.priceWeek ?? null, d.priceMonth ?? null]);
-      await enqueueChannelSync(listingId, tx);                                      // сайт, бот и канал читают одну БД; пост канала обновится/снимется очередью
+      if (status !== 'draft') await enqueueChannelSync(listingId, tx);
+      else if (opts.admin) await tx.query(`INSERT INTO audit_log (actor_id, action, entity, entity_id, details) VALUES ($1,'draft.edit','listing',$2,'{}')`, [userId, listingId]);
+      // сайт, бот и канал читают одну БД; пост канала обновится/снимется очередью
       return { changed: true, moderation, removed };
     });
     // Файлы удалённых фото физически НЕ стираются: они остаются на диске для восстановления из резервной копии (ключи — в audit_log).
@@ -154,11 +158,11 @@ export async function editWebListing(userId: number, listingId: number, raw: unk
 }
 
 /** Данные объявления для формы редактирования (только владельцу). */
-export async function getEditForm(userId: number, listingId: number) {
+export async function getEditForm(userId: number, listingId: number, opts: { admin?: boolean } = {}) {
   const l = (await q<any>(
     `SELECT l.id, l.status::text AS status, l.title, l.description, l.price_day, l.price_week, l.price_month, l.deposit, l.mileage_limit_km, l.delivery,
             l.taxi_apps, l.no_downpayment, l.buyout, l.fleet_terms, c.slug AS city, a.make, a.model, a.year, a.gearbox, a.fuel
-       FROM listings l JOIN cities c ON c.id=l.city_id JOIN car_attrs a ON a.listing_id=l.id WHERE l.id=$1 AND l.owner_id=$2`, [listingId, userId]))[0];
+       FROM listings l JOIN cities c ON c.id=l.city_id JOIN car_attrs a ON a.listing_id=l.id WHERE l.id=$1 AND (l.owner_id=$2 OR ($3::boolean AND l.prepared_by IS NOT NULL AND l.status='draft'))`, [listingId, userId, opts.admin === true]))[0];
   if (!l) return null;
   const photos = (await q<{ id: number }>('SELECT id FROM photos WHERE listing_id=$1 ORDER BY position, id', [listingId])).map((p) => Number(p.id));
   return { ...l, id: Number(l.id), photos };
