@@ -40,5 +40,6 @@ test('админ-страницы: общая навигация подключ�
     assert.match(h, /id="adm-nav"/, f); assert.match(h, /admin-nav\.js/, f); assert.match(h, /name="robots" content="noindex/, f);
   }
   const nav = site('assets/js/admin-nav.js'); assert.doesNotMatch(nav, /innerHTML|eval\(|document\.write/);
+  assert.doesNotMatch(nav + site('admin/index.html') + site('assets/js/auth.js'), /admin\/whatsapp/i, 'WhatsApp в панели и меню не показывается');
   for (const m of site('admin/index.html').matchAll(/href="(\/[^"]*)"/g)) { const p = m[1]; if (p === '/account/') continue; assert.ok(existsSync(new URL('../site' + (p.endsWith('/') ? p + 'index.html' : p), import.meta.url)), p); }
 });

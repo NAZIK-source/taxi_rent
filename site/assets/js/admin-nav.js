@@ -4,7 +4,6 @@ const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web', Ac
 const ITEMS = [
   { href: '/admin/', text: 'Панель' },
   { href: '/admin/landlords/', text: 'Арендодатели' },
-  { href: '/admin/whatsapp/', text: 'WhatsApp' },
   { href: '/cars/', text: 'Объявления' },
   { href: 'https://t.me/TaxiRent_kz_bot', text: 'Модерация', ext: true },
   { href: '/account/', text: 'Личный кабинет' },
