@@ -1,5 +1,6 @@
 import type { Api } from 'grammy';
 import { q } from '../db.js';
+import { config } from '../config.js';
 import { cleanupStaging } from './photoStaging.js';
 import { processDeletionRequests } from './compliance.js';
 
@@ -8,6 +9,7 @@ export async function runMaintenance(api?: Api) {
   const r = {
     updates: (await q(`DELETE FROM processed_updates WHERE received_at < now() - interval '7 days' RETURNING 1`)).length,
     whatsapp: (await q(`DELETE FROM whatsapp_webhook_events WHERE received_at < now() - interval '30 days' RETURNING 1`)).length,
+    whatsappMessages: (await q(`DELETE FROM whatsapp_messages WHERE created_at < now() - make_interval(days => $1) RETURNING 1`, [config.whatsappRetentionDays])).length,
     views: (await q(`DELETE FROM listing_views WHERE day < current_date - 3 RETURNING 1`)).length,
     // отозванные/истёкшие более 30 дней назад сессии (refresh-токены удаляются каскадом)
     sessions: (await q(`DELETE FROM auth_sessions WHERE COALESCE(revoked_at, expires_at) < now() - interval '30 days' RETURNING 1`)).length,

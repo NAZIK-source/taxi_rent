@@ -1,10 +1,11 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import { config } from '../config.js';
 import { withTx } from '../db.js';
+import { saveIncoming, saveStatus, sha256 } from '../services/whatsapp.js';
 
 const MAX_BODY = 3 * 1024 * 1024;   // Meta присылает пакеты до 3 МБ
 
-const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const safeEqual = (a: string, b: string) => timingSafeEqual(Buffer.from(sha256(a)), Buffer.from(sha256(b)));
 
 export function validSignature(raw: Buffer, header: unknown, appSecret: string): boolean {
@@ -13,27 +14,28 @@ export function validSignature(raw: Buffer, header: unknown, appSecret: string):
 }
 
 /**
- * Ключи событий пакета. Общего id у доставки Meta нет: сообщения различаются по id, статусы — по id+status, прочее — по содержимому.
+ * События пакета с ключами. Общего id у доставки Meta нет: сообщения различаются по id, статусы — по id+status, прочее — по содержимому.
  * Хранится только хэш: в wamid закодирован номер телефона.
  */
-export function eventKeys(body: any): string[] {
-  const keys: string[] = [];
+export function events(body: any, phoneNumberId: string): { key: string; message?: any; status?: any }[] {
+  const out = new Map<string, { key: string; message?: any; status?: any }>();
+  const add = (raw: string, e: object = {}) => { const key = sha256(raw); out.set(key, { key, ...e }); };
   for (const entry of Array.isArray(body?.entry) ? body.entry : []) {
     for (const change of Array.isArray(entry?.changes) ? entry.changes : []) {
       const v = change?.value;
-      const own = [
-        ...(Array.isArray(v?.messages) ? v.messages : []).filter((m: any) => m?.id).map((m: any) => `m:${m.id}`),
-        ...(Array.isArray(v?.statuses) ? v.statuses : []).filter((s: any) => s?.id).map((s: any) => `s:${s.id}:${s.status}`),
-      ];
-      keys.push(...(own.length ? own : [`c:${entry.id}:${entry.time ?? ''}:${JSON.stringify(change)}`]));
+      const messages = (Array.isArray(v?.messages) ? v.messages : []).filter((m: any) => m?.id);
+      const statuses = (Array.isArray(v?.statuses) ? v.statuses : []).filter((s: any) => s?.id);
+      const foreign = !!phoneNumberId && !!v?.metadata?.phone_number_id && v.metadata.phone_number_id !== phoneNumberId;   // чужой номер не сохраняем
+      for (const m of messages) add(`m:${m.id}`, foreign ? {} : { message: m });
+      for (const s of statuses) add(`s:${s.id}:${s.status}`, foreign ? {} : { status: s });
+      if (!messages.length && !statuses.length) add(`c:${entry.id}:${entry.time ?? ''}:${JSON.stringify(change)}`);
     }
   }
-  return [...new Set(keys.map(sha256))].sort();   // порядок важен: параллельные повторы не блокируют друг друга крест-накрест
+  return [...out.values()].sort((a, b) => a.key.localeCompare(b.key));   // порядок важен: параллельные повторы не блокируют друг друга крест-накрест
 }
 
 /**
- * Приём webhook WhatsApp Business. Пока только проверяет подлинность и отмечает события: прикладной обработки нет.
- * Будущую обработку выполнять внутри той же транзакции и только для новых ключей.
+ * Приём webhook WhatsApp Business: проверка подлинности, сохранение входящих и статусов. Сам ничего не отправляет.
  * В журнал не пишутся тело запроса, номера, токены и подписи.
  */
 export async function whatsappWebhook(app: FastifyInstance, opts: { appSecret: string; verifyToken: string }) {
@@ -57,11 +59,19 @@ export async function whatsappWebhook(app: FastifyInstance, opts: { appSecret: s
     try { body = JSON.parse(raw.toString('utf8')); } catch { return reply.code(400).send(); }
     if (body?.object !== 'whatsapp_business_account') return reply.code(404).send();
 
-    const keys = eventKeys(body);
-    // Ошибка БД даст 500, и Meta повторит доставку.
-    const fresh = keys.length ? await withTx(async (tx) =>
-      (await tx.query('INSERT INTO whatsapp_webhook_events (key) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING RETURNING 1', [keys])).rowCount ?? 0) : 0;
-    console.log(`whatsapp webhook: новых ${fresh}, повторов ${keys.length - fresh}`);
+    const list = events(body, config.whatsappPhoneNumberId);
+    // Отметка и сохранение — в одной транзакции: ошибка БД даст 500, и Meta повторит доставку.
+    const fresh = list.length ? await withTx(async (tx) => {
+      const r = await tx.query('INSERT INTO whatsapp_webhook_events (key) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING RETURNING key', [list.map((e) => e.key)]);
+      const added = new Set(r.rows.map((x) => x.key));
+      for (const e of list) {
+        if (!added.has(e.key)) continue;
+        if (e.message) await saveIncoming(tx, e.message);
+        if (e.status) await saveStatus(tx, e.status);
+      }
+      return added.size;
+    }) : 0;
+    console.log(`whatsapp webhook: новых ${fresh}, повторов ${list.length - fresh}`);
     return reply.code(200).send();
   });
 }
