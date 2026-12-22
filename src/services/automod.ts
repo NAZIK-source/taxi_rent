@@ -34,28 +34,21 @@ export type Subject = {
   contactPhone: string | null; contactTelegram: string | null; citySlug: string | null;
   make: string | null; model: string | null; year: number | null; taxiApps: string[];
   photos: { id: number; tgFileId: string | null; storageKey: string | null; sha256: string | null; width: number | null; height: number | null; bytes: number | null }[];
-  facts: { ownerVerified: boolean; makeKnown: boolean; modelKnown: boolean; recentOwnerListings: number; exactDuplicateOf: number | null; sameTextOtherOwner: number | null; photoSharedWithOtherOwner: number | null;
+  facts: { makeKnown: boolean; modelKnown: boolean; exactDuplicateOf: number | null; sameTextOtherOwner: number | null; photoSharedWithOtherOwner: number | null;
     openReportsOnOwner: number; unreadablePhotos: number };
 };
 export interface Moderator { name: string; version: string; evaluate(s: Subject): Reason[] | Promise<Reason[]> }
 
 // ───── правила ─────
-// Минимальный размер фото: ориентация не важна (длинная сторона ≥ 400, короткая ≥ 300).
-const MIN_LONG = 400, MIN_SHORT = 300;
-const lowRes = (w: number, h: number) => Math.max(w, h) < MIN_LONG || Math.min(w, h) < MIN_SHORT;
-const LIMITS = { dayMin: 3_000, dayMax: 150_000, depositMax: 1_500_000, recentListingsNewOwnerMax: 10, yearOld: 2000 };
 const LETTER = '\\p{L}';
 const word = (alts: string) => new RegExp(`(?<!${LETTER})(?:${alts})`, 'iu');
-// Очевидные нарушения — автоотказ.
-const FORBIDDEN: { code: string; re: RegExp; message: string }[] = [
-  { code: 'profanity', re: word('хуй|хуе|хуё|пизд|бляд|блят|ебан|ебат|ебал|ебут|мудак|пидор|пидар|залуп|гандон'), message: 'В тексте есть ненормативная лексика' },
-  { code: 'illegal_goods', re: word('гашиш|героин|кокаин|амфетамин|мефедрон|спайс'), message: 'В тексте упомянуты запрещённые вещества' },
-  { code: 'adult_services', re: word('эскорт|проституц|секс-услуг'), message: 'В тексте упомянуты запрещённые услуги' },
-  { code: 'fake_documents', re: word('поддельн\\p{L}* (?:прав|документ)|купить права|права без экзамен|липов\\p{L}* (?:прав|документ)'), message: 'В тексте упомянуты поддельные документы' },
-];
-// Неоднозначные слова и признаки риска — ручная проверка (могут встретиться в обычном тексте).
+// Телефон в тексте объявления запрещён (контакты указываются в отдельном поле): автоотказ. +7/8/7 и 10 цифр с любыми разделителями; обычные числа (пробег, цены) не совпадают.
+const PHONE_RE = /(?<!\d)(?:\+?[78][\s\-().]*)?\(?[67]\d{2}\)?[\s\-.]*\d{3}[\s\-.]*\d{2}[\s\-.]*\d{2}(?!\d)/;
+// Спам и запрещённое содержание — решает администратор (бот сам не отклоняет).
 const SUSPICIOUS: { code: string; re: RegExp; message: string }[] = [
-  { code: 'ambiguous_word', re: word('наркот|закладк|оружи|пистолет|патроны|автомат калаш|казино|букмекер|ставки на спорт|интим|знакомств|сука|суки|шлюх'), message: 'В тексте есть слово, требующее проверки человеком' },
+  { code: 'profanity', re: word('хуй|хуе|хуё|пизд|бляд|блят|ебан|ебат|ебал|ебут|мудак|пидор|пидар|залуп|гандон|сука|суки|шлюх'), message: 'В тексте есть ненормативная лексика' },
+  { code: 'forbidden_content', re: word('гашиш|героин|кокаин|амфетамин|мефедрон|спайс|наркот|закладк|оружи|пистолет|патроны|автомат калаш|казино|букмекер|ставки на спорт|интим|знакомств|эскорт|проституц|секс-услуг'), message: 'В тексте есть слова, связанные с запрещённым содержанием' },
+  { code: 'fake_documents', re: word('поддельн\\p{L}* (?:прав|документ)|купить права|права без экзамен|липов\\p{L}* (?:прав|документ)'), message: 'В тексте упомянуты поддельные документы' },
   { code: 'link_in_text', re: /https?:\/\/|www\.|\bt\.me\/|\bwa\.me\/|(?<![\p{L}\d])@[a-z0-9_]{4,}/iu, message: 'В тексте есть ссылка или @-контакт (контакты указываются в отдельном поле)' },
   { code: 'card_number', re: /(?<!\d)(?:\d[ -]?){15}\d(?!\d)/, message: 'В тексте похоже на номер банковской карты' },
   { code: 'prepayment_scam', re: word('предоплат|перевед\\p{L}* на карт|перевод на карт|скинь\\p{L}* на карт|гаранти\\p{L}* 100|без договор|оплата вперёд|оплата вперед'), message: 'В тексте есть признаки мошеннических условий (предоплата, перевод на карту, без договора)' },
@@ -71,51 +64,29 @@ export const ruleModerator: Moderator = {
     const add = (severity: Severity, code: string, message: string, field?: string) => r.push({ severity, code, message, ...(field ? { field } : {}) });
     const text = textOf(s);
 
-    // обязательные поля
+    // обязательные поля и файлы (техническая валидация)
     if (!s.title || s.title.trim().length < 3) add('reject', 'no_title', 'Не заполнен заголовок объявления', 'title');
     if (!s.make) add('reject', 'no_make', 'Не указана марка', 'make');
     if (!s.model) add('reject', 'no_model', 'Не указана модель', 'model');
     if (!s.year) add('reject', 'no_year', 'Не указан год выпуска', 'year');
-    else if (s.year > new Date().getFullYear() + 1) add('reject', 'bad_year', 'Год выпуска больше текущего', 'year');
-    else if (s.year < LIMITS.yearOld) add('review', 'old_car', `Автомобиль старше ${LIMITS.yearOld} года: нужна ручная проверка`, 'year');
     if (s.make && !s.facts.makeKnown) add('review', 'unknown_make', 'Марки нет в справочнике', 'make');
     else if (s.model && !s.facts.modelKnown) add('review', 'unknown_model', 'Модели нет в справочнике для этой марки', 'model');
-
-    // стоимость и условия аренды
-    const { priceDay: d, priceWeek: w, priceMonth: m } = s;
-    if (!d && !w && !m) add('reject', 'no_price', 'Не указана стоимость аренды', 'price');
-    if (d && (d < LIMITS.dayMin || d > LIMITS.dayMax)) add('review', 'price_day_range', `Цена за сутки вне обычного диапазона (${LIMITS.dayMin}–${LIMITS.dayMax} ₸)`, 'price_day');
-    if (d && w && (w < d * 3 || w > d * 8)) add('review', 'price_week_mismatch', 'Цена за неделю не согласуется с ценой за сутки', 'price_week');
-    if (d && m && (m < d * 5 || m > d * 40)) add('review', 'price_month_mismatch', 'Цена за месяц не согласуется с ценой за сутки', 'price_month');
-    if (w && m && m < w) add('review', 'price_month_lt_week', 'Цена за месяц ниже цены за неделю', 'price_month');
-    if ((s.deposit ?? 0) > LIMITS.depositMax) add('review', 'deposit_high', 'Очень большой залог', 'deposit');
-    if (s.mileageLimitKm !== null && s.mileageLimitKm < 50) add('review', 'mileage_low', 'Слишком малый лимит пробега', 'mileage_limit_km');
+    if (!s.priceDay && !s.priceWeek && !s.priceMonth) add('reject', 'no_price', 'Не указана стоимость аренды', 'price');
     if (!s.contactPhone && !s.contactTelegram) add('review', 'no_contact', 'Нет контакта для связи', 'contact');
-
-    // фотографии
     if (!s.photos.length) add('reject', 'no_photos', 'Добавьте хотя бы одну фотографию автомобиля', 'photos');
-    const dims = s.photos.map((p, i) => ({ n: i + 1, w: p.width, h: p.height })).filter((x) => x.w !== null && x.h !== null) as { n: number; w: number; h: number }[];
-    const low = dims.filter((x) => lowRes(x.w, x.h));
-    if (s.photos.length && low.length === s.photos.length) add('review', 'photos_all_low_res', `Все фото низкого разрешения: ${low.map((x) => `№${x.n} ${x.w}×${x.h}`).join(', ')} (нужно от ${MIN_LONG}×${MIN_SHORT})`, 'photos');
-    else for (const x of low) add('warn', 'photo_low_res', `Фото №${x.n}: ${x.w}×${x.h}, низкое разрешение (нужно от ${MIN_LONG}×${MIN_SHORT})`, 'photos');
     if (s.photos.length && s.facts.unreadablePhotos >= s.photos.length) add('review', 'photos_all_unreadable', 'Ни одно фото не читается: нужна ручная проверка', 'photos');
     else if (s.facts.unreadablePhotos > 0) add('review', 'photo_unreadable', 'Часть фотографий не читается: одобрить автоматически нельзя', 'photos');
+
+    // дублирование
     const shas = s.photos.map((p) => p.sha256).filter(Boolean) as string[];
     if (new Set(shas).size < shas.length) add('review', 'photo_repeat', 'В объявлении повторяется одно и то же фото', 'photos');
     if (s.facts.photoSharedWithOtherOwner) add('review', 'photo_other_owner', `Такое же фото уже есть в объявлении #${s.facts.photoSharedWithOtherOwner} другого пользователя`, 'photos');
-
-    // дубликаты
     if (s.facts.exactDuplicateOf) add('review', 'possible_duplicate', `Возможный дубль своего объявления #${s.facts.exactDuplicateOf} (у автопарка могут быть одинаковые машины)`);
     if (s.facts.sameTextOtherOwner) add('review', 'text_copy', `Текст совпадает с объявлением #${s.facts.sameTextOtherOwner} другого пользователя`, 'description');
 
-    // содержимое и спам
-    for (const f of FORBIDDEN) if (f.re.test(text)) add('reject', f.code, f.message, 'description');
+    // телефон в тексте — запрещён (автоотказ); спам и запрещённое содержание — администратору
+    if (PHONE_RE.test(text)) add('reject', 'phone_in_text', 'В описании нельзя указывать номер телефона: укажите его в поле «Контакты»', 'description');
     for (const f of SUSPICIOUS) if (f.re.test(text)) add('review', f.code, f.message, 'description');
-    const letters = [...text.matchAll(/\p{L}/gu)].length, upper = [...text.matchAll(/\p{Lu}/gu)].length;
-    if (letters >= 20 && upper / letters > 0.6) add('review', 'caps', 'Текст написан в основном заглавными буквами', 'description');
-    if (/(.)\1{7,}/u.test(text) || /[!?]{4,}/.test(text)) add('review', 'repeat_chars', 'Повторяющиеся символы или много восклицательных знаков', 'description');
-    if ([...text.matchAll(/\p{Extended_Pictographic}/gu)].length > 10) add('review', 'emoji', 'Слишком много эмодзи', 'description');
-    if (!s.facts.ownerVerified && s.facts.recentOwnerListings > LIMITS.recentListingsNewOwnerMax) add('review', 'many_new', `Новый арендодатель: более ${LIMITS.recentListingsNewOwnerMax} объявлений за сутки`);
     if (s.facts.openReportsOnOwner > 0) add('review', 'owner_reports', 'На объявления владельца есть открытые жалобы');
     return r;
   },
@@ -159,10 +130,8 @@ export async function loadSubject(id: number): Promise<Subject | null> {
   const photoOther = shas.length ? (await q<any>(
     `SELECT l2.id FROM photos p JOIN listings l2 ON l2.id=p.listing_id WHERE p.sha256 = ANY($2::text[]) AND l2.id<>$1 AND l2.owner_id IS DISTINCT FROM $3 AND l2.status::text IN ${live} ORDER BY l2.id LIMIT 1`,
     [id, shas, owner]))[0] : null;
-  const recent = owner ? Number((await q<any>(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND prepared_by IS NULL AND created_at > now() - interval '24 hours'`, [owner]))[0].n) : 0;
   const reports = owner ? Number((await q<any>(
     `SELECT count(*)::int n FROM reports r JOIN listings l2 ON l2.id=r.listing_id WHERE r.status='open' AND l2.owner_id=$1`, [owner]))[0].n) : 0;
-  const verified = owner ? Number((await q<any>(`SELECT count(*)::int n FROM listings WHERE owner_id=$1 AND id<>$2 AND published_at IS NOT NULL AND status::text NOT IN ('blocked','rejected')`, [owner, id]))[0].n) > 0 : false;
   let unreadable = 0;
   const storage = photoStorage();
   for (const p of photos) if (!p.tg_file_id) { if (!storage || (await inspectStored(storage, p)).state !== 'ok') unreadable++; }
@@ -172,7 +141,7 @@ export async function loadSubject(id: number): Promise<Subject | null> {
     mileageLimitKm: l.mileage_limit_km, contactPhone: l.contact_phone, contactTelegram: l.contact_telegram, citySlug: l.city_slug, make: l.make, model: l.model, year: l.year,
     taxiApps: l.taxi_apps ?? [],
     photos: photos.map((p: any) => ({ id: Number(p.id), tgFileId: p.tg_file_id, storageKey: p.storage_key, sha256: p.sha256, width: p.width, height: p.height, bytes: p.bytes })),
-    facts: { ownerVerified: verified, makeKnown: !!makeRow, modelKnown: !!modelRow, recentOwnerListings: recent, exactDuplicateOf: dup ? Number(dup.id) : null, sameTextOtherOwner: textOther ? Number(textOther.id) : null,
+    facts: { makeKnown: !!makeRow, modelKnown: !!modelRow, exactDuplicateOf: dup ? Number(dup.id) : null, sameTextOtherOwner: textOther ? Number(textOther.id) : null,
       photoSharedWithOtherOwner: photoOther ? Number(photoOther.id) : null, openReportsOnOwner: reports, unreadablePhotos: unreadable },
   };
 }
