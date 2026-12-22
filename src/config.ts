@@ -86,6 +86,15 @@ export const config = {
   botMode,
   webhookUrl: env.WEBHOOK_URL || '',        // https://api.example.kz/telegram/webhook
   webhookSecret: env.WEBHOOK_SECRET || '',  // секрет, который Telegram присылает в заголовке
+  // WhatsApp Business: endpoint включается только когда заданы оба значения
+  whatsappAppSecret: env.WHATSAPP_APP_SECRET || '',
+  whatsappVerifyToken: env.WHATSAPP_VERIFY_TOKEN || '',
+  whatsappDataKey: env.WHATSAPP_DATA_KEY || '',                  // шифрование переписки; потеря ключа = потеря истории
+  whatsappRetentionDays: Math.max(1, Number(env.WHATSAPP_RETENTION_DAYS) || 90),
+  whatsappSendEnabled: env.WHATSAPP_SEND_ENABLED === 'true',     // по умолчанию отправка выключена
+  whatsappAccessToken: env.WHATSAPP_ACCESS_TOKEN || '',
+  whatsappPhoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID || '',
+  whatsappApiVersion: env.WHATSAPP_API_VERSION || 'v23.0',
   allowWebhookOverwrite: env.ALLOW_WEBHOOK_OVERWRITE === 'true', // явное разрешение заменить уже установленный чужой webhook
   bootstrapAdminTgIds: (env.ADMIN_TG_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean),
   seoExcludeListingIds: (env.SEO_EXCLUDE_LISTING_IDS || '').split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n > 0),
@@ -122,6 +131,11 @@ if (isProd) {
     if (!isPublicHttps(config.webhookUrl)) errors.push('WEBHOOK_URL должен быть публичным https-адресом');
     if (config.webhookSecret.length < 16) errors.push('WEBHOOK_SECRET должен быть не короче 16 символов');
   }
+  if (config.whatsappAppSecret || config.whatsappVerifyToken) {
+    if (config.whatsappAppSecret.length < 16 || config.whatsappVerifyToken.length < 16) errors.push('WHATSAPP_APP_SECRET и WHATSAPP_VERIFY_TOKEN задаются вместе, не короче 16 символов');
+  }
+  if (config.whatsappAppSecret && config.whatsappDataKey.length < MIN_SECRET) errors.push('для webhook WhatsApp нужен WHATSAPP_DATA_KEY (минимум 32 символа)');
+  if (config.whatsappSendEnabled && (!config.whatsappAccessToken || !/^\d+$/.test(config.whatsappPhoneNumberId) || !config.whatsappAppSecret)) errors.push('WHATSAPP_SEND_ENABLED=true требует WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID и настроенный webhook');
   if (config.emailLogin) {
     if (!config.smtp.host) errors.push('EMAIL_LOGIN_ENABLED=true требует SMTP_HOST');
     if (!/^[^@\s<>]+@[^@\s<>]+$|<[^@\s]+@[^@\s]+>$/.test(config.smtp.from)) errors.push('EMAIL_LOGIN_ENABLED=true требует SMTP_FROM (адрес отправителя)');

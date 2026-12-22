@@ -19,6 +19,8 @@ import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { closeReport, DeletionError, eraseUser, listReports } from '../services/compliance.js';
 import { viewerOf } from './viewer.js';
+import { whatsappWebhook } from './whatsappWebhook.js';
+import { whatsappAdminRoutes } from './whatsappAdminRoutes.js';
 import { isOwnerHidden } from '../services/userBlocks.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { readLimited, sniffImage, TooLargeError } from '../services/imageSniff.js';
@@ -127,6 +129,11 @@ export function buildServer(bot?: Bot) {
     });
   }
 
+  // ---------- WhatsApp Business webhook (без CORS; подлинность — по подписи Meta) ----------
+  if (config.whatsappAppSecret && config.whatsappVerifyToken && config.whatsappDataKey) {
+    app.register(whatsappWebhook, { appSecret: config.whatsappAppSecret, verifyToken: config.whatsappVerifyToken });
+  }
+
   // ---------- публичное API (CORS только для разрешённых сайтов) ----------
   app.register(async (pub) => {
     await pub.register(cors, {
@@ -208,6 +215,8 @@ export function buildServer(bot?: Bot) {
   app.register(registerAuthRoutes, { bot });
   // ---------- сайт: вход через Telegram с HttpOnly-cookie и приватные данные владельца (без CORS) ----------
   app.register(registerWebAuthRoutes, { bot });
+
+  if (config.whatsappDataKey) app.register(whatsappAdminRoutes);
 
   // ---------- админ (без CORS; Bearer-токен конкретного администратора) ----------
   app.register(async (admin) => {
