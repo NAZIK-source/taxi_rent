@@ -45,8 +45,11 @@ CT(){ curl -s -o /dev/null -w '%{content_type}' --max-time 15 "$1"; }
 for f in icon-512.png assets/img/og-default.jpg; do [ "$(code "$URL/$f")" = 200 ] && ok "/$f 200" || bad "/$f не отдаётся"; done
 [ "$(code "$URL/manifest.webmanifest")" = 200 ] && [[ "$(CT "$URL/manifest.webmanifest")" == application/manifest+json* ]] && ok "manifest.webmanifest 200, application/manifest+json" || bad "manifest.webmanifest: код/Content-Type ($(CT "$URL/manifest.webmanifest"))"
 for pg in privacy terms delete-account cars; do [ "$(code "$URL/$pg/")" = 200 ] && ok "/$pg/ 200" || bad "/$pg/ не отдаётся"; done
-curl -s --max-time 15 "$URL/privacy/" | grep -q 'id="analytics"' && ok "политика: раздел про аналитику" || bad "в политике нет раздела про аналитику (id=analytics)"
-curl -s --max-time 15 "$URL/" | grep -qi 'googletagmanager.com' && bad "Google-скрипт вшит в HTML (должен грузиться только после согласия)" || ok "в HTML нет прямой загрузки Google (только после согласия, analytics.js)"
+# Страница сначала в переменную: `curl | grep -q` под pipefail даёт ложный код (grep выходит по первому совпадению, curl получает SIGPIPE, код 23)
+PRIV="$(curl -s --max-time 15 "$URL/privacy/")"
+grep -q 'id="analytics"' <<<"$PRIV" && ok "политика: раздел про аналитику" || bad "в политике нет раздела про аналитику (id=analytics)"
+HOMEP="$(curl -s --max-time 15 "$URL/")"
+grep -qi 'googletagmanager.com' <<<"$HOMEP" && bad "Google-скрипт вшит в HTML (должен грузиться только после согласия)" || ok "в HTML нет прямой загрузки Google (только после согласия, analytics.js)"
 # Альтернативный адрес шаблона не должен отдавать пустую заготовку 200: только редирект на канонический /car/?id=…
 ALT="$(curl -s -o /dev/null -D - --max-time 10 "$URL/car/index.html?id=999" | tr -d '\r')"; AC="$(printf '%s' "$ALT" | head -1 | awk '{print $2}')"
 { [ "$AC" = 301 ] && printf '%s' "$ALT" | grep -qi '^location: .*/car/?id=999'; } && ok "/car/index.html?id=999 → 301 на /car/?id=999" || bad "/car/index.html?id=999 → $AC (ждали 301 на каноническую карточку)"
