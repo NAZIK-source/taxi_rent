@@ -12,6 +12,7 @@ fi
 REL="$ROOT/releases/$(git -C "$REPO" rev-parse --short HEAD)-$(date +%H%M%S)"
 mkdir -p "$ROOT/releases"
 cp -a "$REPO/site" "$REL"
+bash "$REPO/deploy/work/special-site.sh" "$REL" "${SPECIAL_ENV:-$REPO/deploy/work/.env.work}"
 [ -e "$ROOT/current" ] && ln -sfn "$(readlink -f "$ROOT/current")" "$ROOT/previous"
 ln -sfn "$REL" "$ROOT/current.new" && mv -T "$ROOT/current.new" "$ROOT/current"
 chmod -R a+rX "$ROOT"

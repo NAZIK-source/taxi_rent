@@ -29,7 +29,10 @@ function build(head: { title: string; desc: string; url?: string; image: string;
     m('name', 'twitter:card', 'summary_large_image'), m('name', 'twitter:title', t), m('name', 'twitter:description', d), m('name', 'twitter:image', img),
   ];
   if (head.ld) lines.push(`<script type="application/ld+json">${JSON.stringify(head.ld).replace(/</g, '\\u003c')}</script>`);
-  return template().replace(STRIP, '').replace('</head>', lines.join('\n') + '\n</head>');
+  let page = template().replace(STRIP, '').replace('</head>', lines.join('\n') + '\n</head>');
+  // Пункт меню раздела спецтехники — только после открытия (статические страницы получают его при публикации сайта).
+  if (config.specialPublic) page = page.replace(/<a href="\/cars\/"( aria-current="page")?>Каталог<\/a>(?=\s*<a href="\/#how">)/g, '$&<a href="/special/">Аренда спецтехники</a>');
+  return page;
 }
 
 export async function renderCarPage(rawId: unknown): Promise<{ status: number; html: string }> {

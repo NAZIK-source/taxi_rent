@@ -310,6 +310,12 @@ test('спецтехника: черновик админа → подтверж
   assert.equal(prev.json().total, 1);
   assert.doesNotMatch(prev.body, /7001234567|contact_phone|owner_id/);
   assert.equal((await a.br.call('GET', '/api/special/listings?unit=hour')).json().total, 0);
+  assert.doesNotMatch((await anon.call('GET', '/sitemap.xml')).body, new RegExp(`/special/|\\?id=${id}<`), 'закрытый раздел не в sitemap');
   config.specialPublic = true;
-  try { assert.equal((await anon.call('GET', `/api/special/listings/${id}`)).statusCode, 200); } finally { config.specialPublic = false; }
+  try {
+    assert.equal((await anon.call('GET', `/api/special/listings/${id}`)).statusCode, 200);
+    const map = (await anon.call('GET', '/sitemap.xml')).body;
+    assert.match(map, new RegExp(`/special/\\?id=${id}<`));
+    assert.doesNotMatch(map, new RegExp(`/car/\\?id=${id}<`));
+  } finally { config.specialPublic = false; }
 });

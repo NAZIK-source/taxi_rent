@@ -92,6 +92,7 @@ async function detail(id) {
       h('a', { class: 'btn btn-line', href: '/special/' }, 'В каталог'));
   }
   document.title = `${l.title} — аренда спецтехники`;
+  if (meta.open) document.head.append(h('link', { rel: 'canonical', href: `${location.origin}/special/?id=${l.id}` }));
   recordView(l.id);
   const buttons = [['whatsapp', 'WhatsApp', 'btn-y'], ['call', 'Позвонить', 'btn-dark'], ['telegram', 'Telegram', 'btn-line']].filter(([k]) => l.contacts[k]);
   const run = createContactAction({ fetchContact: (kind) => getContact(l.id, kind), navigate: (url) => { location.href = contactNavUrl(url); }, onError: (m) => toast(m, 'error') });
