@@ -44,27 +44,32 @@ bash "$HERE/verify-backup-set.sh" || die "копия не прошла пров�
 step "4. Снимок рабочего образа"
 bash "$HERE/rollback.sh" snapshot || die "снимок не сделан, ничего не изменено"
 
-OK=0
+OK=0; APP_TOUCHED=0   # 1 — после слияния кода (с этого момента в $HERE лежит новый rollback.sh с командой guard)
 rollback() {
   [ "$OK" = 1 ] && return
   trap - EXIT; set +e
   echo; echo "!! СБОЙ — АВТООТКАТ"
+  # ЗАЩИТА ДО возврата кода: после git reset на диске окажется старый rollback.sh без защиты
+  grc=0; [ "$APP_TOUCHED" = 1 ] && { bash "$HERE/rollback.sh" guard; grc=$?; }
   G reset --keep -q "$PREV" && echo "код: $(G rev-parse --short HEAD)"
   ln -sfn "$OLDSITE" "$WWW/current.new" && mv -T "$WWW/current.new" "$WWW/current" && echo "сайт: $OLDSITE"
-  bash "$HERE/rollback.sh" app; rc=$?
-  if [ "$rc" = 0 ]; then echo "!! Откат выполнен, работает прежняя версия. БД не менялась назад."
-  elif [ "$rc" = 3 ]; then
-    # в БД есть спецтехника: прежний код раскрыл бы её контакты и фото — не запускаем его, а останавливаем приложение
+  if [ "$APP_TOUCHED" = 0 ]; then echo "!! Приложение не затрагивалось — только возврат кода и сайта."
+  elif [ "$grc" = 0 ]; then
+    bash "$HERE/rollback.sh" app; rc=$?
+    if [ "$rc" = 0 ]; then echo "!! Откат выполнен, работает прежняя версия. БД не менялась назад."
+    else echo "!! ОТКАТ ПРИЛОЖЕНИЯ НЕ УДАЛСЯ — проверьте вручную: docker compose … logs app"; fi
+  else
+    # в БД есть спецтехника (или проверить нельзя): прежний код раскрыл бы её контакты и фото — не запускаем его, останавливаем приложение
     dc stop app; bash "$HERE/rollback.sh" cache
-    echo "!! ПРИЛОЖЕНИЕ ОСТАНОВЛЕНО (откат на старую версию запрещён: он раскрыл бы спецтехнику). Сайт отдаёт только статику. Нужно исправление вперёд."
-  else echo "!! ОТКАТ ПРИЛОЖЕНИЯ НЕ УДАЛСЯ — проверьте вручную: docker compose … logs app"; fi
+    echo "!! ПРИЛОЖЕНИЕ ОСТАНОВЛЕНО (откат на старую версию запрещён). Сайт отдаёт только статику. Нужно исправление вперёд."
+  fi
   exit 1
 }
 trap rollback EXIT
 trap 'exit 1' INT TERM HUP
 
 step "5. Выкладка приложения (миграция применяется при старте)"
-G merge --ff-only -q "$TARGET"
+G merge --ff-only -q "$TARGET"; APP_TOUCHED=1
 dc up -d --build --no-deps app
 for i in $(seq 1 "${TRIES:-30}"); do [ "$(code "$APP/api/health")" = 200 ] && break; sleep 2; done
 [ "$(code "$APP/api/health")" = 200 ] || die "приложение не отвечает"
