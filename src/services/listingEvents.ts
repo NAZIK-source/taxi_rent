@@ -7,7 +7,7 @@ export type Source = 'site' | 'android' | 'telegram';
 export type Visitor = { ip?: string; userAgent?: string; userId?: number | null; source?: Source };
 
 // Без голого «telegram»: встроенный браузер Telegram — это живой человек. TelegramBot — превью ссылок.
-const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|^whatsapp|curl|wget|python|headless/i;
+export const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|^whatsapp|curl|wget|python|headless/i;
 /** Окна технических дублей, секунды: двойной запрос, перерисовка каталога, обновление страницы. */
 const DUP_SEC: Record<EventType, number> = { impression: 1800, click: 10, view: 10, contact: 2 };
 /** Потолок от накрутки: событий одного типа от одного посетителя на объявление за сутки. */

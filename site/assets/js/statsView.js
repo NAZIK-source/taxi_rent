@@ -3,11 +3,12 @@ const PERIODS = [['today', 'Сегодня'], ['yesterday', 'Вчера'], ['7d'
 const GROUPS = [['listing', 'Объявления'], ['owner', 'Арендодатели'], ['category', 'Категории'], ['city', 'Города'], ['make', 'Марки'], ['model', 'Модели'], ['source', 'Источники']];
 const el = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls; n.append(...kids.filter((k) => k !== null && k !== undefined)); return n; };
 const v = (x, suffix = '') => (x === null || x === undefined ? '—' : x.toLocaleString('ru-RU') + suffix);
-const pair = (total, unique) => `${v(total)} / ${v(unique)}`;
+// «≥»: у части кликов уникальность неизвестна, показано минимальное число
+const pair = (total, unique, unknown) => `${v(total)} / ${unknown && unique !== null ? '≥ ' : ''}${v(unique)}`;
 const fields = (m) => [
   ['Показы', v(m.impressions)], ['Переходы', v(m.clicks)], ['Просмотры', v(m.views)], ['Посетители', v(m.visitors)],
-  ['Клики: все / уник.', pair(m.contacts, m.contactsUnique)], ['WhatsApp', pair(m.whatsapp, m.whatsappUnique)],
-  ['Звонок', pair(m.call, m.callUnique)], ['Telegram', pair(m.telegram, m.telegramUnique)], ['Конверсия', v(m.conversion, '%')],
+  ['Клики: все / уник.', pair(m.contacts, m.contactsUnique, m.contactsUnknown)], ['WhatsApp', pair(m.whatsapp, m.whatsappUnique, m.whatsappUnknown)],
+  ['Звонок', pair(m.call, m.callUnique, m.callUnknown)], ['Telegram', pair(m.telegram, m.telegramUnique, m.telegramUnknown)], ['Конверсия', v(m.conversion, '%')],
 ];
 const grid = (m, cls) => el('dl', cls, ...fields(m).map(([k, val]) => el('div', '', el('dt', '', k), el('dd', '', val))));
 

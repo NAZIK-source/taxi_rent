@@ -41,10 +41,13 @@ const METRICS = `
   count(*) FILTER (WHERE e.type='contact' AND e.is_unique IS NULL)::int AS contacts_unknown,
   count(*) FILTER (WHERE e.channel='whatsapp')::int AS whatsapp,
   count(*) FILTER (WHERE e.channel='whatsapp' AND e.is_unique)::int AS whatsapp_unique,
+  count(*) FILTER (WHERE e.channel='whatsapp' AND e.is_unique IS NULL)::int AS whatsapp_unknown,
   count(*) FILTER (WHERE e.channel='call')::int AS call,
   count(*) FILTER (WHERE e.channel='call' AND e.is_unique)::int AS call_unique,
+  count(*) FILTER (WHERE e.channel='call' AND e.is_unique IS NULL)::int AS call_unknown,
   count(*) FILTER (WHERE e.channel='telegram')::int AS telegram,
   count(*) FILTER (WHERE e.channel='telegram' AND e.is_unique)::int AS telegram_unique,
+  count(*) FILTER (WHERE e.channel='telegram' AND e.is_unique IS NULL)::int AS telegram_unknown,
   count(DISTINCT (e.listing_id, e.visitor_hash)) FILTER (WHERE e.type='view' AND e.source IS NOT NULL)::int AS conv_base,
   count(DISTINCT (e.listing_id, e.visitor_hash)) FILTER (WHERE e.type='view' AND e.source IS NOT NULL AND c.listing_id IS NOT NULL)::int AS conv_hit`;
 const CONV_JOIN = 'LEFT JOIN conv c ON c.listing_id = e.listing_id AND c.visitor_hash = e.visitor_hash';
@@ -52,6 +55,7 @@ const CONV_JOIN = 'LEFT JOIN conv c ON c.listing_id = e.listing_id AND c.visitor
 export type Metrics = {
   impressions: number | null; clicks: number | null; views: number; visitors: number | null; contacts: number; contactsUnique: number | null; contactsUnknown: number;
   whatsapp: number; whatsappUnique: number | null; call: number; callUnique: number | null; telegram: number; telegramUnique: number | null; conversion: number | null;
+  whatsappUnknown: number; callUnknown: number; telegramUnknown: number;
 };
 const ru = (d: string) => d.split('-').reverse().join('.');
 /** Пояснения к отчёту: одинаковы в кабинете, админке и Excel. */
@@ -64,13 +68,14 @@ export function notesOf(methodSince: string | null, longPeriod: boolean, forgott
 }
 /** tracked=false: период целиком до начала сбора показов. */
 function shape(r: any, tracked: boolean): Metrics {
-  const allUnknown = r.contacts > 0 && r.contacts_unknown === r.contacts;
-  const u = (total: number, unique: number) => (total > 0 && (allUnknown) ? null : unique);
+  // уникальность неизвестна у всех кликов канала — «нет данных»; у части — число известных уникальных, это минимум
+  const u = (total: number, unique: number, unknown: number) => (total > 0 && unknown === total ? null : unique);
   return {
     impressions: tracked ? r.impressions : null, clicks: tracked ? r.clicks : null,
-    views: r.views, visitors: r.forgotten ? null : r.visitors, contacts: r.contacts, contactsUnique: u(r.contacts, r.contacts_unique), contactsUnknown: r.contacts_unknown,
-    whatsapp: r.whatsapp, whatsappUnique: u(r.whatsapp, r.whatsapp_unique), call: r.call, callUnique: u(r.call, r.call_unique),
-    telegram: r.telegram, telegramUnique: u(r.telegram, r.telegram_unique),
+    views: r.views, visitors: r.forgotten ? null : r.visitors, contacts: r.contacts, contactsUnique: u(r.contacts, r.contacts_unique, r.contacts_unknown), contactsUnknown: r.contacts_unknown,
+    whatsapp: r.whatsapp, whatsappUnique: u(r.whatsapp, r.whatsapp_unique, r.whatsapp_unknown), call: r.call, callUnique: u(r.call, r.call_unique, r.call_unknown),
+    telegram: r.telegram, telegramUnique: u(r.telegram, r.telegram_unique, r.telegram_unknown),
+    whatsappUnknown: r.whatsapp_unknown, callUnknown: r.call_unknown, telegramUnknown: r.telegram_unknown,
     conversion: !r.forgotten && r.conv_base ? Math.round((r.conv_hit / r.conv_base) * 1000) / 10 : null,
   };
 }
@@ -101,17 +106,19 @@ export async function getStats(p: StatsParams, ownerId: number | null) {
     ? `${BASE} SELECT ${g.label} AS label, l.status::text AS status, ${METRICS}
          FROM listings l LEFT JOIN ev e ON e.listing_id = l.id ${CONV_JOIN}
         WHERE l.owner_id = $4 AND l.status <> 'draft' AND ($3::text IS NULL OR (CASE WHEN l.category_id = (SELECT id FROM categories WHERE slug='cars') THEN 'taxi' ELSE 'special' END) = $3)
-        GROUP BY l.id ORDER BY views DESC, l.id DESC LIMIT 1000`
+        GROUP BY l.id ORDER BY views DESC, l.id DESC`
     : `${BASE} SELECT ${g.label} AS label, ${METRICS} FROM ev e JOIN listings l ON l.id = e.listing_id ${g.join} ${CONV_JOIN}
         GROUP BY ${g.key}${g === GROUP_SQL.listing || g === GROUP_SQL.owner ? (g === GROUP_SQL.owner ? ', u.id' : '') : g === GROUP_SQL.category || g === GROUP_SQL.city ? ', 1' : ''}
-        ORDER BY views DESC, contacts DESC LIMIT 1000`;
+        ORDER BY views DESC, contacts DESC`;
   const rows = (await q<any>(groupSql, args)).map((r) => ({ label: r.label as string, status: (r.status ?? null) as string | null, ...shape(r, tracked) }));
 
   const byDay = new Map((await q<any>(`${BASE} SELECT e.day::text AS day, ${METRICS} FROM ev e ${CONV_JOIN} GROUP BY e.day ORDER BY e.day`, args)).map((r) => [r.day as string, r]));
-  const first = from ?? (byDay.keys().next().value as string | undefined) ?? to;
-  const zero: any = Object.fromEntries(['impressions', 'clicks', 'views', 'visitors', 'contacts', 'contacts_unique', 'contacts_unknown', 'whatsapp', 'whatsapp_unique', 'call', 'call_unique', 'telegram', 'telegram_unique', 'conv_base', 'conv_hit'].map((k) => [k, 0]));
+  // дни до самой первой записи пустые по определению; от этой даты ряд полный, без обрезания
+  const oldest = (await q<{ d: string | null }>('SELECT min(day)::text AS d FROM listing_events'))[0].d ?? to;
+  const first = from && from > oldest ? from : oldest;
+  const zero: any = Object.fromEntries(['impressions', 'clicks', 'views', 'visitors', 'contacts', 'contacts_unique', 'contacts_unknown', 'whatsapp', 'whatsapp_unique', 'call', 'call_unique', 'telegram', 'telegram_unique', 'whatsapp_unknown', 'call_unknown', 'telegram_unknown', 'conv_base', 'conv_hit'].map((k) => [k, 0]));
   const days: (Metrics & { day: string })[] = [];
-  for (let d = to; d >= first && days.length < 400; d = addDays(d, -1)) days.push({ day: d, ...shape(byDay.get(d) ?? zero, !!meta.since && d >= meta.since) });
+  for (let d = to; d >= first; d = addDays(d, -1)) days.push({ day: d, ...shape(byDay.get(d) ?? zero, !!meta.since && d >= meta.since) });
 
   const long = !from || Date.parse(to) - Date.parse(from) >= 30 * 864e5;
   return { from, to, trackingSince: meta.since, notes: notesOf(meta.method, long, total.visitors === null), total, rows, days };
@@ -123,6 +130,7 @@ const COLS: [keyof Metrics, string][] = [
   ['contacts', 'Клики всего'], ['contactsUnique', 'Клики уникальные'], ['contactsUnknown', 'Клики без признака уникальности'],
   ['whatsapp', 'WhatsApp всего'], ['whatsappUnique', 'WhatsApp уник.'], ['call', 'Звонок всего'], ['callUnique', 'Звонок уник.'],
   ['telegram', 'Telegram всего'], ['telegramUnique', 'Telegram уник.'], ['conversion', 'Конверсия, %'],
+  ['whatsappUnknown', 'WhatsApp без признака уник.'], ['callUnknown', 'Звонок без признака уник.'], ['telegramUnknown', 'Telegram без признака уник.'],
 ];
 export async function toXlsx(r: Report, groupTitle: string): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();

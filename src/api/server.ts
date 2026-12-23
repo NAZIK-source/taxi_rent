@@ -20,7 +20,7 @@ import { registerAuthRoutes } from './authRoutes.js';
 import { closeReport, DeletionError, eraseUser, listReports } from '../services/compliance.js';
 import { viewerOf } from './viewer.js';
 import { statsAdminRoutes } from './statsRoutes.js';
-import { recordEventsSafe } from '../services/listingEvents.js';
+import { BOT_UA, recordEventsSafe } from '../services/listingEvents.js';
 import { whatsappWebhook } from './whatsappWebhook.js';
 import { whatsappAdminRoutes } from './whatsappAdminRoutes.js';
 import { prospectWebRoutes } from './prospectRoutes.js';
@@ -216,6 +216,20 @@ export function buildServer(bot?: Bot) {
     };
     pub.post('/api/listings/:id/contact', lim(20, '10 minutes'), contactHandler);
     pub.post('/api/events/contact', lim(20, '10 minutes'), contactHandler); // прежний путь, тот же обработчик
+
+    // Кнопки постов канала: считаем нажатие и сразу перенаправляем. Адрес берётся только из БД (не открытый редирект).
+    // Боты, превью и HEAD контакт не получают и не считаются. Нет контакта (сдано, снято) — на карточку.
+    pub.get('/api/go/:id/:kind', lim(60, '1 minute'), async (req, reply) => {
+      reply.header('cache-control', 'no-store').header('x-robots-tag', 'noindex, nofollow').header('referrer-policy', 'no-referrer');
+      const p = z.object({ id: z.coerce.number().int().positive(), kind: z.enum(['whatsapp', 'telegram']) }).safeParse(req.params);
+      if (!p.success) return reply.redirect(`${config.siteUrl}/cars/?src=tg`, 302);
+      const card = `${config.siteUrl}/car/?id=${p.data.id}&src=tg`;
+      const ua = String(req.headers['user-agent'] ?? '');
+      if (req.method === 'HEAD' || !ua || BOT_UA.test(ua)) return reply.redirect(card, 302);
+      const viewerId = await viewerOf(req);
+      const r = await getContactLink(p.data.id, { kind: p.data.kind }, viewerId, { ip: req.ip, userAgent: ua, userId: viewerId, source: 'telegram' });
+      return reply.redirect(r?.url ?? card, 302);
+    });
 
     pub.post('/api/visits', lim(30, '1 minute'), async (req, reply) => reply.code(201).send({ id: await createVisit(req.body) }));
 

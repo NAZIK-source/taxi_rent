@@ -106,11 +106,12 @@ async function main() {
     const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(await d.path());
     return { json, tiles, wb, p };
   }
-  const KEYS = ['impressions', 'clicks', 'views', 'visitors', 'contacts', 'contactsUnique', 'contactsUnknown', 'whatsapp', 'whatsappUnique', 'call', 'callUnique', 'telegram', 'telegramUnique', 'conversion'];
+  const KEYS = ['impressions', 'clicks', 'views', 'visitors', 'contacts', 'contactsUnique', 'contactsUnknown', 'whatsapp', 'whatsappUnique', 'call', 'callUnique', 'telegram', 'telegramUnique', 'conversion', 'whatsappUnknown', 'callUnknown', 'telegramUnknown'];
   const xl = (ws: any, n: number) => KEYS.map((_, i) => { const v = ws.getRow(n).getCell(i + 2).value; return v === 'нет данных' ? null : v; });
   const vals = (m: any) => KEYS.map((k) => m[k]);
   const s = (x: any) => (x === null ? '—' : x.toLocaleString('ru-RU'));
-  const shown = (m: any) => [s(m.impressions), s(m.clicks), s(m.views), s(m.visitors), `${s(m.contacts)} / ${s(m.contactsUnique)}`, `${s(m.whatsapp)} / ${s(m.whatsappUnique)}`, `${s(m.call)} / ${s(m.callUnique)}`, `${s(m.telegram)} / ${s(m.telegramUnique)}`, m.conversion === null ? '—' : `${s(m.conversion)}%`];
+  const pair = (t: number, u: number | null, k: number) => `${s(t)} / ${k && u !== null ? '≥ ' : ''}${s(u)}`;
+  const shown = (m: any) => [s(m.impressions), s(m.clicks), s(m.views), s(m.visitors), pair(m.contacts, m.contactsUnique, m.contactsUnknown), pair(m.whatsapp, m.whatsappUnique, m.whatsappUnknown), pair(m.call, m.callUnique, m.callUnknown), pair(m.telegram, m.telegramUnique, m.telegramUnknown), m.conversion === null ? '—' : `${s(m.conversion)}%`];
   async function check(name: string, r: Awaited<ReturnType<typeof screen>>) {
     eq(`${name}: экран = API`, r.tiles, shown(r.json.total));
     eq(`${name}: Excel «Итого» = API`, xl(r.wb.worksheets[0], 2), vals(r.json.total));
@@ -127,8 +128,8 @@ async function main() {
   await check('кабинет А', ca); await check('кабинет Б', cb); await check('админка', adm);
   for (const k of ['impressions', 'clicks', 'views', 'contacts', 'contactsUnique', 'whatsapp', 'call', 'telegram'])
     eq(`админ = А + Б: ${k}`, adm.json.total[k], (ca.json.total[k] ?? 0) + (cb.json.total[k] ?? 0));
-  eq('кабинет А: цифры', vals(ca.json.total), [1, 1, 1, 1, 5, 3, 1, 2, 1, 2, 1, 1, 1, 100]);
-  eq('кабинет Б: цифры', vals(cb.json.total), [1, 0, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 100]);
+  eq('кабинет А: цифры', vals(ca.json.total), [1, 1, 1, 1, 5, 3, 1, 2, 1, 2, 1, 1, 1, 100, 0, 1, 0]);
+  eq('кабинет Б: цифры', vals(cb.json.total), [1, 0, 1, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 100, 0, 0, 0]);
   eq('просмотры кабинета и админки не включают входы владельцев и админа', (await q<any>(`SELECT count(*)::int n FROM listing_events`))[0].n, 11);
   eq('contact_events = новые клики (прежний учёт не расходится)', (await q<any>('SELECT count(*)::int n FROM contact_events'))[0].n, 5);
   eq('ошибок JS нет', errs, []);

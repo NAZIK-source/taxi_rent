@@ -85,8 +85,11 @@ export function contactKeyboard(l: any): InlineKeyboard | undefined {
   let rowItems = 0;
   const tg = l.contact_telegram ? String(l.contact_telegram).replace(/^@/, '') : '';
   const wa = l.contact_phone ? String(l.contact_phone).replace(/\D/g, '') : '';
-  if (/^[A-Za-z0-9_]{5,32}$/.test(tg)) { kb.url('✈️ Telegram', `https://t.me/${tg}`); rowItems++; }
-  if (wa.length >= 10 && wa.length <= 15) { kb.url('💬 WhatsApp', `https://wa.me/${wa}`); rowItems++; }
+  const id = Number(l.id);
+  const tracked = config.channelTrackedLinks && isPublicHttps(config.siteUrl) && Number.isInteger(id) && id > 0;
+  const link = (kind: 'telegram' | 'whatsapp', direct: string) => (tracked ? `${config.siteUrl}/api/go/${id}/${kind}` : direct);
+  if (/^[A-Za-z0-9_]{5,32}$/.test(tg)) { kb.url('✈️ Telegram', link('telegram', `https://t.me/${tg}`)); rowItems++; }
+  if (wa.length >= 10 && wa.length <= 15) { kb.url('💬 WhatsApp', link('whatsapp', `https://wa.me/${wa}`)); rowItems++; }
   if (isPublicHttps(config.siteUrl) && l.slug) {
     if (rowItems) kb.row();
     kb.url('🌐 На сайте', fromChannel(listingUrl(l)));
