@@ -36,13 +36,18 @@ trap 'exit 1' INT TERM HUP
 dc up -d --no-build --no-deps app
 healthy || die "приложение не отвечает"
 bash "$HERE/publish-site.sh"
-curl -fsS --max-time 15 "$SITE/api/special/meta" | grep -q "\"open\":$V" || die "API не видит новое состояние"
+# тело страницы — в переменную, без конвейера (curl | grep -q при pipefail даёт ложные срабатывания из-за SIGPIPE); сбой загрузки = остановка
+fetch() { local b; b="$(curl -fsS --max-time 15 "$1")" || return 1; printf '%s' "$b"; }
+META="$(fetch "$SITE/api/special/meta")" || die "не загрузился /api/special/meta"
+[[ "$META" == *"\"open\":$V"* ]] || die "API не видит новое состояние"
 [ "$(code "$SITE/special/")" = 200 ] || die "/special/ не открывается"
+SPG="$(fetch "$SITE/special/")" || die "не загрузился /special/"
+HOME_PG="$(fetch "$SITE/")" || die "не загрузилась главная"
 if [ "$MODE" = on ]; then
-  curl -fsS "$SITE/special/" | grep -q 'content="noindex' && die "на /special/ остался noindex"
-  curl -fsS "$SITE/" | grep -q 'href="/special/"' || die "нет пункта меню"
+  [[ "$SPG" != *'content="noindex'* ]] || die "на /special/ остался noindex"
+  [[ "$HOME_PG" == *'href="/special/"'* ]] || die "нет пункта меню"
 else
-  curl -fsS "$SITE/special/" | grep -q 'content="noindex' || die "на /special/ нет noindex"
+  [[ "$SPG" == *'content="noindex'* ]] || die "на /special/ нет noindex"
   bash "$HERE/rollback.sh" cache   # чтобы фото закрытого раздела не остались в кэше nginx
 fi
 OK=1

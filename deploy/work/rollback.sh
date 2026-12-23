@@ -4,7 +4,7 @@
 #   sudo bash deploy/work/rollback.sh cache  — очистить кэш фото nginx
 #   sudo bash deploy/work/rollback.sh site   — вернуть предыдущий релиз файлов сайта
 #   sudo bash deploy/work/rollback.sh snapshot — ПЕРЕД обновлением: сохранить текущий образ приложения как taxirent-work-app:prev (+ метка с временем)
-#   sudo bash deploy/work/rollback.sh app    — вернуть приложение на образ :prev (БД не трогает; текущий образ сохраняется как :failed-<время>)
+#   sudo bash deploy/work/rollback.sh app    — (код 3 = заблокировано: в БД есть опубликованная спецтехника) вернуть приложение на образ :prev (БД не трогает; текущий образ сохраняется как :failed-<время>)
 #   Перед миграцией 019: прочитать deploy/work/preflight-019.sql (только чтение: дубликаты открытых жалоб ломают уникальный индекс) и сделать backup.sh + проверку восстановления. 019_down.sql НЕ запускать (стирает данные).
 #   sudo bash deploy/work/rollback.sh stop   — остановить приложение и БД рабочего стека (том с данными сохраняется)
 set -euo pipefail
@@ -35,6 +35,17 @@ case "${1:-}" in
     echo "ID сохранённого образа: $SRC"
     echo "Сохранён образ: $IMG:prev (и $IMG:prev-$TS). Дальше можно обновлять; откат: rollback.sh app";;
   app)  # откат приложения на сохранённый образ. Базу данных НЕ откатываем (миграция 019 совместима со старым кодом; 019_down.sql стирает данные — не запускать)
+    # ЗАЩИТА: старый код не знает о разделах и по номеру объявления отдаёт контакты и фото спецтехники, даже пока раздел закрыт.
+    # Если в БД есть опубликованная спецтехника (или это нельзя проверить) — откат приложения НЕ выполняется, код возврата 3.
+    if [ "${ALLOW_OLD_APP_WITH_SPECIAL:-}" != 1 ]; then
+      SPN="$(dc exec -T db psql -U "${PGUSER_WORK:-taxirent_work}" -d "${PGDB_WORK:-taxirent_work}" -Atc "SELECT CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='listings' AND column_name='section') THEN (SELECT count(*) FROM listings WHERE section='special' AND status IN ('active','rented','paused'))::text ELSE '0' END" 2>/dev/null)" || SPN=""
+      case "$SPN" in
+        0) ;;
+        ''|*[!0-9]*) echo "ОТКАТ ПРИЛОЖЕНИЯ ЗАБЛОКОВАН: не удалось проверить, есть ли в БД опубликованная спецтехника (БД недоступна?). Ничего не изменено."; exit 3;;
+        *) echo "ОТКАТ ПРИЛОЖЕНИЯ ЗАБЛОКОВАН: в БД опубликовано объявлений спецтехники: $SPN. Прежняя версия отдала бы их контакты и фото по номеру. Ничего не изменено."
+           echo "Варианты: исправить вперёд (новый коммит) / снять спецтехнику с публикации в админке и повторить / только осознанно: ALLOW_OLD_APP_WITH_SPECIAL=1 rollback.sh app"; exit 3;;
+      esac
+    fi
     IMG="${APP_IMAGE:-taxirent-work-app}"
     docker image inspect "$IMG:prev" >/dev/null 2>&1 || { echo "Нет образа $IMG:prev — перед обновлением не выполнялся «rollback.sh snapshot». Ничего не изменено"; exit 1; }
     TS="$(date +%Y%m%d-%H%M%S)"

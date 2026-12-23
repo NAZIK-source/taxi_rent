@@ -51,7 +51,12 @@ rollback() {
   echo; echo "!! СБОЙ — АВТООТКАТ"
   G reset --keep -q "$PREV" && echo "код: $(G rev-parse --short HEAD)"
   ln -sfn "$OLDSITE" "$WWW/current.new" && mv -T "$WWW/current.new" "$WWW/current" && echo "сайт: $OLDSITE"
-  if bash "$HERE/rollback.sh" app; then echo "!! Откат выполнен, работает прежняя версия. БД не менялась назад."
+  bash "$HERE/rollback.sh" app; rc=$?
+  if [ "$rc" = 0 ]; then echo "!! Откат выполнен, работает прежняя версия. БД не менялась назад."
+  elif [ "$rc" = 3 ]; then
+    # в БД есть спецтехника: прежний код раскрыл бы её контакты и фото — не запускаем его, а останавливаем приложение
+    dc stop app; bash "$HERE/rollback.sh" cache
+    echo "!! ПРИЛОЖЕНИЕ ОСТАНОВЛЕНО (откат на старую версию запрещён: он раскрыл бы спецтехнику). Сайт отдаёт только статику. Нужно исправление вперёд."
   else echo "!! ОТКАТ ПРИЛОЖЕНИЯ НЕ УДАЛСЯ — проверьте вручную: docker compose … logs app"; fi
   exit 1
 }
@@ -79,9 +84,14 @@ check 200 "скрипт раздела" "$SITE/assets/js/special.js"
 check 404 "закрытый каталог техники" "$SITE/api/special/listings"
 check 401 "кабинет техники без входа" "$SITE/api/web/me/special"
 check 401 "админ-черновики без входа" "$SITE/api/web/admin/special-drafts/1"
-curl -fsS --max-time 15 "$SITE/api/special/meta" | grep -q '"open":false' || die "раздел не закрыт"
-curl -fsS --max-time 15 "$SITE/special/" | grep -q 'content="noindex' || die "на /special/ нет noindex"
-curl -fsS --max-time 15 "$SITE/" | grep -q 'href="/special/"' && die "на главной есть пункт меню закрытого раздела"
+# тело страницы — в переменную, без конвейера (curl | grep -q при pipefail даёт ложные срабатывания из-за SIGPIPE); сбой загрузки = остановка
+fetch() { local b; b="$(curl -fsS --max-time 15 "$1")" || return 1; printf '%s' "$b"; }
+META="$(fetch "$SITE/api/special/meta")" || die "не загрузился /api/special/meta"
+[[ "$META" == *'"open":false'* ]] || die "раздел не закрыт"
+SPG="$(fetch "$SITE/special/")" || die "не загрузился /special/"
+[[ "$SPG" == *'content="noindex'* ]] || die "на /special/ нет noindex"
+HOME_PG="$(fetch "$SITE/")" || die "не загрузилась главная"
+[[ "$HOME_PG" != *'href="/special/"'* ]] || die "на главной есть пункт меню закрытого раздела"
 sleep "${SETTLE:-20}"
 check 200 "health через паузу" "$APP/api/health"
 
