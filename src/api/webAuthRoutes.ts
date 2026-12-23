@@ -1,3 +1,4 @@
+import { sendStats } from './statsRoutes.js';
 import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Bot } from 'grammy';
@@ -229,6 +230,16 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const p = await cookieUser(req);                                        // владелец определяется сервером из сессии; owner_id от клиента не принимается
     if (!p) return reply.code(401).send(UNAUTH);
     return ownListingsPage(p.userId, req.query, '/api/web/me/photos');
+  });
+  app.get('/api/web/me/stats', lim(60, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    return sendStats(req, reply, p.userId, false);
+  });
+  app.get('/api/web/me/stats.xlsx', lim(20, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    return sendStats(req, reply, p.userId, true);
   });
   // ───── профиль ─────
   const webListingsOn = () => !!config.webListingsEnabled && !!photoStorage();

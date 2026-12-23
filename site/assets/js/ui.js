@@ -1,5 +1,6 @@
 // Общие помощники интерфейса. Весь текст из API вставляется через textContent — HTML из данных не исполняется.
-import { photoUrl } from './api.js?v=b41041b152';
+import { photoUrl } from './api.js?v=77e3430444';
+import { watchCard } from './stats.js?v=8fd41c73a8';
 import { BOT_URL } from './config.js?v=2e2cbf29eb';
 
 export function h(tag, attrs = {}, ...kids) {
@@ -70,7 +71,7 @@ export function carCard(l) {
   const badges = conditionBadges(l);
   const acc = badges.filter((b) => b.y), rest = badges.filter((b) => !b.y);
   const ic = (n) => h('i', { class: 'ico ico-' + n, 'aria-hidden': 'true' });
-  return h('a', { class: 'card', href: `/car/?id=${Number(l.id)}`, 'aria-label': title },
+  return watchCard(Number(l.id), h('a', { class: 'card', href: `/car/?id=${Number(l.id)}`, 'aria-label': title },
     h('div', { class: 'card-img' }, photos.length ? photoImg(photos[0], title) : placeholder(),
       acc.length ? h('div', { class: 'tags' }, acc.map((b) => h('span', { class: 'tag' }, b.t))) : null),
     h('div', { class: 'card-body' },
@@ -84,7 +85,7 @@ export function carCard(l) {
         fuelLabel(l.fuel) ? h('span', {}, ic('fuel'), fuelLabel(l.fuel)) : null),
       h('div', { class: 'pills' },
         rest.map((b) => h('span', { class: 'pill' }, b.t)),
-        l.deposit > 0 ? h('span', { class: 'pill' }, 'Залог ' + money(l.deposit)) : null)));
+        l.deposit > 0 ? h('span', { class: 'pill' }, 'Залог ' + money(l.deposit)) : null))));
 }
 
 export const skeletons = (n) => Array.from({ length: n }, () => h('div', { class: 'skel', 'aria-hidden': 'true' }));

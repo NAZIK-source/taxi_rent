@@ -678,3 +678,22 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
 .adm-card:hover { border-color: var(--y-d); background: var(--y-soft); }
 .adm-card strong { font-size: 16px; }
 .adm-card span { font-size: 14px; color: var(--ink-3); }
+
+/* Статистика объявлений: сначала телефон */
+.st-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.st-dates { display: flex; flex-wrap: wrap; gap: 8px; }
+.st-dates[hidden] { display: none; }
+.st-in { min-height: 40px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font: inherit; max-width: 100%; }
+.st-tiles, .st-mini { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.st-tiles > div { border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; }
+.st-tiles dt, .st-mini dt { font-size: 12px; color: var(--ink-3); }
+.st-tiles dd { margin: 0; font-size: 20px; font-weight: 700; }
+.st-mini dd { margin: 0; font-weight: 600; }
+.st-rows { display: grid; gap: 10px; }
+.st-row { border: 1px solid var(--line); border-radius: var(--r); padding: 12px; display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.st-note { color: var(--ink-3); font-size: 13px; margin: 8px 0; }
+.st-days { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; font-size: 13px; }
+.st-days li { display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; }
+.st-track { background: var(--surf-2); border-radius: 4px; height: 8px; overflow: hidden; }
+.st-bar-v { display: block; height: 100%; background: var(--y); }
+@media (min-width: 700px) { .st-tiles { grid-template-columns: repeat(3, 1fr); } .st-mini { grid-template-columns: repeat(5, 1fr); } }

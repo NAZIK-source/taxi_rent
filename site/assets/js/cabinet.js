@@ -1,9 +1,10 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
-import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=e9b7a13789';
-import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=e7e2d617fb';
-import { levelPanel } from './level.js?v=298a094bb9';
-import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=d30f3f4358';
+import { mountStats } from './statsView.js?v=1fde591d99';
+import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=616ff0052b';
+import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=e0b3ef2977';
+import { levelPanel } from './level.js?v=f02b59aaf3';
+import { botButton, h, initChrome, mainPrice, money, placeholder, toast } from './ui.js?v=4933c79bf1';
 
 initChrome();
 const root = document.getElementById('account');
@@ -260,13 +261,30 @@ function listView() {
 let shell = null;
 function ensureShell() {
   if (shell && root.contains(shell.prof)) return shell;
-  shell = { prof: h('div', { id: 'cab-prof' }), blocks: h('section', { 'aria-label': 'Скрытые арендодатели', id: 'cab-blocks', hidden: true }), list: h('section', { 'aria-label': 'Мои объявления', id: 'cab-list' }) };
+  shell = { prof: h('div', { id: 'cab-prof' }), blocks: h('section', { 'aria-label': 'Скрытые арендодатели', id: 'cab-blocks', hidden: true }), list: h('section', { 'aria-label': 'Мои объявления', id: 'cab-list' }), stats: statsSection() };
   const foot = h('section', { class: 'acc-foot', 'aria-label': 'Данные и аккаунт' },
     h('a', { href: '/privacy/' }, 'Конфиденциальность'), h('a', { href: '/terms/' }, 'Правила сервиса'),
     h('button', { class: 'linkbtn', type: 'button', onclick: deleteDialog }, 'Удалить аккаунт'));
-  root.replaceChildren(h('h1', {}, 'Личный кабинет'), shell.prof, shell.list, shell.blocks, foot);
+  root.replaceChildren(h('h1', {}, 'Личный кабинет'), shell.prof, shell.stats, shell.list, shell.blocks, foot);
   loadBlocks();
   return shell;
+}
+/** Статистика раскрывается по кнопке: без клика запросов нет. */
+function statsSection() {
+  const box = h('div', { hidden: true });
+  let mounted = false;
+  const toggle = h('button', { class: 'btn btn-line btn-sm', type: 'button', 'aria-expanded': 'false', onclick: () => {
+    box.hidden = !box.hidden; toggle.setAttribute('aria-expanded', String(!box.hidden));
+    if (!mounted) { mounted = true; mountStats(box, { base: '/api/web/me/stats', load: statsFetch }); }
+  } }, 'Показать статистику');
+  return h('section', { 'aria-label': 'Статистика', id: 'cab-stats' }, h('h2', {}, 'Статистика'), toggle, box);
+}
+async function statsFetch(url) {
+  const get = () => fetch(url, { headers: HDR, credentials: 'same-origin', cache: 'no-store' });
+  let r = await get();
+  if (r.status === 401 && await refreshOnce()) r = await get();
+  if (r.status === 401) checkSession(true);
+  return r;
 }
 /** Скрытые арендодатели: список с кнопкой «Показать снова» (имя — публичное, как в объявлениях). */
 async function loadBlocks() {

@@ -6,6 +6,7 @@ const ITEMS = [
   { href: '/admin/landlords/', text: 'Арендодатели' },
   { href: '/cars/', text: 'Объявления' },
   { href: '/admin/moderation/', text: 'Модерация' },
+  { href: '/admin/stats/', text: 'Статистика' },
   { href: '/account/', text: 'Личный кабинет' },
 ];
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };

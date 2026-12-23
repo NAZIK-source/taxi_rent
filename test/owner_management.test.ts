@@ -204,7 +204,7 @@ test('канал: rented/paused — нет контактов и телефон�
   const post0 = (await q('SELECT message_id FROM channel_posts WHERE listing_id=$1', [id]))[0].message_id;
   const first = ac.find((c) => c.method === 'sendMessage')!.args[2];
   assert.match(String(ac.find((c) => c.method === 'sendMessage')!.args[1]), /📞 \+77015550001/, 'у active телефон показан (флаг включён)');
-  assert.deepEqual(kbData(first.reply_markup).map((u: string) => u.replace(/^https:\/\/(t\.me|wa\.me)\/.*/, '$1')), ['t.me', 'wa.me', `https://taxirent.test/car/?id=${id}`]);
+  assert.deepEqual(kbData(first.reply_markup).map((u: string) => u.replace(/^https:\/\/(t\.me|wa\.me)\/.*/, '$1')), ['t.me', 'wa.me', `https://taxirent.test/car/?id=${id}&src=tg`]);
 
   for (const st of ['rented', 'paused'] as const) {
     ac.length = 0;
@@ -218,8 +218,9 @@ test('канал: rented/paused — нет контактов и телефон�
     assert.doesNotMatch(body, /7701555|rio_owner|wa\.me|t\.me|📞/);
     assert.match(String(ed[0].args[2]?.caption ?? ed[0].args[2]), st === 'rented' ? /Автомобиль сейчас сдан/ : /приостановлено владельцем/);
     const kb = ed[0].args.at(-1).reply_markup;
-    assert.deepEqual(kbData(kb), ['https://taxirent.test/cars/', `https://taxirent.test/car/?id=${id}`]);
+    assert.deepEqual(kbData(kb), ['https://taxirent.test/cars/?src=tg', `https://taxirent.test/car/?id=${id}&src=tg`]);
     assert.deepEqual((kb.inline_keyboard as any[]).flat().map((b: any) => b.text), ['🚕 Найти свободное авто', '🌐 На сайте']);
+    assert.ok((kb.inline_keyboard as any[]).flat().every((b: any) => b.url.endsWith('src=tg')), 'ссылки из канала несут метку');
     assert.equal((await q('SELECT message_id FROM channel_posts WHERE listing_id=$1', [id]))[0].message_id, post0);
   }
   ac.length = 0;
@@ -228,7 +229,7 @@ test('канал: rented/paused — нет контактов и телефон�
   const back = ac.filter((c) => c.method.startsWith('edit'))[0];
   assert.equal(back.args[1], post0);
   assert.match(JSON.stringify(back.args), /7701555/, 'телефон вернулся');
-  assert.deepEqual(kbData(back.args.at(-1).reply_markup).map((u: string) => u.replace(/^https:\/\/(t\.me|wa\.me)\/.*/, '$1')), ['t.me', 'wa.me', `https://taxirent.test/car/?id=${id}`]);
+  assert.deepEqual(kbData(back.args.at(-1).reply_markup).map((u: string) => u.replace(/^https:\/\/(t\.me|wa\.me)\/.*/, '$1')), ['t.me', 'wa.me', `https://taxirent.test/car/?id=${id}&src=tg`]);
   assert.equal(sends(), 0);
   assert.equal((await q('SELECT count(*)::int n FROM channel_posts WHERE listing_id=$1', [id]))[0].n, 1);
 });
