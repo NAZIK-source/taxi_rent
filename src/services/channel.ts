@@ -21,6 +21,9 @@ export function listingUrl(l: any): string {
   return `${config.siteUrl}/car/?id=${Number(l.id)}`;
 }
 
+/** Ссылки на сайт из постов канала несут метку источника; ответы бота её не получают. */
+const fromChannel = (url: string) => `${url}${url.includes('?') ? '&' : '?'}src=tg`;
+
 /** Лимит Telegram на подпись к фото — 1024. По умолчанию оставляем запас под префиксы («Предпросмотр», «На модерацию»). */
 export const CAPTION_MAX = 990;
 
@@ -75,8 +78,8 @@ export function contactKeyboard(l: any): InlineKeyboard | undefined {
   if (INACTIVE_PUBLIC.includes(l.status)) {
     // Занято/на паузе: контакты владельца не показываем, ведём в каталог и на карточку.
     if (!isPublicHttps(config.siteUrl)) return undefined;
-    kb.url('🚕 Найти свободное авто', `${config.siteUrl}/cars/`);
-    if (Number.isInteger(Number(l.id)) && Number(l.id) > 0) kb.row().url('🌐 На сайте', listingUrl(l));
+    kb.url('🚕 Найти свободное авто', fromChannel(`${config.siteUrl}/cars/`));
+    if (Number.isInteger(Number(l.id)) && Number(l.id) > 0) kb.row().url('🌐 На сайте', fromChannel(listingUrl(l)));
     return kb;
   }
   let rowItems = 0;
@@ -86,7 +89,7 @@ export function contactKeyboard(l: any): InlineKeyboard | undefined {
   if (wa.length >= 10 && wa.length <= 15) { kb.url('💬 WhatsApp', `https://wa.me/${wa}`); rowItems++; }
   if (isPublicHttps(config.siteUrl) && l.slug) {
     if (rowItems) kb.row();
-    kb.url('🌐 На сайте', listingUrl(l));
+    kb.url('🌐 На сайте', fromChannel(listingUrl(l)));
     rowItems++;
   }
   return rowItems ? kb : undefined;
