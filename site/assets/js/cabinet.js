@@ -1,5 +1,6 @@
 // Личный кабинет: профиль и управление своими объявлениями. Токены недоступны этому коду (HttpOnly-cookie);
 // владелец определяется сервером из сессии, любой текст из API вставляется через textContent (см. h()).
+import { mountSpecial } from './cabinet-special.js?v=8d8a8a1df4';
 import { mountStats } from './statsView.js?v=1fde591d99';
 import { auth, authedGet, checkSession, logout, onAuth, openLinkDialog, openLogin, refreshOnce } from './auth.js?v=616ff0052b';
 import { avatarEl, avatarImg, AvatarPickError, prepareAvatar } from './avatar.js?v=e0b3ef2977';
@@ -261,12 +262,13 @@ function listView() {
 let shell = null;
 function ensureShell() {
   if (shell && root.contains(shell.prof)) return shell;
-  shell = { prof: h('div', { id: 'cab-prof' }), blocks: h('section', { 'aria-label': 'Скрытые арендодатели', id: 'cab-blocks', hidden: true }), list: h('section', { 'aria-label': 'Мои объявления', id: 'cab-list' }), stats: statsSection() };
+  shell = { special: h('section', { 'aria-label': 'Спецтехника', id: 'cab-special', hidden: true }), prof: h('div', { id: 'cab-prof' }), blocks: h('section', { 'aria-label': 'Скрытые арендодатели', id: 'cab-blocks', hidden: true }), list: h('section', { 'aria-label': 'Мои объявления', id: 'cab-list' }), stats: statsSection() };
   const foot = h('section', { class: 'acc-foot', 'aria-label': 'Данные и аккаунт' },
     h('a', { href: '/privacy/' }, 'Конфиденциальность'), h('a', { href: '/terms/' }, 'Правила сервиса'),
     h('button', { class: 'linkbtn', type: 'button', onclick: deleteDialog }, 'Удалить аккаунт'));
-  root.replaceChildren(h('h1', {}, 'Личный кабинет'), shell.prof, shell.stats, shell.list, shell.blocks, foot);
+  root.replaceChildren(h('h1', {}, 'Личный кабинет'), shell.prof, shell.stats, shell.list, shell.special, shell.blocks, foot);
   loadBlocks();
+  mountSpecial(shell.special);
   return shell;
 }
 /** Статистика раскрывается по кнопке: без клика запросов нет. */

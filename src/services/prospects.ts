@@ -115,7 +115,7 @@ export async function getProspect(id: number) {
        FROM landlord_prospects p LEFT JOIN cities c ON c.id = p.city_id WHERE p.id=$1`, [id]))[0];
   if (!p) return null;
   const cars = await q<any>(
-    `SELECT l.id, l.title, l.status::text AS status, l.price_day, l.price_week, l.price_month,
+    `SELECT l.id, l.title, l.section, l.status::text AS status, l.price_day, l.price_week, l.price_month,
             (SELECT count(*)::int FROM photos ph WHERE ph.listing_id = l.id) AS photos
        FROM listings l WHERE l.prospect_id=$1 ORDER BY l.id`, [id]);
   return { ...p, id: Number(p.id), cars: cars.map((c) => ({ ...c, id: Number(c.id) })), candidates: p.status === 'active' ? await accountsByPhone(phoneKey(p.phone)) : [] };

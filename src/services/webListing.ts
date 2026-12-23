@@ -5,7 +5,7 @@ import { photoStorage } from './photoStorage.js';
 import { photoLimit, PhotoLimitError } from './photoLimit.js';
 import { contactPhoneOf, registrationPending, samePhone } from './registration.js';
 import { createCarListingEx, TAXI_APPS, UserBlockedError, NewCarListing, type CreateOptions } from './listings.js';
-import { createSpecialListing, updateSpecialListing } from './specialListings.js';
+import { createPreparedSpecial, createSpecialListing, updateSpecialListing } from './specialListings.js';
 import { attachStaged, DRAFT_ID_RE, removeWritten, StagingError } from './photoStaging.js';
 import { isDefiniteDbFailure } from './photoMirror.js';
 import type { Tx } from '../db.js';
@@ -80,7 +80,8 @@ const SpecialBody = z.object({
   specs: z.record(z.string(), z.union([z.number(), z.string()])).optional(),
   description: z.string().optional(), terms: z.string().optional(),
   photo_ids: z.array(int.positive()).max(10),
-  contact_phone: z.string().min(5).max(40),
+  keep_ids: z.array(int.positive()).max(10).optional(),           // правка: какие прежние фото оставить и в каком порядке
+  contact_phone: z.string().min(5).max(40).optional(),            // у черновика администратора телефона нет в форме
 }).strict();
 type SpecialBodyT = z.infer<typeof SpecialBody>;
 const specialInput = (b: SpecialBodyT, phone: string) => ({
@@ -96,9 +97,10 @@ function parseSpecial(raw: unknown): SpecialBodyT {
 export async function createWebSpecialListing(userId: number, raw: unknown): Promise<WebListingResult> {
   if (!config.webListingsEnabled || !photoStorage()) throw new WebListingError('disabled', 'Создание объявлений через сайт сейчас недоступно');
   const b = parseSpecial(raw);
+  if (!b.contact_phone) throw new WebListingError('invalid', 'Проверьте поля объявления', 'contact_phone');
   if (b.photo_ids.length < WEB_MIN_PHOTOS) throw new WebListingError('photos_required', 'Добавьте хотя бы одну фотографию', 'photo_ids');
   if (b.photo_ids.length > photoLimit({ ownerId: userId })) throw new WebListingError('invalid', `Не более ${photoLimit()} фотографий`, 'photo_ids');
-  return persistWebListing(userId, b, (phone, opts) => createSpecialListing(userId, specialInput(b, phone), opts));
+  return persistWebListing(userId, { ...b, contact_phone: b.contact_phone }, (phone, opts) => createSpecialListing(userId, specialInput(b, phone), opts));
 }
 
 /** Правка полей и добавление новых фото (photo_ids — только новые загрузки). Удаление и порядок фото — вместе с формой на этапе 4. */
@@ -106,17 +108,14 @@ export async function editWebSpecialListing(userId: number, listingId: number, r
   if (!config.webListingsEnabled || !photoStorage()) throw new WebListingError('disabled', 'Редактирование сейчас недоступно');
   const b = parseSpecial(raw);
   const phone = await contactPhoneOf(userId);
-  if (!phone || !samePhone(b.contact_phone, phone)) throw new WebListingError('phone_mismatch', 'Контактный номер изменился. Проверьте номер и подтвердите его');
+  if (!phone || !b.contact_phone || !samePhone(b.contact_phone, phone)) throw new WebListingError('phone_mismatch', 'Контактный номер изменился. Проверьте номер и подтвердите его');
   const written: string[] = [];
   let attached = false;
   try {
     return await updateSpecialListing(listingId, userId, specialInput(b, phone), async (tx) => {
-      if (!b.photo_ids.length) return;
-      const have = Number((await tx.query('SELECT count(*)::int AS n FROM photos WHERE listing_id=$1', [listingId])).rows[0].n);
-      if (have + b.photo_ids.length > photoLimit({ ownerId: userId })) throw new WebListingError('invalid', `Не более ${photoLimit()} фотографий`, 'photo_ids');
-      await attachStaged(tx, userId, b.draft_id, listingId, b.photo_ids, written);
+      await addSpecialPhotos(tx, userId, b, listingId, written);
       attached = true;
-    });
+    }, { keep: b.keep_ids });
   } catch (e) {
     if (!attached || isDefiniteDbFailure(e)) await removeWritten(written);
     if (e instanceof ZodError) { const i = e.issues[0]; throw new WebListingError('invalid', i?.message || 'Проверьте поля объявления', String(i?.path?.[0] ?? '')); }
@@ -174,6 +173,40 @@ async function persistWebListing(userId: number, b: { draft_id: string; contact_
       throw new WebListingError('photos_gone', 'Фотографии устарели или уже использованы. Загрузите их заново', 'photo_ids');
     }
     if (e instanceof Error && e.message === 'Неизвестный город') throw new WebListingError('invalid', 'Неизвестный город', 'city');
+    throw e;
+  }
+}
+
+/** Новые фото в конец; после этого у объявления должно остаться от 1 до лимита. */
+async function addSpecialPhotos(tx: Tx, userId: number, b: { draft_id: string; photo_ids: number[] }, listingId: number, written: string[]) {
+  const have = Number((await tx.query('SELECT count(*)::int AS n FROM photos WHERE listing_id=$1', [listingId])).rows[0].n);
+  if (have + b.photo_ids.length > photoLimit()) throw new WebListingError('invalid', `Не более ${photoLimit()} фотографий`, 'photo_ids');
+  if (have + b.photo_ids.length < WEB_MIN_PHOTOS) throw new WebListingError('photos_required', 'Добавьте хотя бы одну фотографию', 'photo_ids');
+  if (b.photo_ids.length) await attachStaged(tx, userId, b.draft_id, listingId, b.photo_ids, written);
+}
+
+/** Администратор: создать (target) или изменить (listingId) черновик спецтехники за арендодателя. */
+export async function saveAdminSpecial(adminId: number, to: { ownerId: number } | { prospectId: number } | { listingId: number }, raw: unknown): Promise<{ id: number; created: boolean } | null> {
+  if (!photoStorage()) throw new WebListingError('disabled', 'Хранилище фото не настроено');
+  const b = parseSpecial(raw);
+  const input = specialInput(b, '');
+  delete input.contactPhone;
+  const written: string[] = [];
+  let attached = false;
+  const attach = async (tx: Tx, id: number) => { await addSpecialPhotos(tx, adminId, b, id, written); attached = true; };
+  try {
+    if ('listingId' in to) {
+      const ok = await updateSpecialListing(to.listingId, null, input, (tx) => attach(tx, to.listingId), { keep: b.keep_ids, adminId });
+      return ok ? { id: to.listingId, created: false } : null;
+    }
+    return await createPreparedSpecial(adminId, to, input, `adm:${b.draft_id}`, attach);
+  } catch (e) {
+    if (!attached || isDefiniteDbFailure(e)) await removeWritten(written);
+    if (e instanceof WebListingError) throw e;
+    if (e instanceof ZodError) { const i = e.issues[0]; throw new WebListingError('invalid', i?.message || 'Проверьте поля объявления', String(i?.path?.[0] ?? '')); }
+    if (e instanceof UserBlockedError) throw new WebListingError('blocked', 'Аккаунт заблокирован');
+    if (e instanceof StagingError) throw new WebListingError('photos_gone', 'Фотографии устарели или уже использованы. Загрузите их заново', 'photo_ids');
+    if (e instanceof Error && /^(Неизвестный город|Арендодатель не найден|В эту карточку)/.test(e.message)) throw new WebListingError('invalid', e.message);
     throw e;
   }
 }

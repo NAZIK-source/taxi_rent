@@ -30,7 +30,7 @@ import { ContactError, contactPhoneOf, NotPendingError, PhoneFromBotError, regis
 import { maskEmail } from '../services/emailLogin.js';
 import { hasPassword } from '../services/password.js';
 import { createWebListing, createWebSpecialListing, editWebSpecialListing, WebListingError, WEB_MIN_PHOTOS } from '../services/webListing.js';
-import { listOwnSpecial, PRICE_UNITS, SPECIAL_CATEGORIES } from '../services/specialListings.js';
+import { getSpecialForm, listOwnSpecial, PRICE_UNITS, SPECIAL_CATEGORIES } from '../services/specialListings.js';
 import { acquireUploadSlot, deleteStaged, DRAFT_ID_RE, listDraftPhotos, readStagedThumb, StagingError, uploadStaged, type StagedPhoto } from '../services/photoStaging.js';
 import { photoStorage } from '../services/photoStorage.js';
 import { photoLimit } from '../services/photoLimit.js';
@@ -533,6 +533,13 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
     const p = await cookieUser(req);
     if (!p) return reply.code(401).send(UNAUTH);
     return { categories: SPECIAL_CATEGORIES, units: PRICE_UNITS, items: await listOwnSpecial(p.userId) };
+  });
+  app.get('/api/web/me/special/:id', lim(60, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    const id = idOf(req);
+    const l = id ? await getSpecialForm(id, p.userId) : null;
+    return l ? { listing: l } : reply.code(404).send({ error: 'not_found' });
   });
   const saveSpecial = async (req: any, reply: any, id: number | null) => {
     if (!csrfOk(req)) return forbidden(reply);

@@ -282,3 +282,34 @@ test('спецтехника: размещение и правка через с
   const other = await emailUser('+7 700 555 55 55');
   assert.equal((await other.br.call('PUT', `/api/web/me/special/${id}`, { payload: payload(uuid(903), [], { contact_phone: '+7 700 555 55 55' }) })).statusCode, 404);
 });
+
+test('спецтехника: черновик админа → подтверждение арендодателем → модерация → каталог; закрытый раздел виден только админу', async () => {
+  const u = await emailUser(); const a = await emailUser('+7 700 999 99 99'); const anon = new Browser();
+  await q(`UPDATE users SET role='admin' WHERE id=$1`, [a.uid]);
+  const payload = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, accept_terms: true, category: 'excavator', make: 'JCB', model: '3CX', year: 2019, city: 'almaty',
+    price_shift: 90000, specs: { bucketM3: 1 }, photo_ids: ids, ...o });
+  const d = uuid(911);
+  const c = await a.br.call('POST', `/api/web/admin/users/${u.uid}/special`, { payload: payload(d, await stage(a, d, 2)) });
+  assert.equal(c.statusCode, 201, c.body);
+  const id = c.json().id;
+  assert.equal((await u.br.call('POST', `/api/web/admin/users/${u.uid}/special`, { payload: payload(uuid(912), []) })).statusCode, 403);
+  const form = (await a.br.call('GET', `/api/web/admin/special-drafts/${id}`)).json().listing;
+  const up = await a.br.call('PUT', `/api/web/admin/special-drafts/${id}`, { payload: payload(uuid(913), [], { keep_ids: [form.photo_ids[1]], price_shift: 95000 }) });
+  assert.equal(up.statusCode, 200, up.body);
+  const own = (await u.br.call('GET', '/api/web/me/special')).json().items[0];
+  assert.deepEqual([own.status, own.price_shift, own.photo_ids], ['draft', 95000, [form.photo_ids[1]]]);
+  const s = await u.br.call('POST', `/api/web/me/listings/${id}/submit`, { payload: { version: own.version, accept_terms: true } });
+  assert.equal(s.statusCode, 200, s.body);
+  await approveListing(id, a.uid);
+  assert.equal((await anon.call('GET', '/api/special/listings')).statusCode, 404);
+  assert.equal((await anon.call('GET', `/api/special/listings/${id}`)).statusCode, 404);
+  assert.equal((await u.br.call('GET', '/api/special/listings')).statusCode, 404);
+  assert.equal((await anon.call('GET', `/api/special/admin-photos/${form.photo_ids[1]}`)).statusCode, 404);
+  const prev = await a.br.call('GET', '/api/special/listings?category=excavator&unit=shift&priceMax=100000&spec_bucketM3=1&q=jcb');
+  assert.equal(prev.statusCode, 200, prev.body);
+  assert.equal(prev.json().total, 1);
+  assert.doesNotMatch(prev.body, /7001234567|contact_phone|owner_id/);
+  assert.equal((await a.br.call('GET', '/api/special/listings?unit=hour')).json().total, 0);
+  config.specialPublic = true;
+  try { assert.equal((await anon.call('GET', `/api/special/listings/${id}`)).statusCode, 200); } finally { config.specialPublic = false; }
+});

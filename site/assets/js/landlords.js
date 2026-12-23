@@ -66,7 +66,7 @@ $('find').addEventListener('submit', (e) => {
     for (const a of r.data.accounts) {
       const c = el('div', 'll-card');
       c.append(el('strong', '', a.name || 'Аккаунт №' + a.user_id), el('span', 'll-meta', a.blocked ? 'заблокирован' : a.phone_verified ? 'номер подтверждён через Telegram' : 'номер введён вручную, не подтверждён'));
-      if (!a.blocked) { const acts = el('div', 'll-acts'); acts.append(button('Подготовить объявление', () => openCar({ ownerId: a.user_id, ownerName: a.name || '№' + a.user_id }))); c.append(acts); }
+      if (!a.blocked) { const acts = el('div', 'll-acts'); acts.append(button('Подготовить объявление', () => openCar({ ownerId: a.user_id, ownerName: a.name || '№' + a.user_id })), specialLink('owner-' + a.user_id)); c.append(acts); }
       out.append(c);
     }
     for (const p of r.data.prospects) {
@@ -100,12 +100,13 @@ async function openProspect(id) {
   head.append(el('strong', '', p.name), el('div', '', `${p.kind === 'company' ? 'Компания' : 'Частное лицо'} · ${p.phone}`),
     el('span', 'll-meta', `${{ active: 'Ожидает регистрации', linked: 'Подключён', archived: 'В архиве' }[p.status]} · согласие: ${p.consent_note}`));
   d.append(head);
-  d.append(el('h2', '', `Авто (${p.cars.length})`));
+  d.append(el('h2', '', `Объявления (${p.cars.length})`));
   for (const c of p.cars) {
     const box = el('div', 'll-card');
     box.append(el('strong', '', c.title || 'Авто №' + c.id), el('span', 'll-meta', `${STATUS[c.status] || c.status} · фото: ${c.photos}`));
     if (c.status === 'draft' && p.status === 'active') {
       const acts = el('div', 'll-acts');
+      if (c.section === 'special') { const a = el('a', 'btn btn-line btn-sm', 'Изменить'); a.href = '/special/place/?draft=' + c.id; acts.append(a); }
       acts.append(button('Удалить черновик', () => {
         const yes = button('Да, удалить', () => run(async () => { const x = await api('/draft-listings/' + c.id, send('DELETE')); note(x.ok ? '' : why(x)); await openProspect(id); }));
         acts.replaceChildren(yes, button('Нет', () => run(() => openProspect(id))));
@@ -116,7 +117,7 @@ async function openProspect(id) {
   }
   if (p.status === 'active') {
     const acts = el('div', 'll-acts');
-    acts.append(button('Добавить авто', () => openCar({ prospect: p }), 'btn btn-y btn-sm'));
+    acts.append(button('Добавить авто', () => openCar({ prospect: p }), 'btn btn-y btn-sm'), specialLink('prospect-' + p.id));
     if (!p.cars.length) acts.append(button('В архив', () => run(async () => { const x = await api('/prospects/' + id + '/archive', send('POST', {})); note(x.ok ? 'Карточка в архиве.' : why(x)); await loadHome(); })));
     d.append(acts);
     d.append(el('h2', '', 'Передача арендодателю'));
@@ -137,6 +138,8 @@ async function openProspect(id) {
     }
   }
 }
+
+const specialLink = (target) => { const a = el('a', 'btn btn-line btn-sm', 'Добавить спецтехнику'); a.href = '/special/place/?for=' + target; return a; };
 
 // ---------- форма авто ----------
 const APPS_RESET = () => $('c-apps').querySelectorAll('input').forEach((i) => { i.checked = false; });

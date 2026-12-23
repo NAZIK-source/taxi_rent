@@ -1,3 +1,5 @@
+import { saveAdminSpecial, WebListingError } from '../services/webListing.js';
+import { getSpecialForm } from '../services/specialListings.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { preHandlerHookHandler } from 'fastify';
 import { z } from 'zod';
@@ -89,6 +91,22 @@ export function registerProspectAdminRoutes(admin: FastifyInstance, ADMIN: { pre
   admin.patch(`${base}/draft-listings/:id`, { ...ADMIN, bodyLimit: 16 * 1024 }, async (req, reply) => {
     try { return await editWebListing(adminId(req), idOf(req), req.body, { admin: true }); } catch (e) { return fail(reply, e); }
   });
+  // Спецтехника за арендодателя: тот же черновик → подтверждение арендодателем → модерация
+  const special = async (req: FastifyRequest, reply: FastifyReply, to: Parameters<typeof saveAdminSpecial>[1]) => {
+    try {
+      const r = await saveAdminSpecial(adminId(req), to, req.body);
+      return r ? reply.code(r.created ? 201 : 200).send(r) : reply.code(404).send({ error: 'notfound' });
+    } catch (e) {
+      if (e instanceof WebListingError) return reply.code(HTTP[e.code] ?? 422).send({ error: e.code, message: e.message, field: e.field });
+      return fail(reply, e);
+    }
+  };
+  admin.post(`${base}/prospects/:id/special`, { ...ADMIN, bodyLimit: 16 * 1024 }, (req, reply) => special(req, reply, { prospectId: idOf(req) }));
+  admin.post(`${base}/users/:id/special`, { ...ADMIN, bodyLimit: 16 * 1024 }, (req, reply) => special(req, reply, { ownerId: idOf(req) }));
+  admin.get(`${base}/special-drafts/:id`, ADMIN, async (req, reply) => {
+    const l = await getSpecialForm(idOf(req), null); return l ? { listing: l } : reply.code(404).send({ error: 'notfound' });
+  });
+  admin.put(`${base}/special-drafts/:id`, { ...ADMIN, bodyLimit: 16 * 1024 }, (req, reply) => special(req, reply, { listingId: idOf(req) }));
   admin.delete(`${base}/draft-listings/:id`, ADMIN, async (req, reply) => {
     try { return await deletePreparedDraft(adminId(req), idOf(req)); } catch (e) { return fail(reply, e); }
   });

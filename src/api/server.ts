@@ -25,6 +25,7 @@ import { whatsappWebhook } from './whatsappWebhook.js';
 import { whatsappAdminRoutes } from './whatsappAdminRoutes.js';
 import { prospectWebRoutes } from './prospectRoutes.js';
 import { automodWebRoutes } from './automodRoutes.js';
+import { specialRoutes } from './specialRoutes.js';
 import { isOwnerHidden } from '../services/userBlocks.js';
 import { registerWebAuthRoutes } from './webAuthRoutes.js';
 import { registerProspectAdminRoutes } from './prospectRoutes.js';
@@ -249,6 +250,7 @@ export function buildServer(bot?: Bot) {
   if (config.whatsappDataKey) app.register(whatsappAdminRoutes);
   app.register(prospectWebRoutes);
   app.register(automodWebRoutes, { bot });
+  app.register(specialRoutes, { bot });
   app.register(statsAdminRoutes);
 
   // ---------- админ (без CORS; Bearer-токен конкретного администратора) ----------
