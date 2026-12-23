@@ -1,4 +1,4 @@
-import { mountStats } from './statsView.js?v=594c5d9b3c';
+import { mountStats } from './statsView.js?v=0ee0b6c3f4';
 const HDR = { 'X-Requested-With': 'taxirent-web', 'X-TaxiRent-Client': 'web' };
 async function load(url) {
   let r = await fetch(url, { headers: HDR, credentials: 'same-origin', cache: 'no-store' });

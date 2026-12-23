@@ -31,6 +31,7 @@ const BASE = `
      WHERE ($1::date IS NULL OR e.day >= $1::date) AND e.day <= $2::date AND ($3::text IS NULL OR e.section = $3) AND ($4::bigint IS NULL OR l.owner_id = $4)
   ), conv AS (SELECT DISTINCT listing_id, visitor_hash FROM ev WHERE type = 'contact' AND source IS NOT NULL)`;
 const METRICS = `
+  coalesce(bool_or(e.type = 'view' AND e.visitor_hash IS NULL), false) AS forgotten,
   count(*) FILTER (WHERE e.type='impression')::int AS impressions,
   count(*) FILTER (WHERE e.type='click')::int AS clicks,
   count(*) FILTER (WHERE e.type='view')::int AS views,
@@ -49,19 +50,28 @@ const METRICS = `
 const CONV_JOIN = 'LEFT JOIN conv c ON c.listing_id = e.listing_id AND c.visitor_hash = e.visitor_hash';
 
 export type Metrics = {
-  impressions: number | null; clicks: number | null; views: number; visitors: number; contacts: number; contactsUnique: number | null; contactsUnknown: number;
+  impressions: number | null; clicks: number | null; views: number; visitors: number | null; contacts: number; contactsUnique: number | null; contactsUnknown: number;
   whatsapp: number; whatsappUnique: number | null; call: number; callUnique: number | null; telegram: number; telegramUnique: number | null; conversion: number | null;
 };
+const ru = (d: string) => d.split('-').reverse().join('.');
+/** Пояснения к отчёту: одинаковы в кабинете, админке и Excel. */
+export function notesOf(methodSince: string | null, longPeriod: boolean, forgotten: boolean): string[] {
+  return [
+    methodSince ? `С ${ru(methodSince)} изменён подсчёт просмотров: раньше — один раз в сутки на посетителя (в истории сохранены только последние дни до этой даты), с этой даты — каждое открытие с паузой от 10 секунд.` : null,
+    longPeriod ? 'Посетитель определяется по IP-адресу и браузеру: за длительный период один человек может учитываться несколько раз.' : null,
+    forgotten ? 'Идентификаторы посетителей хранятся 12 месяцев: для периодов с более старыми данными уникальные посетители и конверсия не рассчитываются.' : null,
+  ].filter((x): x is string => !!x);
+}
 /** tracked=false: период целиком до начала сбора показов. */
 function shape(r: any, tracked: boolean): Metrics {
   const allUnknown = r.contacts > 0 && r.contacts_unknown === r.contacts;
   const u = (total: number, unique: number) => (total > 0 && (allUnknown) ? null : unique);
   return {
     impressions: tracked ? r.impressions : null, clicks: tracked ? r.clicks : null,
-    views: r.views, visitors: r.visitors, contacts: r.contacts, contactsUnique: u(r.contacts, r.contacts_unique), contactsUnknown: r.contacts_unknown,
+    views: r.views, visitors: r.forgotten ? null : r.visitors, contacts: r.contacts, contactsUnique: u(r.contacts, r.contacts_unique), contactsUnknown: r.contacts_unknown,
     whatsapp: r.whatsapp, whatsappUnique: u(r.whatsapp, r.whatsapp_unique), call: r.call, callUnique: u(r.call, r.call_unique),
     telegram: r.telegram, telegramUnique: u(r.telegram, r.telegram_unique),
-    conversion: r.conv_base ? Math.round((r.conv_hit / r.conv_base) * 1000) / 10 : null,
+    conversion: !r.forgotten && r.conv_base ? Math.round((r.conv_hit / r.conv_base) * 1000) / 10 : null,
   };
 }
 
@@ -76,8 +86,10 @@ const GROUP_SQL: Record<(typeof GROUPS)[number], { key: string; label: string; j
 };
 
 export async function getStats(p: StatsParams, ownerId: number | null) {
-  const meta = (await q<{ today: string; since: string | null }>(
-    `SELECT ((now() AT TIME ZONE 'Asia/Almaty')::date)::text AS today, (SELECT min(day)::text FROM listing_events WHERE source IS NOT NULL) AS since`))[0];
+  const meta = (await q<{ today: string; since: string | null; method: string | null }>(
+    `SELECT ((now() AT TIME ZONE 'Asia/Almaty')::date)::text AS today,
+            (SELECT min(day)::text FROM listing_events WHERE source IS NOT NULL) AS since,
+            (SELECT ((applied_at AT TIME ZONE 'Asia/Almaty')::date)::text FROM schema_migrations WHERE name = '023_listing_events.sql') AS method`))[0];
   const { from, to } = rangeOf(p, meta.today);
   const tracked = !!meta.since && to >= meta.since;
   const args = [from, to, p.section ?? null, ownerId];
@@ -97,11 +109,12 @@ export async function getStats(p: StatsParams, ownerId: number | null) {
 
   const byDay = new Map((await q<any>(`${BASE} SELECT e.day::text AS day, ${METRICS} FROM ev e ${CONV_JOIN} GROUP BY e.day ORDER BY e.day`, args)).map((r) => [r.day as string, r]));
   const first = from ?? (byDay.keys().next().value as string | undefined) ?? to;
-  const zero = Object.fromEntries(['impressions', 'clicks', 'views', 'visitors', 'contacts', 'contacts_unique', 'contacts_unknown', 'whatsapp', 'whatsapp_unique', 'call', 'call_unique', 'telegram', 'telegram_unique', 'conv_base', 'conv_hit'].map((k) => [k, 0]));
+  const zero: any = Object.fromEntries(['impressions', 'clicks', 'views', 'visitors', 'contacts', 'contacts_unique', 'contacts_unknown', 'whatsapp', 'whatsapp_unique', 'call', 'call_unique', 'telegram', 'telegram_unique', 'conv_base', 'conv_hit'].map((k) => [k, 0]));
   const days: (Metrics & { day: string })[] = [];
   for (let d = to; d >= first && days.length < 400; d = addDays(d, -1)) days.push({ day: d, ...shape(byDay.get(d) ?? zero, !!meta.since && d >= meta.since) });
 
-  return { from, to, trackingSince: meta.since, total, rows, days };
+  const long = !from || Date.parse(to) - Date.parse(from) >= 30 * 864e5;
+  return { from, to, trackingSince: meta.since, notes: notesOf(meta.method, long, total.visitors === null), total, rows, days };
 }
 export type Report = Awaited<ReturnType<typeof getStats>>;
 
@@ -121,10 +134,11 @@ export async function toXlsx(r: Report, groupTitle: string): Promise<Buffer> {
     return ws;
   };
   const period = `${r.from ?? 'всё время'} — ${r.to}`;
-  const sum = sheet('Итого', 'Период', [{ name: period, ...r.total }]);
-  sum.addRow([]);
-  sum.addRow([r.trackingSince ? `Показы, переходы и источники собираются с ${r.trackingSince}. История до этой даты неполная.` : 'Показы и переходы ещё не собирались.']);
-  sum.addRow(['Нажатие на контакт не означает состоявшееся обращение или аренду.']);
+  const head = sheet('Итого', 'Период', [{ name: period, ...r.total }]);
+  head.addRow([]);
+  head.addRow([r.trackingSince ? `Показы, переходы и источники собираются с ${r.trackingSince}. История до этой даты неполная.` : 'Показы и переходы ещё не собирались.']);
+  for (const n of r.notes) head.addRow([n]);
+  head.addRow(['Нажатие на контакт не означает состоявшееся обращение или аренду.']);
   sheet(groupTitle, groupTitle, r.rows.map((x) => ({ ...x, name: x.label })));
   sheet('По дням', 'Дата', r.days.map((x) => ({ ...x, name: x.day })));
   return Buffer.from(await wb.xlsx.writeBuffer());

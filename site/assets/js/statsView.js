@@ -58,6 +58,7 @@ export function mountStats(box, { base, admin = false, load }) {
     const notes = [
       d.trackingSince ? `Показы, переходы и источники собираются с ${d.trackingSince}; более ранняя история неполная.` : 'Показы и переходы ещё не собирались.',
       d.total.contactsUnknown ? `Кликов из истории без признака уникальности: ${d.total.contactsUnknown}. В «уникальные» они не входят.` : null,
+      ...d.notes,
       'Нажатие на контакт не означает состоявшуюся аренду.',
     ].filter(Boolean).map((t) => el('p', 'st-note', t));
     const max = Math.max(1, ...d.days.map((x) => x.views));

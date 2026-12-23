@@ -64,3 +64,9 @@ export async function recordEvents(type: EventType, listingIds: number[], visito
 export async function recordEventsSafe(...args: Parameters<typeof recordEvents>): Promise<void> {
   try { await recordEvents(...args); } catch (e) { console.error('listing_events:', (e as Error).message); }
 }
+
+/** Идентификаторы посетителей хранятся 12 месяцев; сами события остаются бессрочно, поэтому накопленные показатели не меняются. */
+export async function forgetOldVisitors(): Promise<number> {
+  return (await q(`UPDATE listing_events SET visitor_hash = NULL
+    WHERE visitor_hash IS NOT NULL AND day < ((now() AT TIME ZONE 'Asia/Almaty')::date - interval '12 months')::date RETURNING 1`)).length;
+}
