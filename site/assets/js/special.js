@@ -63,14 +63,14 @@ async function catalog() {
     select('sort', 'Сортировка', [['', 'Сначала новые'], ['price', 'Дешевле (выберите единицу оплаты)']], q.get('sort')),
     h('button', { class: 'btn btn-y', type: 'submit' }, 'Найти технику'),
     h('a', { class: 'btn btn-line btn-sm', href: '/special/' }, 'Сбросить'));
-  const form = h('form', { class: 'sp-layout', onsubmit: (e) => {
+  const form = h('form', { class: 'sp-layout', id: 'sp-results', onsubmit: (e) => {
     e.preventDefault();
     const p = new URLSearchParams();
     for (const [k, v] of new FormData(e.target)) if (v) p.set(k, v);
     if (p.get('category') !== cat) for (const k of [...p.keys()]) if (k.startsWith('spec_')) p.delete(k);
     location.search = p.toString();
   } }, filters, results);
-  root.replaceChildren(previewNote() || '', h('h1', {}, 'Аренда спецтехники в Казахстане'), h('div', { class: 'sp-banner' }, 'Здесь будет баннер раздела'),
+  root.replaceChildren(previewNote() || '', h('h1', {}, 'Аренда спецтехники в Казахстане'), banner(),
     h('div', { class: 'chips' }, Object.entries(meta.categories).map(([k, v]) => h('a', { class: 'chip', href: '/special/?category=' + k, 'aria-current': k === cat ? 'true' : null }, v.name))),
     h('button', { class: 'btn btn-line sp-toggle', type: 'button', onclick: () => filters.classList.toggle('open') }, 'Фильтры'), form);
   const page = Number(q.get('page')) || 1;
@@ -82,6 +82,25 @@ async function catalog() {
       d.items.length ? h('div', { class: 'grid g3' }, d.items.map((l) => card(l, q.get('unit')))) : emptyState({ title: 'Объявлений пока нет', text: 'Измените условия поиска.' }),
       h('div', { class: 'cab-more' }, page > 1 ? h('a', { class: 'btn btn-line', href: go(page - 1) }, 'Назад') : null, page < d.pages ? h('a', { class: 'btn btn-line', href: go(page + 1) }, 'Дальше') : null));
   } catch { results.replaceChildren(errorState(null, () => location.reload())); }
+}
+
+// Баннер раздела: текст, кнопки и категории — HTML/CSS; фото техники — фон. Категории только существующие (есть в meta).
+const BANNER_CATS = [['excavator', 'Экскаваторы', 'excavator'], ['front-loader', 'Погрузчики', 'loader'], ['dump-truck', 'Самосвалы', 'dump'], ['truck-crane', 'Автокраны', 'crane'], ['bulldozer', 'Бульдозеры', 'bulldozer']];
+const IMG = '/assets/img/special/';
+function banner() {
+  const tile = (src, text, alt = '') => h('span', { class: 'spb-ic' }, h('img', { src: IMG + src, alt, width: 64, height: 48, loading: 'lazy' }), text);
+  return h('section', { class: 'sp-hero', 'aria-label': 'Аренда спецтехники' },
+    h('img', { class: 'sp-hero-bg', src: IMG + 'banner-machines.webp', alt: '', width: 972, height: 552, decoding: 'async' }),
+    h('div', { class: 'sp-hero-in' },
+      h('div', { class: 'spb-brand' },
+        h('span', { class: 'spb-logo' }, h('img', { src: IMG + 'logo-special.svg', alt: '', width: 64, height: 48 })),
+        h('span', { class: 'spb-name' }, h('b', {}, 'TaxiRent.kz'), h('small', {}, 'СПЕЦТЕХНИКА')),
+        h('span', { class: 'spb-tag' }, 'Аренда спецтехники в Алматы и по Казахстану')),
+      h('p', { class: 'spb-h' }, 'Найдите и арендуйте ', h('mark', {}, 'спецтехнику'), ' в одном месте'),
+      h('ul', { class: 'spb-perks' }, ['Быстрый поиск', 'Проверенные арендодатели', 'Выгодные условия'].map((t) => h('li', {}, t))),
+      h('div', { class: 'spb-row' },
+        h('a', { class: 'spb-cta', href: '#sp-results' }, h('span', { class: 'spb-mag', 'aria-hidden': 'true' }), h('span', {}, 'Перейти в каталог спецтехники'), h('span', { 'aria-hidden': 'true' }, '›')),
+        h('nav', { class: 'spb-cats', 'aria-label': 'Категории спецтехники' }, BANNER_CATS.filter(([k]) => meta.categories[k]).map(([k, label, ic]) => h('a', { class: 'spb-cat', href: '/special/?category=' + k + '#sp-results' }, tile('ic-' + ic + '.svg', label)))))));
 }
 
 async function detail(id) {
