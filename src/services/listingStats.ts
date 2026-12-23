@@ -1,0 +1,132 @@
+/**
+ * Отчёты по listing_events. Неизвестное не выдумывается: значения, которые за период не собирались, — null («нет данных»).
+ * Даты — по Алматы. scope.ownerId задаётся ТОЛЬКО сервером из сессии: арендодатель видит лишь свои объявления.
+ */
+import { z } from 'zod';
+import ExcelJS from 'exceljs';
+import { q } from '../db.js';
+
+const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => { const d = new Date(`${s}T00:00:00Z`); return !Number.isNaN(+d) && d.toISOString().slice(0, 10) === s; });
+export const GROUPS = ['listing', 'owner', 'category', 'city', 'make', 'model', 'source'] as const;
+export const StatsQuery = z.object({
+  period: z.enum(['today', 'yesterday', '7d', '30d', 'all', 'custom']).default('7d'),
+  from: DATE.optional(), to: DATE.optional(),
+  section: z.enum(['taxi', 'special']).optional(),
+  groupBy: z.enum(GROUPS).default('listing'),
+}).refine((v) => v.period !== 'custom' || (!!v.from && !!v.to && v.from <= v.to), { message: 'Укажите даты: с и по' });
+export type StatsParams = z.infer<typeof StatsQuery>;
+
+const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+export function rangeOf(p: StatsParams, today: string): { from: string | null; to: string } {
+  if (p.period === 'custom') return { from: p.from!, to: p.to! };
+  if (p.period === 'yesterday') return { from: addDays(today, -1), to: addDays(today, -1) };
+  if (p.period === 'all') return { from: null, to: today };
+  return { from: addDays(today, p.period === 'today' ? 0 : p.period === '7d' ? -6 : -29), to: today };
+}
+
+// $1 с (или NULL), $2 по, $3 раздел (или NULL), $4 владелец (или NULL = все, только для админа)
+const BASE = `
+  WITH ev AS (
+    SELECT e.* FROM listing_events e JOIN listings l ON l.id = e.listing_id
+     WHERE ($1::date IS NULL OR e.day >= $1::date) AND e.day <= $2::date AND ($3::text IS NULL OR e.section = $3) AND ($4::bigint IS NULL OR l.owner_id = $4)
+  ), conv AS (SELECT DISTINCT listing_id, visitor_hash FROM ev WHERE type = 'contact' AND source IS NOT NULL)`;
+const METRICS = `
+  count(*) FILTER (WHERE e.type='impression')::int AS impressions,
+  count(*) FILTER (WHERE e.type='click')::int AS clicks,
+  count(*) FILTER (WHERE e.type='view')::int AS views,
+  count(DISTINCT e.visitor_hash) FILTER (WHERE e.type='view')::int AS visitors,
+  count(*) FILTER (WHERE e.type='contact')::int AS contacts,
+  count(*) FILTER (WHERE e.is_unique)::int AS contacts_unique,
+  count(*) FILTER (WHERE e.type='contact' AND e.is_unique IS NULL)::int AS contacts_unknown,
+  count(*) FILTER (WHERE e.channel='whatsapp')::int AS whatsapp,
+  count(*) FILTER (WHERE e.channel='whatsapp' AND e.is_unique)::int AS whatsapp_unique,
+  count(*) FILTER (WHERE e.channel='call')::int AS call,
+  count(*) FILTER (WHERE e.channel='call' AND e.is_unique)::int AS call_unique,
+  count(*) FILTER (WHERE e.channel='telegram')::int AS telegram,
+  count(*) FILTER (WHERE e.channel='telegram' AND e.is_unique)::int AS telegram_unique,
+  count(DISTINCT (e.listing_id, e.visitor_hash)) FILTER (WHERE e.type='view' AND e.source IS NOT NULL)::int AS conv_base,
+  count(DISTINCT (e.listing_id, e.visitor_hash)) FILTER (WHERE e.type='view' AND e.source IS NOT NULL AND c.listing_id IS NOT NULL)::int AS conv_hit`;
+const CONV_JOIN = 'LEFT JOIN conv c ON c.listing_id = e.listing_id AND c.visitor_hash = e.visitor_hash';
+
+export type Metrics = {
+  impressions: number | null; clicks: number | null; views: number; visitors: number; contacts: number; contactsUnique: number | null; contactsUnknown: number;
+  whatsapp: number; whatsappUnique: number | null; call: number; callUnique: number | null; telegram: number; telegramUnique: number | null; conversion: number | null;
+};
+/** tracked=false: период целиком до начала сбора показов. */
+function shape(r: any, tracked: boolean): Metrics {
+  const allUnknown = r.contacts > 0 && r.contacts_unknown === r.contacts;
+  const u = (total: number, unique: number) => (total > 0 && (allUnknown) ? null : unique);
+  return {
+    impressions: tracked ? r.impressions : null, clicks: tracked ? r.clicks : null,
+    views: r.views, visitors: r.visitors, contacts: r.contacts, contactsUnique: u(r.contacts, r.contacts_unique), contactsUnknown: r.contacts_unknown,
+    whatsapp: r.whatsapp, whatsappUnique: u(r.whatsapp, r.whatsapp_unique), call: r.call, callUnique: u(r.call, r.call_unique),
+    telegram: r.telegram, telegramUnique: u(r.telegram, r.telegram_unique),
+    conversion: r.conv_base ? Math.round((r.conv_hit / r.conv_base) * 1000) / 10 : null,
+  };
+}
+
+const GROUP_SQL: Record<(typeof GROUPS)[number], { key: string; label: string; join: string }> = {
+  listing: { key: 'l.id', label: `'#' || l.id || ' ' || l.title`, join: '' },
+  owner: { key: 'l.owner_id', label: `COALESCE(NULLIF(u.fleet_name,''), NULLIF(u.name,''), 'Без имени') || ' (#' || COALESCE(l.owner_id::text,'—') || ')'`, join: 'LEFT JOIN users u ON u.id = l.owner_id' },
+  category: { key: 'k.id', label: 'k.name', join: 'JOIN categories k ON k.id = l.category_id' },
+  city: { key: 'ci.id', label: 'ci.name', join: 'JOIN cities ci ON ci.id = l.city_id' },
+  make: { key: 'lower(a.make)', label: `COALESCE(min(a.make), 'Не указана')`, join: 'LEFT JOIN car_attrs a ON a.listing_id = l.id' },
+  model: { key: `lower(a.make || ' ' || a.model)`, label: `COALESCE(min(a.make || ' ' || a.model), 'Не указана')`, join: 'LEFT JOIN car_attrs a ON a.listing_id = l.id' },
+  source: { key: 'e.source', label: `CASE e.source WHEN 'site' THEN 'Сайт' WHEN 'android' THEN 'Android' WHEN 'telegram' THEN 'Telegram' ELSE 'Источник неизвестен (история)' END`, join: '' },
+};
+
+export async function getStats(p: StatsParams, ownerId: number | null) {
+  const meta = (await q<{ today: string; since: string | null }>(
+    `SELECT ((now() AT TIME ZONE 'Asia/Almaty')::date)::text AS today, (SELECT min(day)::text FROM listing_events WHERE source IS NOT NULL) AS since`))[0];
+  const { from, to } = rangeOf(p, meta.today);
+  const tracked = !!meta.since && to >= meta.since;
+  const args = [from, to, p.section ?? null, ownerId];
+  const total = shape((await q(`${BASE} SELECT ${METRICS} FROM ev e ${CONV_JOIN}`, args))[0], tracked);
+
+  const g = GROUP_SQL[ownerId === null ? p.groupBy : 'listing'];
+  // арендодателю показываются все его объявления, в том числе без событий и архивные
+  const groupSql = ownerId !== null
+    ? `${BASE} SELECT ${g.label} AS label, l.status::text AS status, ${METRICS}
+         FROM listings l LEFT JOIN ev e ON e.listing_id = l.id ${CONV_JOIN}
+        WHERE l.owner_id = $4 AND l.status <> 'draft' AND ($3::text IS NULL OR (CASE WHEN l.category_id = (SELECT id FROM categories WHERE slug='cars') THEN 'taxi' ELSE 'special' END) = $3)
+        GROUP BY l.id ORDER BY views DESC, l.id DESC LIMIT 1000`
+    : `${BASE} SELECT ${g.label} AS label, ${METRICS} FROM ev e JOIN listings l ON l.id = e.listing_id ${g.join} ${CONV_JOIN}
+        GROUP BY ${g.key}${g === GROUP_SQL.listing || g === GROUP_SQL.owner ? (g === GROUP_SQL.owner ? ', u.id' : '') : g === GROUP_SQL.category || g === GROUP_SQL.city ? ', 1' : ''}
+        ORDER BY views DESC, contacts DESC LIMIT 1000`;
+  const rows = (await q<any>(groupSql, args)).map((r) => ({ label: r.label as string, status: (r.status ?? null) as string | null, ...shape(r, tracked) }));
+
+  const byDay = new Map((await q<any>(`${BASE} SELECT e.day::text AS day, ${METRICS} FROM ev e ${CONV_JOIN} GROUP BY e.day ORDER BY e.day`, args)).map((r) => [r.day as string, r]));
+  const first = from ?? (byDay.keys().next().value as string | undefined) ?? to;
+  const zero = Object.fromEntries(['impressions', 'clicks', 'views', 'visitors', 'contacts', 'contacts_unique', 'contacts_unknown', 'whatsapp', 'whatsapp_unique', 'call', 'call_unique', 'telegram', 'telegram_unique', 'conv_base', 'conv_hit'].map((k) => [k, 0]));
+  const days: (Metrics & { day: string })[] = [];
+  for (let d = to; d >= first && days.length < 400; d = addDays(d, -1)) days.push({ day: d, ...shape(byDay.get(d) ?? zero, !!meta.since && d >= meta.since) });
+
+  return { from, to, trackingSince: meta.since, total, rows, days };
+}
+export type Report = Awaited<ReturnType<typeof getStats>>;
+
+const COLS: [keyof Metrics, string][] = [
+  ['impressions', 'Показы'], ['clicks', 'Переходы'], ['views', 'Просмотры'], ['visitors', 'Уникальные посетители'],
+  ['contacts', 'Клики всего'], ['contactsUnique', 'Клики уникальные'], ['contactsUnknown', 'Клики без признака уникальности'],
+  ['whatsapp', 'WhatsApp всего'], ['whatsappUnique', 'WhatsApp уник.'], ['call', 'Звонок всего'], ['callUnique', 'Звонок уник.'],
+  ['telegram', 'Telegram всего'], ['telegramUnique', 'Telegram уник.'], ['conversion', 'Конверсия, %'],
+];
+export async function toXlsx(r: Report, groupTitle: string): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  const sheet = (name: string, first: string, items: (Metrics & { name: string })[]) => {
+    const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1, xSplit: 1 }] });
+    ws.columns = [{ header: first, width: 36 }, ...COLS.map(([, h]) => ({ header: h, width: 16 }))];
+    ws.getRow(1).font = { bold: true };
+    for (const it of items) ws.addRow([it.name, ...COLS.map(([k]) => it[k] ?? 'нет данных')]);
+    return ws;
+  };
+  const period = `${r.from ?? 'всё время'} — ${r.to}`;
+  const sum = sheet('Итого', 'Период', [{ name: period, ...r.total }]);
+  sum.addRow([]);
+  sum.addRow([r.trackingSince ? `Показы, переходы и источники собираются с ${r.trackingSince}. История до этой даты неполная.` : 'Показы и переходы ещё не собирались.']);
+  sum.addRow(['Нажатие на контакт не означает состоявшееся обращение или аренду.']);
+  sheet(groupTitle, groupTitle, r.rows.map((x) => ({ ...x, name: x.label })));
+  sheet('По дням', 'Дата', r.days.map((x) => ({ ...x, name: x.day })));
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+export const GROUP_TITLE: Record<(typeof GROUPS)[number], string> = { listing: 'По объявлениям', owner: 'По арендодателям', category: 'По категориям', city: 'По городам', make: 'По маркам', model: 'По моделям', source: 'По источникам' };

@@ -20,12 +20,12 @@ export function sourceOf(userAgent: string): Source {
 
 function visitorOf(v: Visitor): { hash: string; source: Source } | null {
   let raw: string; let source: Source;
-  if (v.source === 'telegram') {                       // бот: посетитель — пользователь, IP и User-Agent нет
+  if (v.source === 'telegram' && !v.userAgent) {       // бот: посетитель — пользователь, IP и User-Agent нет
     if (!v.userId) return null;
     raw = `tg|${v.userId}`; source = 'telegram';
   } else {
     if (!v.userAgent || BOT_UA.test(v.userAgent)) return null;
-    raw = `${v.ip}|${v.userAgent}`; source = sourceOf(v.userAgent);
+    raw = `${v.ip}|${v.userAgent}`; source = v.source ?? sourceOf(v.userAgent);            // метка ?src=tg — переход из Telegram-канала
   }
   return { hash: createHash('sha256').update(`${raw}|${config.viewSalt}`).digest('hex').slice(0, 32), source };
 }

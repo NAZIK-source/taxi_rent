@@ -29,7 +29,15 @@ export const getCatalogMakes = () => request('/api/catalog/makes');
 export const getCatalogModels = (slug) => request('/api/catalog/makes/' + encodeURIComponent(slug) + '/models');
 export const getListings = (params) => request('/api/listings?' + qs(params));
 export const getListing = (id) => request('/api/listings/' + encodeURIComponent(id));
+// Метка перехода из Telegram-канала (?src=tg или utm_source=telegram) действует до закрытия вкладки.
+export function srcQuery() {
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.get('src') === 'tg' || q.get('utm_source') === 'telegram') sessionStorage.setItem('tr_src', 'tg');
+    return sessionStorage.getItem('tr_src') === 'tg' ? '?src=tg' : '';
+  } catch { return ''; }
+}
 export const photoUrl = (id) => '/api/photos/' + Number(id);
-export const recordView = (id) => fetch(`/api/listings/${Number(id)}/view`, { method: 'POST', keepalive: true }).catch(() => {});
+export const recordView = (id) => fetch(`/api/listings/${Number(id)}/view${srcQuery()}`, { method: 'POST', keepalive: true }).catch(() => {});
 export const getContact = (id, kind) =>
-  request(`/api/listings/${Number(id)}/contact`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind }) });
+  request(`/api/listings/${Number(id)}/contact${srcQuery()}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind }) });

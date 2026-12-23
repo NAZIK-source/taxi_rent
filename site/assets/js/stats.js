@@ -1,3 +1,4 @@
+import { srcQuery } from './api.js?v=77e3430444';
 // Своя статистика каталога: показ = карточка видна наполовину не меньше секунды; click = переход в карточку. Без cookie и без идентификаторов.
 const queue = new Set();
 let timer;
@@ -5,8 +6,8 @@ let timer;
 function send(type, ids) {
   const body = JSON.stringify({ type, ids });
   // sendBeacon переживает уход со страницы
-  if (!navigator.sendBeacon?.('/api/events/catalog', new Blob([body], { type: 'application/json' }))) {
-    fetch('/api/events/catalog', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+  if (!navigator.sendBeacon?.('/api/events/catalog' + srcQuery(), new Blob([body], { type: 'application/json' }))) {
+    fetch('/api/events/catalog' + srcQuery(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
   }
 }
 function flush() {
@@ -26,6 +27,7 @@ const observer = typeof IntersectionObserver === 'function' ? new IntersectionOb
   }
 }, { threshold: 0.5 }) : null;
 
+srcQuery();                                   // запомнить метку до первого события
 if (typeof addEventListener === 'function') addEventListener('pagehide', flush);
 
 export function watchCard(id, el) {

@@ -19,6 +19,7 @@ import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { closeReport, DeletionError, eraseUser, listReports } from '../services/compliance.js';
 import { viewerOf } from './viewer.js';
+import { statsAdminRoutes } from './statsRoutes.js';
 import { recordEventsSafe } from '../services/listingEvents.js';
 import { whatsappWebhook } from './whatsappWebhook.js';
 import { whatsappAdminRoutes } from './whatsappAdminRoutes.js';
@@ -146,7 +147,7 @@ export function buildServer(bot?: Bot) {
       methods: ['GET', 'POST'],
     });
     const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
-    const visitorFrom = async (req: FastifyRequest) => ({ ip: req.ip, userAgent: String(req.headers['user-agent'] ?? ''), userId: await viewerOf(req) });
+    const visitorFrom = async (req: FastifyRequest) => ({ ip: req.ip, userAgent: String(req.headers['user-agent'] ?? ''), userId: await viewerOf(req), ...((req.query as any)?.src === 'tg' ? { source: 'telegram' as const } : {}) });
     const idOf = (req: FastifyRequest) => z.coerce.number().int().positive().parse((req.params as any).id);
 
     // Карточка с серверной SEO-разметкой (nginx проксирует сюда только /car/; при недоступности приложения отдаёт статический файл)
@@ -234,6 +235,7 @@ export function buildServer(bot?: Bot) {
   if (config.whatsappDataKey) app.register(whatsappAdminRoutes);
   app.register(prospectWebRoutes);
   app.register(automodWebRoutes, { bot });
+  app.register(statsAdminRoutes);
 
   // ---------- админ (без CORS; Bearer-токен конкретного администратора) ----------
   app.register(async (admin) => {
