@@ -31,7 +31,8 @@ function build(head: { title: string; desc: string; url?: string; image: string;
   if (head.ld) lines.push(`<script type="application/ld+json">${JSON.stringify(head.ld).replace(/</g, '\\u003c')}</script>`);
   let page = template().replace(STRIP, '').replace('</head>', lines.join('\n') + '\n</head>');
   // Пункт меню раздела спецтехники — только после открытия (статические страницы получают его при публикации сайта).
-  if (config.specialPublic) page = page.replace(/<a href="\/cars\/"( aria-current="page")?>Каталог<\/a>(?=\s*<a href="\/#how">)/g, '$&<a href="/special/">Аренда спецтехники</a>');
+  if (config.specialPublic) page = page.replace(/<a href="\/cars\/"( aria-current="page")?>Каталог<\/a>(?=\s*<a href="\/#how">)/g, '$&<a class="nav-x" href="/special/">Аренда спецтехники</a>');
+  if (config.specialPublic && page.includes('class="nav-x"')) page = page.replace('</header>', '</header>\n<div class="xsw-bar"><div class="wrap"><a class="nav-x" href="/special/">Аренда спецтехники</a></div></div>');
   return page;
 }
 

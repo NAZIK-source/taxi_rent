@@ -753,3 +753,12 @@ h1, h2, h3 { line-height: 1.15; margin: 0; letter-spacing: -.02em; }
   .spb-cats { overflow: visible; } .spb-cat { flex: 1 1 0; width: auto; min-height: 100px; }
 }
 @media (max-width: 879px) { .sp-hero-bg { width: 100%; height: 38%; top: auto; bottom: 150px; opacity: .6; } }
+
+/* переход между направлениями: одна и та же жёлтая кнопка в обе стороны */
+.nav a.nav-x, .xsw-bar a.nav-x { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; border-radius: 999px; background: var(--y); color: #111; font-weight: 800; font-size: 15px; line-height: 1; white-space: nowrap; box-shadow: 0 4px 12px rgba(255,210,26,.5); }
+.nav a.nav-x:hover, .xsw-bar a.nav-x:hover { background: var(--y-d); color: #111; }
+.xsw-bar { background: #fff; border-bottom: 1px solid var(--line); }
+.xsw-bar .wrap { padding-top: 8px; padding-bottom: 8px; }
+.xsw-bar a.nav-x { display: flex; width: 100%; }
+@media (min-width: 1280px) { .xsw-bar { display: none; } }
+@media (min-width: 880px) and (max-width: 1439px) { .nav a:not(.nav-x) { padding-left: 9px; padding-right: 9px; } }
