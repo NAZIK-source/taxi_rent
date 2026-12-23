@@ -8,6 +8,8 @@ import { createSpecialListing, updateSpecialListing, listOwnSpecial, NewSpecialL
 import { createCarListing, getContactLink, getListing, getMeta, getPhoto, searchListings, SearchParams, upsertTelegramUser, listByOwner, ownerCounts } from '../src/services/listings.js';
 import { approveListing, listPending } from '../src/services/moderation.js';
 import { evaluate, loadSubject } from '../src/services/automod.js';
+import { notifyAdmins } from '../src/bot/moderationNotice.js';
+import { makeAdmin } from './helpers.js';
 import { recordEvents } from '../src/services/listingEvents.js';
 
 const crane = (o: object = {}) => ({ category: 'truck-crane' as const, make: 'XCMG', model: 'QY25K', year: 2020, citySlug: 'almaty', priceHour: 15000, priceShift: 100000, contactPhone: '+77010000001', specs: { capacityT: 25 }, ...o });
@@ -62,4 +64,15 @@ test('автомодерация: справочник авто не нужен,
   assert.equal(await updateSpecialListing(a, owner, crane({ description: 'Звоните 87011234567' })), true);
   assert.equal((await q('SELECT status::text AS s FROM listings WHERE id=$1', [a]))[0].s, 'pending');
   assert.equal((await evaluate((await loadSubject(a))!)).decision, 'reject');
+});
+
+test('админ получает уведомление о спецтехнике с кнопками; в канал ничего не уходит', async () => {
+  await makeAdmin();
+  const { id } = await createSpecialListing(owner, crane(), { photoFileIds: ['f1'] });
+  const sent: { m: string; args: any[] }[] = [];
+  const api: any = new Proxy({}, { get: (_t, m: string) => async (...args: any[]) => { sent.push({ m, args }); return { message_id: 1 }; } });
+  await notifyAdmins(api, id);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].args[2].caption, /Спецтехника: Автокраны[\s\S]*15000 ₸\/час/);
+  assert.ok(sent[0].args[2].reply_markup);
 });
