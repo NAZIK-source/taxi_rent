@@ -28,7 +28,7 @@ export function mountStats(box, { base, admin = false, load }) {
     s.addEventListener('change', () => { state[key] = s.value; dates.hidden = state.period !== 'custom'; refresh(); });
     return s;
   };
-  const dateIn = (key, label) => { const i = el('input', 'st-in'); i.type = 'date'; i.setAttribute('aria-label', label); i.addEventListener('change', () => { state[key] = i.value; refresh(); }); return i; };
+  const dateIn = (key, label) => { const i = el('input', 'st-in'); i.type = 'date'; i.max = new Date(Date.now() + 5 * 36e5).toISOString().slice(0, 10); i.setAttribute('aria-label', label); i.addEventListener('change', () => { state[key] = i.value; refresh(); }); return i; };
   const dates = el('span', 'st-dates', dateIn('from', 'С даты'), dateIn('to', 'По дату')); dates.hidden = true;
   const xlsx = el('button', 'btn btn-line btn-sm', 'Скачать Excel'); xlsx.type = 'button';
   const out = el('div', ''); out.setAttribute('aria-live', 'polite');

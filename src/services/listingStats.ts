@@ -4,6 +4,9 @@
  */
 import { z } from 'zod';
 import ExcelJS from 'exceljs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { q } from '../db.js';
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => { const d = new Date(`${s}T00:00:00Z`); return !Number.isNaN(+d) && d.toISOString().slice(0, 10) === s; });
@@ -90,12 +93,29 @@ const GROUP_SQL: Record<(typeof GROUPS)[number], { key: string; label: string; j
   source: { key: 'e.source', label: `CASE e.source WHEN 'site' THEN 'Сайт' WHEN 'android' THEN 'Android' WHEN 'telegram' THEN 'Telegram' ELSE 'Источник неизвестен (история)' END`, join: '' },
 };
 
+export class FutureDateError extends Error {}
+
+/** Отчёты строятся не более чем по два сразу; лишние ждут в короткой очереди — так память ограничена, а данные не урезаются. */
+const MAX_RUNNING = 2, MAX_WAITING = 20;
+let running = 0;
+const waiting: (() => void)[] = [];
+export class ReportsBusyError extends Error {}
+export async function withReportSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (running >= MAX_RUNNING) {
+    if (waiting.length >= MAX_WAITING) throw new ReportsBusyError();
+    await new Promise<void>((r) => waiting.push(r));                       // слот передаётся напрямую, running не меняется
+  } else running++;
+  try { return await fn(); }
+  finally { const next = waiting.shift(); if (next) next(); else running--; }
+}
+
 export async function getStats(p: StatsParams, ownerId: number | null) {
   const meta = (await q<{ today: string; since: string | null; method: string | null }>(
     `SELECT ((now() AT TIME ZONE 'Asia/Almaty')::date)::text AS today,
             (SELECT min(day)::text FROM listing_events WHERE source IS NOT NULL) AS since,
             (SELECT ((applied_at AT TIME ZONE 'Asia/Almaty')::date)::text FROM schema_migrations WHERE name = '023_listing_events.sql') AS method`))[0];
   const { from, to } = rangeOf(p, meta.today);
+  if (to > meta.today || (from && from > meta.today)) throw new FutureDateError();
   const tracked = !!meta.since && to >= meta.since;
   const args = [from, to, p.section ?? null, ownerId];
   const total = shape((await q(`${BASE} SELECT ${METRICS} FROM ev e ${CONV_JOIN}`, args))[0], tracked);
@@ -132,23 +152,33 @@ const COLS: [keyof Metrics, string][] = [
   ['telegram', 'Telegram всего'], ['telegramUnique', 'Telegram уник.'], ['conversion', 'Конверсия, %'],
   ['whatsappUnknown', 'WhatsApp без признака уник.'], ['callUnknown', 'Звонок без признака уник.'], ['telegramUnknown', 'Telegram без признака уник.'],
 ];
-export async function toXlsx(r: Report, groupTitle: string): Promise<Buffer> {
-  const wb = new ExcelJS.Workbook();
-  const sheet = (name: string, first: string, items: (Metrics & { name: string })[]) => {
-    const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1, xSplit: 1 }] });
-    ws.columns = [{ header: first, width: 36 }, ...COLS.map(([, h]) => ({ header: h, width: 16 }))];
-    ws.getRow(1).font = { bold: true };
-    for (const it of items) ws.addRow([it.name, ...COLS.map(([k]) => it[k] ?? 'нет данных')]);
-    return ws;
-  };
-  const period = `${r.from ?? 'всё время'} — ${r.to}`;
-  const head = sheet('Итого', 'Период', [{ name: period, ...r.total }]);
-  head.addRow([]);
-  head.addRow([r.trackingSince ? `Показы, переходы и источники собираются с ${r.trackingSince}. История до этой даты неполная.` : 'Показы и переходы ещё не собирались.']);
-  for (const n of r.notes) head.addRow([n]);
-  head.addRow(['Нажатие на контакт не означает состоявшееся обращение или аренду.']);
-  sheet(groupTitle, groupTitle, r.rows.map((x) => ({ ...x, name: x.label })));
-  sheet('По дням', 'Дата', r.days.map((x) => ({ ...x, name: x.day })));
-  return Buffer.from(await wb.xlsx.writeBuffer());
+/** Книга пишется построчно во временный файл (не держится в памяти). Возвращает путь и функцию удаления. */
+export async function toXlsx(r: Report, groupTitle: string): Promise<{ file: string; remove: () => Promise<void> }> {
+  const dir = await mkdtemp(join(tmpdir(), 'tr-stats-'));
+  const remove = () => rm(dir, { recursive: true, force: true });
+  try {
+    const file = join(dir, 'report.xlsx');
+    const wb = new ExcelJS.stream.xlsx.WorkbookWriter({ filename: file, useStyles: true });
+    const sheet = (name: string, first: string) => {
+      const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1, xSplit: 1 }] });
+      ws.columns = [{ header: first, width: 36 }, ...COLS.map(([, h]) => ({ header: h, width: 16 }))];
+      ws.getRow(1).font = { bold: true };
+      return ws;
+    };
+    const add = (ws: ExcelJS.Worksheet, name: string, m: Metrics) => ws.addRow([name, ...COLS.map(([k]) => m[k] ?? 'нет данных')]).commit();
+    const sum = sheet('Итого', 'Период');
+    add(sum, `${r.from ?? 'всё время'} — ${r.to}`, r.total);
+    for (const text of ['', r.trackingSince ? `Показы, переходы и источники собираются с ${r.trackingSince}. История до этой даты неполная.` : 'Показы и переходы ещё не собирались.',
+      ...r.notes, 'Нажатие на контакт не означает состоявшееся обращение или аренду.']) sum.addRow([text]).commit();
+    sum.commit();
+    const rows = sheet(groupTitle, groupTitle);
+    for (const x of r.rows) add(rows, x.label, x);
+    rows.commit();
+    const days = sheet('По дням', 'Дата');
+    for (const x of r.days) add(days, x.day, x);
+    days.commit();
+    await wb.commit();
+    return { file, remove };
+  } catch (e) { await remove(); throw e; }
 }
 export const GROUP_TITLE: Record<(typeof GROUPS)[number], string> = { listing: 'По объявлениям', owner: 'По арендодателям', category: 'По категориям', city: 'По городам', make: 'По маркам', model: 'По моделям', source: 'По источникам' };

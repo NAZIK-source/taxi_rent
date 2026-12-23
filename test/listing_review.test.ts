@@ -7,7 +7,9 @@ import { buildServer } from '../src/api/server.js';
 import { changeOwnerStatus, createCarListing, upsertTelegramUser } from '../src/services/listings.js';
 import { approveListing } from '../src/services/moderation.js';
 import { contactKeyboard } from '../src/services/channel.js';
-import { getStats, StatsQuery } from '../src/services/listingStats.js';
+import ExcelJS from 'exceljs';
+import { FutureDateError, getStats, StatsQuery, toXlsx, withReportSlot } from '../src/services/listingStats.js';
+import { createSession } from '../src/services/sessions.js';
 import { car, makeAdmin, resetDb } from './helpers.js';
 
 const app = buildServer();
@@ -76,4 +78,28 @@ test('уникальные по каналу без исторических д�
   assert.equal(t.callUnique, null); assert.equal(t.callUnknown, 1);
   assert.equal(t.whatsappUnique, 1);
   assert.equal(t.contactsUnique, 2);
+});
+
+test('даты в будущем отклоняются; сегодня — нет', async () => {
+  const today = (await q<{ d: string }>(`SELECT ((now() AT TIME ZONE 'Asia/Almaty')::date)::text d`))[0].d;
+  await assert.rejects(getStats(StatsQuery.parse({ period: 'custom', from: today, to: '2999-01-01' }), owner.id), FutureDateError);
+  await assert.rejects(getStats(StatsQuery.parse({ period: 'custom', from: '2999-01-01', to: '2999-01-02' }), null), FutureDateError);
+  await getStats(StatsQuery.parse({ period: 'custom', from: today, to: today }), owner.id);
+  const token = (await createSession(owner.id, { method: 'telegram_bot' })).accessToken;
+  for (const u of ['/api/web/me/stats', '/api/web/me/stats.xlsx'])
+    assert.equal((await app.inject({ url: `${u}?period=custom&from=2026-01-01&to=2999-01-01`, headers: { cookie: `tr_at=${token}` } })).statusCode, 400);
+});
+
+test('Excel без обрезания, отчёты по очереди: не более двух сразу', async () => {
+  const r = await getStats(StatsQuery.parse({ period: 'all' }), owner.id);
+  const book = await toXlsx(r, 'По объявлениям');
+  const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(book.file); await book.remove();
+  assert.equal(wb.getWorksheet('По объявлениям')!.rowCount, r.rows.length + 1);
+  assert.equal(wb.getWorksheet('По дням')!.rowCount, r.days.length + 1);
+  let now = 0, max = 0;
+  const done = await Promise.all(Array.from({ length: 8 }, (_, i) => withReportSlot(async () => { max = Math.max(max, ++now); await new Promise((ok) => setTimeout(ok, 5)); now--; return i; })));
+  assert.deepEqual([max, done.length], [2, 8]);
+  const many = Array.from({ length: 23 }, () => withReportSlot(() => new Promise<void>((ok) => setTimeout(ok, 2))));
+  const res = await Promise.allSettled(many);
+  assert.equal(res.filter((x) => x.status === 'rejected').length, 1);
 });
