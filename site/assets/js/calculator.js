@@ -1,5 +1,5 @@
 // Калькуляторы заработка водителя и доходности авто. Формулы — calc-core.js (копия формул бота, совпадение проверяет тест).
-import { initChrome } from './ui.js?v=d30f3f4358';
+import { initChrome } from './ui.js?v=b89b4ebfc7';
 import './auth.js?v=0';
 import { stepsOf, parseAmount, errorOf, driverCalc, ownerCalc, money, pct, MONTH_DAYS } from './calc-core.js?v=bc684be1d6';
 

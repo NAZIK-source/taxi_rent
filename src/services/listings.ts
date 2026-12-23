@@ -7,6 +7,7 @@ import { recordFirstListingLandlord } from './userRoles.js';
 import { UserBlockedError } from './authErrors.js';
 import { enqueueChannelSync } from './channelQueue.js';
 import { photoLimit, PhotoLimitError } from './photoLimit.js';
+import { recordEventsSafe, type Visitor } from './listingEvents.js';
 import { createCatalogRequest, resolveCatalog, resolveMakeText, resolveModelText } from './carCatalog.js';
 export { FREE_PHOTO_LIMIT, photoLimit, PhotoLimitError } from './photoLimit.js';
 export { UserBlockedError };
@@ -474,7 +475,7 @@ export const ContactRequest = z.object({
 });
 
 /** Выдаёт ссылку для связи и фиксирует обращение. Контакты отдаются только по явному запросу и только по активным объявлениям. */
-export async function getContactLink(listingId: number, raw: unknown, viewerId?: number | null): Promise<{ kind: string; url: string } | null> {
+export async function getContactLink(listingId: number, raw: unknown, viewerId?: number | null, visitor?: Visitor): Promise<{ kind: string; url: string } | null> {
   const r = ContactRequest.parse(raw);
   const l = (await q<{ contact_phone: string | null; contact_telegram: string | null; owner_id: number }>(
     `SELECT contact_phone, contact_telegram, owner_id FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[]))`, [listingId, config.seoExcludeListingIds]))[0];
@@ -486,6 +487,8 @@ export async function getContactLink(listingId: number, raw: unknown, viewerId?:
   if (!url) return null;
   // visit_id сохраняем, только если такой визит существует: чужой/устаревший UUID не должен ломать выдачу контакта (FK → 500).
   await q('INSERT INTO contact_events (listing_id, kind, visit_id) VALUES ($1,$2,(SELECT id FROM visits WHERE id=$3::uuid))', [listingId, r.kind, r.visitId ?? null]);
+  // без visitor вызывает только Telegram-бот
+  await recordEventsSafe('contact', [listingId], visitor ?? { source: 'telegram', userId: viewerId }, r.kind);
   return { kind: r.kind, url };
 }
 

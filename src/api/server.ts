@@ -19,6 +19,7 @@ import { FailureLimiter, authenticate, requireRoles } from './authGuard.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import { closeReport, DeletionError, eraseUser, listReports } from '../services/compliance.js';
 import { viewerOf } from './viewer.js';
+import { recordEventsSafe } from '../services/listingEvents.js';
 import { whatsappWebhook } from './whatsappWebhook.js';
 import { whatsappAdminRoutes } from './whatsappAdminRoutes.js';
 import { prospectWebRoutes } from './prospectRoutes.js';
@@ -145,6 +146,7 @@ export function buildServer(bot?: Bot) {
       methods: ['GET', 'POST'],
     });
     const lim = (max: number, timeWindow: string) => ({ config: { rateLimit: { max, timeWindow } } });
+    const visitorFrom = async (req: FastifyRequest) => ({ ip: req.ip, userAgent: String(req.headers['user-agent'] ?? ''), userId: await viewerOf(req) });
     const idOf = (req: FastifyRequest) => z.coerce.number().int().positive().parse((req.params as any).id);
 
     // Карточка с серверной SEO-разметкой (nginx проксирует сюда только /car/; при недоступности приложения отдаёт статический файл)
@@ -192,14 +194,23 @@ export function buildServer(bot?: Bot) {
     // Просмотр считается отдельным запросом клиента (не GET карточки): боты и превью ссылок не накручивают счётчик.
     pub.post('/api/listings/:id/view', lim(60, '1 minute'), async (req, reply) => {
       const counted = await recordView(idOf(req), req.ip, String(req.headers['user-agent'] ?? ''));
+      await recordEventsSafe('view', [idOf(req)], await visitorFrom(req));
       return reply.code(202).send({ counted });
+    });
+
+    // Показы в каталоге и переходы из каталога в карточку (пачкой). Просмотры и контакты пишутся своими обработчиками.
+    const CatalogEvents = z.object({ type: z.enum(['impression', 'click']), ids: z.array(z.number().int().positive()).min(1).max(50) });
+    pub.post('/api/events/catalog', lim(60, '1 minute'), async (req, reply) => {
+      const b = CatalogEvents.parse(req.body);
+      await recordEventsSafe(b.type, b.ids, await visitorFrom(req));
+      return reply.code(202).send({ ok: true });
     });
 
     // Контакты выдаются только по явному запросу, с лимитом и записью обращения.
     const contactHandler = async (req: FastifyRequest, reply: FastifyReply) => {
       const params = req.params as any;
       const listingId = params?.id ?? (req.body as any)?.listingId;
-      const r = await getContactLink(z.coerce.number().int().positive().parse(listingId), req.body, await viewerOf(req));
+      const r = await getContactLink(z.coerce.number().int().positive().parse(listingId), req.body, await viewerOf(req), await visitorFrom(req));
       return r ? r : reply.code(404).send({ error: 'Контакт недоступен' });
     };
     pub.post('/api/listings/:id/contact', lim(20, '10 minutes'), contactHandler);
