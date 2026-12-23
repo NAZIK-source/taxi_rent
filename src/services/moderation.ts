@@ -1,3 +1,4 @@
+import { config } from '../config.js';
 import type { Api } from 'grammy';
 import { q, withTx, type Tx } from '../db.js';
 import { getTelegramIdOfUser } from './listings.js';
@@ -14,7 +15,7 @@ const audit = (tx: Tx, actorId: number, action: string, entity: string, entityId
 
 export async function listPending(limit = 50) {
   return q(
-    `SELECT l.id, l.title, l.price_day, l.price_week, l.deposit, l.contact_phone, l.created_at,
+    `SELECT l.id, l.title, l.section, (SELECT name FROM categories k WHERE k.id=l.category_id) AS category, l.price_day, l.price_week, l.price_hour, l.price_shift, l.price_trip, l.deposit, l.contact_phone, l.created_at,
             (SELECT count(*)::int FROM photos p WHERE p.listing_id=l.id) AS photos,
             COALESCE((SELECT json_agg(p.id ORDER BY p.position, p.id) FROM photos p WHERE p.listing_id=l.id), '[]') AS photo_ids
      FROM listings l WHERE l.status='pending' ORDER BY l.created_at LIMIT $1`, [limit]);
@@ -42,36 +43,39 @@ async function assertPhotosViewable(listingId: number) {
 
 export async function approveListing(id: number, actorId: number, api?: Api): Promise<boolean> {
   await assertPhotosViewable(id);
-  const owner = await withTx(async (tx) => {
+  const approved = await withTx(async (tx) => {
     const r = (await tx.query(
       `UPDATE listings SET status=COALESCE((SELECT er.prev_status FROM listing_edit_review er WHERE er.listing_id=listings.id), 'active'::listing_status), moderated_by=$2, moderated_at=now(),
               published_at=now(), updated_at=now(), reject_reason=NULL
-       WHERE id=$1 AND status='pending' RETURNING owner_id`, [id, actorId])).rows[0];
+       WHERE id=$1 AND status='pending' RETURNING owner_id, section`, [id, actorId])).rows[0];
     if (!r) return null;
     await tx.query('DELETE FROM listing_edit_review WHERE listing_id=$1', [id]);
     await audit(tx, actorId, 'approve', 'listing', id);
     await enqueueChannelSync(id, tx);
-    return r.owner_id as number;
+    return { id: r.owner_id as number, special: r.section === 'special' };
   });
-  if (owner === null) return false;
+  if (approved === null) return false;
+  const owner = approved.id;
   // Владелец, одобряющий своё объявление (он же админ), уже видит подтверждение в интерфейсе модерации — второе такое же сообщение не шлём.
   // Остальные получатели (владелец-не-модератор) уведомляются как раньше.
-  if (owner !== actorId) await notifyUser(api, owner, `✅ Объявление #${id} одобрено и опубликовано.`);
+  if (owner !== actorId) await notifyUser(api, owner, approved.special && !config.specialPublic ? `✅ Объявление #${id} одобрено. Оно появится на сайте после открытия раздела спецтехники.` : `✅ Объявление #${id} одобрено и опубликовано.`);
   return true;
 }
 
 export async function rejectListing(id: number, actorId: number, reason: string, api?: Api): Promise<boolean> {
+  let special = false;
   const owner = await withTx(async (tx) => {
     const r = (await tx.query(
       `UPDATE listings SET status='rejected', moderated_by=$2, moderated_at=now(), reject_reason=$3, updated_at=now()
-       WHERE id=$1 AND status='pending' RETURNING owner_id`, [id, actorId, reason.slice(0, 500)])).rows[0];
+       WHERE id=$1 AND status='pending' RETURNING owner_id, section`, [id, actorId, reason.slice(0, 500)])).rows[0];
     if (!r) return null;
     await tx.query('DELETE FROM listing_edit_review WHERE listing_id=$1', [id]);
     await audit(tx, actorId, 'reject', 'listing', id, { reason });
+    special = r.section === 'special';
     return r.owner_id as number;
   });
   if (owner === null) return false;
-  if (owner !== actorId) await notifyUser(api, owner, `❌ Объявление #${id} отклонено.\nПричина: ${reason}\nИсправьте и добавьте заново: /add`);
+  if (owner !== actorId) await notifyUser(api, owner, `❌ Объявление #${id} отклонено.\nПричина: ${reason}\n${special ? 'Исправьте объявление и отправьте снова.' : 'Исправьте и добавьте заново: /add'}`);
   return true;
 }
 

@@ -184,7 +184,7 @@ export async function changePrice(
   if (!Number.isInteger(priceDay) || priceDay <= 0 || priceDay > 10_000_000) throw new Error('Некорректная цена');
   const changed = await withTx(async (tx) => {
     const cur = (await tx.query(
-      `SELECT status::text AS status, price_day, price_week, price_month FROM listings WHERE id=$1 AND owner_id=$2 FOR UPDATE`, [listingId, ownerId])).rows[0];
+      `SELECT status::text AS status, price_day, price_week, price_month FROM listings WHERE id=$1 AND owner_id=$2 AND section='taxi' FOR UPDATE`, [listingId, ownerId])).rows[0];
     if (!cur) return null;
     // допустимость по ТЕКУЩЕМУ статусу — под той же блокировкой, что и запись (сайт передаёт свой список; по умолчанию — всё, кроме архива и блокировки)
     if (opts.allowedStatuses ? !opts.allowedStatuses.includes(cur.status) : ['archived', 'blocked'].includes(cur.status)) return opts.allowedStatuses ? ('forbidden' as const) : null;
@@ -387,7 +387,7 @@ const FILTER_SQL: Record<OwnerFilter, string> = {
 
 /** Счётчики по ВСЕМ объявлениям владельца (а не по загруженной странице). all — текущие, без архива. */
 export async function ownerCounts(ownerId: number): Promise<Record<OwnerFilter, number>> {
-  const rows = await q<{ status: string; n: number }>(`SELECT status::text AS status, count(*)::int AS n FROM listings WHERE owner_id=$1 GROUP BY status`, [ownerId]);
+  const rows = await q<{ status: string; n: number }>(`SELECT status::text AS status, count(*)::int AS n FROM listings WHERE owner_id=$1 AND section='taxi' GROUP BY status`, [ownerId]);
   const c: Record<OwnerFilter, number> = { all: 0, active: 0, rented: 0, paused: 0, pending: 0, rejected: 0, archived: 0 };
   for (const r of rows) {
     if (r.status !== 'archived') c.all += r.n;
@@ -398,7 +398,7 @@ export async function ownerCounts(ownerId: number): Promise<Record<OwnerFilter, 
 
 export async function listOwnerPage(ownerId: number, limit: number, offset: number, filter: OwnerFilter = 'all') {
   const where = FILTER_SQL[filter] ?? FILTER_SQL.all;
-  const total = (await q<{ n: number }>(`SELECT count(*)::int n FROM listings l WHERE l.owner_id=$1 AND ${where}`, [ownerId]))[0].n;
+  const total = (await q<{ n: number }>(`SELECT count(*)::int n FROM listings l WHERE l.owner_id=$1 AND l.section='taxi' AND ${where}`, [ownerId]))[0].n;
   const items = await q(
     `SELECT s.*, ${versionSql('s')} AS version, cp.message_id AS channel_message_id FROM (${SELECT_LISTING} WHERE l.owner_id=$1 AND ${where}) s
      LEFT JOIN channel_posts cp ON cp.listing_id=s.id
@@ -431,7 +431,7 @@ export async function getMeta() {
 export async function getPhoto(photoId: number, any = false) {
   return (await q<{ tg_file_id: string | null; storage_key: string | null; thumb_key: string | null; sha256: string | null; bytes: number | null; thumb_sha256: string | null; thumb_bytes: number | null }>(
     `SELECT p.tg_file_id, p.storage_key, p.thumb_key, p.sha256, p.bytes, p.thumb_sha256, p.thumb_bytes FROM photos p JOIN listings l ON l.id=p.listing_id
-     WHERE p.id=$1 AND ($2::boolean OR (l.status = ANY($3) AND NOT (l.id = ANY($4::bigint[]))))`, [photoId, any, PUBLIC_STATUSES, config.seoExcludeListingIds]))[0] ?? null;
+     WHERE p.id=$1 AND ($2::boolean OR (l.status = ANY($3) AND NOT (l.id = ANY($4::bigint[])) AND (l.section='taxi' OR $5::boolean)))`, [photoId, any, PUBLIC_STATUSES, config.seoExcludeListingIds, config.specialPublic]))[0] ?? null;
 }
 
 // ---------- Публичное представление (без контактов и внутренних полей) ----------
@@ -462,8 +462,8 @@ export async function recordView(listingId: number, ip: string, userAgent: strin
   const viewer = createHash('sha256').update(`${ip}|${userAgent}|${config.viewSalt}`).digest('hex').slice(0, 32);
   const ins = await q(
     `INSERT INTO listing_views (listing_id, viewer_hash)
-     SELECT id, $2 FROM listings WHERE id=$1 AND status = ANY($3) AND NOT (id = ANY($4::bigint[]))
-     ON CONFLICT DO NOTHING RETURNING 1`, [listingId, viewer, PUBLIC_STATUSES, config.seoExcludeListingIds]);
+     SELECT id, $2 FROM listings WHERE id=$1 AND status = ANY($3) AND NOT (id = ANY($4::bigint[])) AND (section='taxi' OR $5::boolean)
+     ON CONFLICT DO NOTHING RETURNING 1`, [listingId, viewer, PUBLIC_STATUSES, config.seoExcludeListingIds, config.specialPublic]);
   if (!ins[0]) return false;
   await q('UPDATE listings SET views=views+1 WHERE id=$1', [listingId]);
   return true;
@@ -478,7 +478,7 @@ export const ContactRequest = z.object({
 export async function getContactLink(listingId: number, raw: unknown, viewerId?: number | null, visitor?: Visitor): Promise<{ kind: string; url: string } | null> {
   const r = ContactRequest.parse(raw);
   const l = (await q<{ contact_phone: string | null; contact_telegram: string | null; owner_id: number }>(
-    `SELECT contact_phone, contact_telegram, owner_id FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[]))`, [listingId, config.seoExcludeListingIds]))[0];
+    `SELECT contact_phone, contact_telegram, owner_id FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[])) AND (section='taxi' OR $3::boolean)`, [listingId, config.seoExcludeListingIds, config.specialPublic]))[0];
   if (!l || (viewerId && (await q('SELECT 1 FROM user_blocks WHERE blocker_id=$1 AND blocked_id=$2', [viewerId, l.owner_id])).length)) return null;
   const { phone: digits, tg } = contactTargets(l.contact_phone, l.contact_telegram);
   const url = r.kind === 'call' && digits ? `tel:+${digits}`
@@ -495,7 +495,7 @@ export async function getContactLink(listingId: number, raw: unknown, viewerId?:
 // ---------- Избранное ----------
 
 export async function addFavorite(userId: number, listingId: number): Promise<boolean> {
-  const ok = await q(`SELECT 1 FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[]))`, [listingId, config.seoExcludeListingIds]);
+  const ok = await q(`SELECT 1 FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[])) AND (section='taxi' OR $3::boolean)`, [listingId, config.seoExcludeListingIds, config.specialPublic]);
   if (!ok[0]) return false;
   await q('INSERT INTO favorites (user_id, listing_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [userId, listingId]);
   return true;

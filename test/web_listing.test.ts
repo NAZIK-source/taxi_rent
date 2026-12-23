@@ -264,3 +264,21 @@ test('W11: нет контактного телефона (аккаунт Telegr
   const r = await u.br.call('POST', '/api/web/me/listings', { payload: body(uuid(60), ids) }); assert.equal(r.statusCode, 409); assert.equal(r.json().error, 'contact_required');
   assert.equal((await q('SELECT count(*)::int n FROM listings'))[0].n, 0); assert.equal((await q('SELECT count(*)::int n FROM photo_staging WHERE claimed_at IS NULL'))[0].n, 1);
 });
+
+test('спецтехника: размещение и правка через сайт с фото; на модерации, в такси не видно', async () => {
+  const u = await emailUser();
+  const payload = (draft: string, ids: number[], o: object = {}) => ({ draft_id: draft, accept_terms: true, category: 'excavator', make: 'JCB', model: '3CX', year: 2019, city: 'almaty',
+    price_shift: 90000, specs: { bucketM3: 1 }, photo_ids: ids, contact_phone: '+7 700 123 45 67', ...o });
+  const d1 = uuid(901);
+  const r = await u.br.call('POST', '/api/web/me/special', { payload: payload(d1, await stage(u, d1, 1)) });
+  assert.equal(r.statusCode, 201, r.body);
+  const id = r.json().id;
+  const d2 = uuid(902);
+  const e = await u.br.call('PUT', `/api/web/me/special/${id}`, { payload: payload(d2, await stage(u, d2, 1, 7), { price_shift: 95000 }) });
+  assert.equal(e.statusCode, 200, e.body);
+  const list = (await u.br.call('GET', '/api/web/me/special')).json();
+  assert.deepEqual([list.items.length, list.items[0].price_shift, list.items[0].photo_ids.length, list.items[0].status], [1, 95000, 2, 'pending']);
+  assert.equal((await u.br.call('GET', '/api/web/me/listings')).json().items.length, 0);
+  const other = await emailUser('+7 700 555 55 55');
+  assert.equal((await other.br.call('PUT', `/api/web/me/special/${id}`, { payload: payload(uuid(903), [], { contact_phone: '+7 700 555 55 55' }) })).statusCode, 404);
+});

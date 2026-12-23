@@ -49,13 +49,13 @@ export async function recordEvents(type: EventType, listingIds: number[], visito
               CASE WHEN $2::text = 'contact' THEN NOT EXISTS (SELECT 1 FROM listing_events e WHERE e.visitor_hash=$5 AND e.listing_id=l.id
                      AND e.type='contact' AND e.channel=$3::text AND e.created_at > now() - make_interval(mins => $9)) END
          FROM listings l JOIN categories c ON c.id = l.category_id
-        WHERE l.id = ANY($1::bigint[]) AND l.status IN ('active','rented','paused')
+        WHERE l.id = ANY($1::bigint[]) AND l.status IN ('active','rented','paused') AND (l.section = 'taxi' OR $10::boolean)
           AND ($6::bigint IS NULL OR l.owner_id IS DISTINCT FROM $6)
           AND NOT EXISTS (SELECT 1 FROM listing_events e WHERE e.visitor_hash=$5 AND e.listing_id=l.id AND e.type=$2::text
                 AND e.channel IS NOT DISTINCT FROM $3::text AND e.created_at > now() - make_interval(secs => $7))
           AND (SELECT count(*) FROM listing_events e WHERE e.visitor_hash=$5 AND e.listing_id=l.id AND e.type=$2::text
                 AND e.created_at > now() - interval '1 day') < $8`,
-      [ids, type, channel, v.source, v.hash, userId, DUP_SEC[type], DAY_CAP, UNIQUE_CONTACT_MIN]);
+      [ids, type, channel, v.source, v.hash, userId, DUP_SEC[type], DAY_CAP, UNIQUE_CONTACT_MIN, config.specialPublic]);
     return r.rowCount ?? 0;
   });
 }

@@ -21,8 +21,8 @@ function btn(text, cls, fn) { const b = el('button', 'btn btn-sm ' + cls, text);
 
 function pendingCard(p) {
   const c = el('div', 'md-card');
-  c.append(el('strong', '', `#${p.id} ${p.title || ''}`));
-  const price = [p.price_day && `${p.price_day} ₸/сут`, p.price_week && `${p.price_week} ₸/нед`].filter(Boolean).join(' · ');
+  c.append(el('strong', '', `#${p.id} ${p.title || ''}${p.section === 'special' ? ` · Спецтехника: ${p.category}` : ''}`));
+  const price = [p.price_hour && `${p.price_hour} ₸/час`, p.price_shift && `${p.price_shift} ₸/смена`, p.price_day && `${p.price_day} ₸/сут`, p.price_week && `${p.price_week} ₸/нед`, p.price_trip && `${p.price_trip} ₸/рейс`].filter(Boolean).join(' · ');
   c.append(el('span', 'md-meta', `${price}${p.deposit ? ` · залог ${p.deposit} ₸` : ''}${p.contact_phone ? ` · ${p.contact_phone}` : ''} · фото: ${p.photos}`));
   if (p.auto) { const t = el('div'); t.append(el('span', 'md-tag', 'Бот: ' + (DEC[p.auto.decision] || p.auto.decision))); c.append(t); if (p.auto.reasons.length) c.append(reasons(p.auto.reasons)); }
   const ph = el('div', 'md-ph');

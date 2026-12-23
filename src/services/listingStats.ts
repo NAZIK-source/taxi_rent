@@ -83,13 +83,14 @@ function shape(r: any, tracked: boolean): Metrics {
   };
 }
 
+const ATTRS = 'LEFT JOIN (SELECT listing_id, make, model FROM car_attrs UNION ALL SELECT listing_id, make, model FROM special_attrs) a ON a.listing_id = l.id';
 const GROUP_SQL: Record<(typeof GROUPS)[number], { key: string; label: string; join: string }> = {
   listing: { key: 'l.id', label: `'#' || l.id || ' ' || l.title`, join: '' },
   owner: { key: 'l.owner_id', label: `COALESCE(NULLIF(u.fleet_name,''), NULLIF(u.name,''), 'Без имени') || ' (#' || COALESCE(l.owner_id::text,'—') || ')'`, join: 'LEFT JOIN users u ON u.id = l.owner_id' },
   category: { key: 'k.id', label: 'k.name', join: 'JOIN categories k ON k.id = l.category_id' },
   city: { key: 'ci.id', label: 'ci.name', join: 'JOIN cities ci ON ci.id = l.city_id' },
-  make: { key: 'lower(a.make)', label: `COALESCE(min(a.make), 'Не указана')`, join: 'LEFT JOIN car_attrs a ON a.listing_id = l.id' },
-  model: { key: `lower(a.make || ' ' || a.model)`, label: `COALESCE(min(a.make || ' ' || a.model), 'Не указана')`, join: 'LEFT JOIN car_attrs a ON a.listing_id = l.id' },
+  make: { key: 'lower(a.make)', label: `COALESCE(min(a.make), 'Не указана')`, join: ATTRS },
+  model: { key: `lower(a.make || ' ' || a.model)`, label: `COALESCE(min(a.make || ' ' || a.model), 'Не указана')`, join: ATTRS },
   source: { key: 'e.source', label: `CASE e.source WHEN 'site' THEN 'Сайт' WHEN 'android' THEN 'Android' WHEN 'telegram' THEN 'Telegram' ELSE 'Источник неизвестен (история)' END`, join: '' },
 };
 
@@ -125,7 +126,7 @@ export async function getStats(p: StatsParams, ownerId: number | null) {
   const groupSql = ownerId !== null
     ? `${BASE} SELECT ${g.label} AS label, l.status::text AS status, ${METRICS}
          FROM listings l LEFT JOIN ev e ON e.listing_id = l.id ${CONV_JOIN}
-        WHERE l.owner_id = $4 AND l.status <> 'draft' AND ($3::text IS NULL OR (CASE WHEN l.category_id = (SELECT id FROM categories WHERE slug='cars') THEN 'taxi' ELSE 'special' END) = $3)
+        WHERE l.owner_id = $4 AND l.status <> 'draft' AND ($3::text IS NULL OR l.section = $3)
         GROUP BY l.id ORDER BY views DESC, l.id DESC`
     : `${BASE} SELECT ${g.label} AS label, ${METRICS} FROM ev e JOIN listings l ON l.id = e.listing_id ${g.join} ${CONV_JOIN}
         GROUP BY ${g.key}${g === GROUP_SQL.listing || g === GROUP_SQL.owner ? (g === GROUP_SQL.owner ? ', u.id' : '') : g === GROUP_SQL.category || g === GROUP_SQL.city ? ', 1' : ''}

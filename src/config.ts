@@ -105,6 +105,8 @@ export const config = {
   // Доверие «всем» (true) брало первую запись, а её клиент пишет сам: подмена IP обходила бы лимиты запросов. TRUST_PROXY=<список адресов/сетей через запятую> — свой список.
   trustProxy: (env.TRUST_PROXY === 'true' ? 'loopback,linklocal,uniquelocal' : env.TRUST_PROXY && env.TRUST_PROXY !== 'false' ? env.TRUST_PROXY : false) as string | boolean,
   channelShowPhone: env.CHANNEL_SHOW_PHONE === 'true', // по умолчанию номер текстом в канале НЕ показываем
+  // Спецтехника закрыта для публики, пока не наполнена: контакты, фото, карточки и статистика по ней снаружи недоступны.
+  specialPublic: env.SPECIAL_PUBLIC === 'true',
   // Кнопки WhatsApp/Telegram в постах канала ведут через /api/go (учёт переходов). Включать после проверки на телефонах.
   channelTrackedLinks: env.CHANNEL_TRACKED_LINKS === 'true',
   channelMinIntervalMs: Number(env.CHANNEL_MIN_INTERVAL_MS ?? 3100), // ~19 сообщений/мин, лимит Telegram — 20

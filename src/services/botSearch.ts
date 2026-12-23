@@ -144,7 +144,7 @@ export async function runSearch(r: Resolved, viewerId: number | null | undefined
 /** Города для выбора (справочник cities); сначала те, где есть объявления, видимые этому пользователю. */
 export async function cityOptions(viewerId?: number | null): Promise<{ id: number; name: string }[]> {
   return q(`SELECT c.id, c.name FROM cities c
-            ORDER BY EXISTS (SELECT 1 FROM listings l WHERE l.city_id=c.id AND l.status='active' AND NOT (l.id = ANY($1::bigint[]))
+            ORDER BY EXISTS (SELECT 1 FROM listings l WHERE l.city_id=c.id AND l.section='taxi' AND l.status='active' AND NOT (l.id = ANY($1::bigint[]))
                              AND ($2::bigint IS NULL OR NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id=$2 AND ub.blocked_id=l.owner_id))) DESC, c.id`, [EX(), viewerId ?? null]);
 }
 

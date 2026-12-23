@@ -29,7 +29,8 @@ import { emailLoginEnabled } from '../services/mailer.js';
 import { ContactError, contactPhoneOf, NotPendingError, PhoneFromBotError, registrationPending, setContactPhone } from '../services/registration.js';
 import { maskEmail } from '../services/emailLogin.js';
 import { hasPassword } from '../services/password.js';
-import { createWebListing, WebListingError, WEB_MIN_PHOTOS } from '../services/webListing.js';
+import { createWebListing, createWebSpecialListing, editWebSpecialListing, WebListingError, WEB_MIN_PHOTOS } from '../services/webListing.js';
+import { listOwnSpecial, PRICE_UNITS, SPECIAL_CATEGORIES } from '../services/specialListings.js';
 import { acquireUploadSlot, deleteStaged, DRAFT_ID_RE, listDraftPhotos, readStagedThumb, StagingError, uploadStaged, type StagedPhoto } from '../services/photoStaging.js';
 import { photoStorage } from '../services/photoStorage.js';
 import { photoLimit } from '../services/photoLimit.js';
@@ -525,6 +526,37 @@ export async function registerWebAuthRoutes(app: FastifyInstance, opts: { bot?: 
       if (e instanceof WebListingError) return reply.code(LISTING_HTTP[e.code] ?? 500).send({ error: e.code, field: e.field, message: e.message });
       throw e;
     }
+  });
+
+  // ───── спецтехника: тот же аккаунт, фото и модерация; отдельные от такси данные ─────
+  app.get('/api/web/me/special', lim(60, '1 minute'), async (req, reply) => {
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    return { categories: SPECIAL_CATEGORIES, units: PRICE_UNITS, items: await listOwnSpecial(p.userId) };
+  });
+  const saveSpecial = async (req: any, reply: any, id: number | null) => {
+    if (!csrfOk(req)) return forbidden(reply);
+    const p = await cookieUser(req);
+    if (!p) return reply.code(401).send(UNAUTH);
+    if (wrongAccount(req, p.userId)) return accountChanged(reply);
+    try {
+      if (id === null) {
+        const r = await createWebSpecialListing(p.userId, req.body);
+        if (r.created) routeToModeration(opts.bot?.api, r.id).catch((e) => console.error('web.moderation', e?.name ?? 'error'));
+        return reply.code(r.created ? 201 : 200).send({ ok: true, ...r });
+      }
+      if (!(await editWebSpecialListing(p.userId, id, req.body))) return reply.code(404).send({ error: 'not_found' });
+      routeToModeration(opts.bot?.api, id, true).catch((e) => console.error('web.moderation', e?.name ?? 'error'));
+      return { ok: true, id };
+    } catch (e) {
+      if (e instanceof WebListingError) return reply.code(LISTING_HTTP[e.code] ?? 500).send({ error: e.code, field: e.field, message: e.message });
+      throw e;
+    }
+  };
+  app.post('/api/web/me/special', { ...lim(20, '1 minute'), bodyLimit: 16 * 1024 }, (req, reply) => saveSpecial(req, reply, null));
+  app.put('/api/web/me/special/:id', { ...lim(20, '1 minute'), bodyLimit: 16 * 1024 }, async (req, reply) => {
+    const id = Number((req.params as any).id);
+    return Number.isSafeInteger(id) && id > 0 ? saveSpecial(req, reply, id) : reply.code(404).send({ error: 'not_found' });
   });
 
   // ───── жалобы и удаление аккаунта (требования Google Play) ─────

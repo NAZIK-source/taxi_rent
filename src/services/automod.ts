@@ -22,7 +22,7 @@ import { notifyAdmins, notifyAutoDecision } from '../bot/moderationNotice.js';
  * Подключение ИИ-модератора в будущем: registerModerator({ name, version, evaluate }). Дополнительные модераторы могут только ДОБАВИТЬ причину
  * для ручной проверки (их причины всегда понижаются до 'review'): ИИ не может ни одобрить то, что отметили правила, ни отклонить объявление в одиночку.
  */
-export const RULES_VERSION = '1';
+export const RULES_VERSION = '2';
 /** reject — автоотказ; review — ручная проверка; warn — предупреждение: записывается и показывается, но решение не блокирует. */
 export type Severity = 'reject' | 'review' | 'warn';
 export type Reason = { code: string; severity: Severity; message: string; field?: string };
@@ -34,6 +34,7 @@ export type Subject = {
   priceDay: number | null; priceWeek: number | null; priceMonth: number | null; deposit: number | null; mileageLimitKm: number | null;
   contactPhone: string | null; contactTelegram: string | null; citySlug: string | null;
   make: string | null; model: string | null; year: number | null; taxiApps: string[];
+  section?: 'taxi' | 'special'; priceHour?: number | null; priceShift?: number | null; priceTrip?: number | null;
   photos: { id: number; tgFileId: string | null; storageKey: string | null; sha256: string | null; width: number | null; height: number | null; bytes: number | null }[];
   facts: { makeKnown: boolean; modelKnown: boolean; exactDuplicateOf: number | null; sameTextOtherOwner: number | null; photoSharedWithOtherOwner: number | null;
     openReportsOnOwner: number; unreadablePhotos: number };
@@ -64,17 +65,20 @@ export const ruleModerator: Moderator = {
     const r: Reason[] = [];
     const add = (severity: Severity, code: string, message: string, field?: string) => r.push({ severity, code, message, ...(field ? { field } : {}) });
     const text = textOf(s);
+    const special = s.section === 'special';
 
     // обязательные поля и файлы (техническая валидация)
     if (!s.title || s.title.trim().length < 3) add('reject', 'no_title', 'Не заполнен заголовок объявления', 'title');
     if (!s.make) add('reject', 'no_make', 'Не указана марка', 'make');
     if (!s.model) add('reject', 'no_model', 'Не указана модель', 'model');
     if (!s.year) add('reject', 'no_year', 'Не указан год выпуска', 'year');
-    if (s.make && !s.facts.makeKnown) add('review', 'unknown_make', 'Марки нет в справочнике', 'make');
+    if (special) { /* справочника марок спецтехники нет */ }
+    else if (s.make && !s.facts.makeKnown) add('review', 'unknown_make', 'Марки нет в справочнике', 'make');
     else if (s.model && !s.facts.modelKnown) add('review', 'unknown_model', 'Модели нет в справочнике для этой марки', 'model');
-    if (!s.priceDay && !s.priceWeek && !s.priceMonth) add('reject', 'no_price', 'Не указана стоимость аренды', 'price');
+    const prices = special ? [s.priceHour, s.priceShift, s.priceDay, s.priceTrip] : [s.priceDay, s.priceWeek, s.priceMonth];
+    if (!prices.some(Boolean)) add('reject', 'no_price', 'Не указана стоимость аренды', 'price');
     if (!s.contactPhone && !s.contactTelegram) add('review', 'no_contact', 'Нет контакта для связи', 'contact');
-    if (!s.photos.length) add('reject', 'no_photos', 'Добавьте хотя бы одну фотографию автомобиля', 'photos');
+    if (!s.photos.length) add('reject', 'no_photos', `Добавьте хотя бы одну фотографию ${special ? 'техники' : 'автомобиля'}`, 'photos');
     if (s.photos.length && s.facts.unreadablePhotos >= s.photos.length) add('review', 'photos_all_unreadable', 'Ни одно фото не читается: нужна ручная проверка', 'photos');
     else if (s.facts.unreadablePhotos > 0) add('review', 'photo_unreadable', 'Часть фотографий не читается: одобрить автоматически нельзя', 'photos');
 
@@ -112,19 +116,28 @@ export async function evaluate(s: Subject): Promise<Verdict> {
 export async function loadSubject(id: number): Promise<Subject | null> {
   const l = (await q<any>(
     `SELECT l.id, l.status::text AS status, l.owner_id, l.prepared_by, l.title, l.description, l.fleet_terms, l.price_day, l.price_week, l.price_month, l.deposit, l.mileage_limit_km,
-            l.contact_phone, l.contact_telegram, l.taxi_apps, c.slug AS city_slug, a.make, a.model, a.year
-       FROM listings l LEFT JOIN car_attrs a ON a.listing_id=l.id LEFT JOIN cities c ON c.id=l.city_id WHERE l.id=$1`, [id]))[0];
+            l.contact_phone, l.contact_telegram, l.taxi_apps, c.slug AS city_slug, l.section, l.price_hour, l.price_shift, l.price_trip,
+            COALESCE(a.make, sa.make) AS make, COALESCE(a.model, sa.model) AS model, COALESCE(a.year, sa.year) AS year
+       FROM listings l LEFT JOIN car_attrs a ON a.listing_id=l.id LEFT JOIN special_attrs sa ON sa.listing_id=l.id LEFT JOIN cities c ON c.id=l.city_id WHERE l.id=$1`, [id]))[0];
   if (!l) return null;
   const photos = (await q<any>('SELECT id, tg_file_id, storage_key, sha256, width, height, bytes, thumb_key, thumb_sha256, thumb_bytes FROM photos WHERE listing_id=$1 ORDER BY position, id', [id]));
   const owner = l.owner_id;
-  const makeRow = l.make ? (await q<any>('SELECT id FROM car_makes WHERE lower(name_en)=lower($1) OR lower(name_ru)=lower($1) LIMIT 1', [l.make]))[0] : null;
+  const special = l.section === 'special';
+  const makeRow = !special && l.make ? (await q<any>('SELECT id FROM car_makes WHERE lower(name_en)=lower($1) OR lower(name_ru)=lower($1) LIMIT 1', [l.make]))[0] : null;
   const modelRow = makeRow && l.model ? (await q<any>('SELECT 1 FROM car_models WHERE make_id=$1 AND (lower(name_en)=lower($2) OR lower(name_ru)=lower($2)) LIMIT 1', [makeRow.id, l.model]))[0] : null;
   const live = `('pending','active','paused','rented')`;
-  const dup = owner ? (await q<any>(
+  const carDup = owner && !special ? (await q<any>(
     `SELECT l2.id FROM listings l2 JOIN car_attrs a2 ON a2.listing_id=l2.id
       WHERE l2.owner_id=$2 AND l2.id<>$1 AND l2.status::text IN ${live} AND a2.make=$3 AND a2.model=$4 AND a2.year IS NOT DISTINCT FROM $5 AND l2.city_id IS NOT DISTINCT FROM (SELECT city_id FROM listings WHERE id=$1)
         AND l2.price_day IS NOT DISTINCT FROM $6 AND l2.price_month IS NOT DISTINCT FROM $7 AND coalesce(l2.description,'')=coalesce($8,'') AND coalesce(l2.fleet_terms,'')=coalesce($9,'')
       ORDER BY l2.id LIMIT 1`, [id, owner, l.make, l.model, l.year, l.price_day, l.price_month, l.description, l.fleet_terms]))[0] : null;
+  const specialDup = owner && special ? (await q<any>(
+    `SELECT l2.id FROM listings l JOIN listings l2 ON l2.owner_id=l.owner_id AND l2.id<>l.id AND l2.category_id=l.category_id AND l2.city_id=l.city_id JOIN special_attrs a2 ON a2.listing_id=l2.id
+      WHERE l.id=$1 AND l2.status::text IN ${live} AND lower(a2.make)=lower($2) AND lower(a2.model)=lower($3) AND a2.year=$4
+        AND (l2.price_hour, l2.price_shift, l2.price_day, l2.price_trip) IS NOT DISTINCT FROM (l.price_hour, l.price_shift, l.price_day, l.price_trip)
+        AND coalesce(l2.description,'')=coalesce(l.description,'') AND coalesce(l2.fleet_terms,'')=coalesce(l.fleet_terms,'')
+      ORDER BY l2.id LIMIT 1`, [id, l.make, l.model, l.year]))[0] : null;
+  const dup = carDup ?? specialDup;
   const textOther = l.description && l.description.length >= 40 ? (await q<any>(
     `SELECT id FROM listings WHERE owner_id IS DISTINCT FROM $2 AND id<>$1 AND status::text IN ${live} AND description=$3 ORDER BY id LIMIT 1`, [id, owner, l.description]))[0] : null;
   const shas = photos.map((p: any) => p.sha256).filter(Boolean);
@@ -141,6 +154,7 @@ export async function loadSubject(id: number): Promise<Subject | null> {
     title: l.title, description: l.description, fleetTerms: l.fleet_terms, priceDay: l.price_day, priceWeek: l.price_week, priceMonth: l.price_month, deposit: l.deposit,
     mileageLimitKm: l.mileage_limit_km, contactPhone: l.contact_phone, contactTelegram: l.contact_telegram, citySlug: l.city_slug, make: l.make, model: l.model, year: l.year,
     taxiApps: l.taxi_apps ?? [],
+    section: l.section, priceHour: l.price_hour, priceShift: l.price_shift, priceTrip: l.price_trip,
     photos: photos.map((p: any) => ({ id: Number(p.id), tgFileId: p.tg_file_id, storageKey: p.storage_key, sha256: p.sha256, width: p.width, height: p.height, bytes: p.bytes })),
     facts: { makeKnown: !!makeRow, modelKnown: !!modelRow, exactDuplicateOf: dup ? Number(dup.id) : null, sameTextOtherOwner: textOther ? Number(textOther.id) : null,
       photoSharedWithOtherOwner: photoOther ? Number(photoOther.id) : null, openReportsOnOwner: reports, unreadablePhotos: unreadable },

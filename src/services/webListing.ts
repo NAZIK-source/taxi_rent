@@ -4,7 +4,8 @@ import { q } from '../db.js';
 import { photoStorage } from './photoStorage.js';
 import { photoLimit, PhotoLimitError } from './photoLimit.js';
 import { contactPhoneOf, registrationPending, samePhone } from './registration.js';
-import { createCarListingEx, TAXI_APPS, UserBlockedError, NewCarListing } from './listings.js';
+import { createCarListingEx, TAXI_APPS, UserBlockedError, NewCarListing, type CreateOptions } from './listings.js';
+import { createSpecialListing, updateSpecialListing } from './specialListings.js';
 import { attachStaged, DRAFT_ID_RE, removeWritten, StagingError } from './photoStaging.js';
 import { isDefiniteDbFailure } from './photoMirror.js';
 import type { Tx } from '../db.js';
@@ -61,6 +62,73 @@ export async function createWebListing(userId: number, raw: unknown): Promise<We
   if (b.photo_ids.length < WEB_MIN_PHOTOS) throw new WebListingError('photos_required', 'Добавьте хотя бы одну фотографию', 'photo_ids');
   if (b.photo_ids.length > photoLimit({ ownerId: userId })) throw new WebListingError('invalid', `Не более ${photoLimit()} фотографий`, 'photo_ids');
 
+  return persistWebListing(userId, b, (phone, opts) => createCarListingEx(userId, {
+    make: b.make, model: b.model, year: b.year, citySlug: b.city ?? 'almaty',
+    priceDay: b.price_day, priceWeek: b.price_week, priceMonth: b.price_month, deposit: b.deposit ?? 0, mileageLimitKm: b.mileage_limit_km,
+    gearbox: b.gearbox, fuel: b.fuel, taxiApps: b.taxi_apps ?? [], noDownpayment: b.no_downpayment ?? false, buyout: b.buyout ?? false,
+    delivery: b.delivery ?? false, fleetTerms: b.fleet_terms, description: b.description, contactPhone: phone,
+    makeId: b.make_id, modelId: b.model_id,
+  } as any, opts));
+}
+
+const SpecialBody = z.object({
+  draft_id: z.string().regex(DRAFT_ID_RE),
+  accept_terms: z.literal(true, { error: 'Примите правила сервиса' }),
+  category: z.string(), make: z.string(), model: z.string(), year: int, city: z.string().max(40),
+  price_hour: int.optional(), price_shift: int.optional(), price_day: int.optional(), price_trip: int.optional(),
+  with_operator: z.boolean().optional(), delivery: z.boolean().optional(),
+  specs: z.record(z.string(), z.union([z.number(), z.string()])).optional(),
+  description: z.string().optional(), terms: z.string().optional(),
+  photo_ids: z.array(int.positive()).max(10),
+  contact_phone: z.string().min(5).max(40),
+}).strict();
+type SpecialBodyT = z.infer<typeof SpecialBody>;
+const specialInput = (b: SpecialBodyT, phone: string) => ({
+  category: b.category, make: b.make, model: b.model, year: b.year, citySlug: b.city, priceHour: b.price_hour, priceShift: b.price_shift, priceDay: b.price_day, priceTrip: b.price_trip,
+  withOperator: b.with_operator, delivery: b.delivery, specs: b.specs, description: b.description, terms: b.terms, contactPhone: phone,
+}) as any;
+function parseSpecial(raw: unknown): SpecialBodyT {
+  const p = SpecialBody.safeParse(raw);
+  if (!p.success) { const i = p.error.issues[0]; throw new WebListingError('invalid', 'Проверьте поля объявления', String(i?.path?.[0] ?? '')); }
+  return p.data;
+}
+
+export async function createWebSpecialListing(userId: number, raw: unknown): Promise<WebListingResult> {
+  if (!config.webListingsEnabled || !photoStorage()) throw new WebListingError('disabled', 'Создание объявлений через сайт сейчас недоступно');
+  const b = parseSpecial(raw);
+  if (b.photo_ids.length < WEB_MIN_PHOTOS) throw new WebListingError('photos_required', 'Добавьте хотя бы одну фотографию', 'photo_ids');
+  if (b.photo_ids.length > photoLimit({ ownerId: userId })) throw new WebListingError('invalid', `Не более ${photoLimit()} фотографий`, 'photo_ids');
+  return persistWebListing(userId, b, (phone, opts) => createSpecialListing(userId, specialInput(b, phone), opts));
+}
+
+/** Правка полей и добавление новых фото (photo_ids — только новые загрузки). Удаление и порядок фото — вместе с формой на этапе 4. */
+export async function editWebSpecialListing(userId: number, listingId: number, raw: unknown): Promise<boolean> {
+  if (!config.webListingsEnabled || !photoStorage()) throw new WebListingError('disabled', 'Редактирование сейчас недоступно');
+  const b = parseSpecial(raw);
+  const phone = await contactPhoneOf(userId);
+  if (!phone || !samePhone(b.contact_phone, phone)) throw new WebListingError('phone_mismatch', 'Контактный номер изменился. Проверьте номер и подтвердите его');
+  const written: string[] = [];
+  let attached = false;
+  try {
+    return await updateSpecialListing(listingId, userId, specialInput(b, phone), async (tx) => {
+      if (!b.photo_ids.length) return;
+      const have = Number((await tx.query('SELECT count(*)::int AS n FROM photos WHERE listing_id=$1', [listingId])).rows[0].n);
+      if (have + b.photo_ids.length > photoLimit({ ownerId: userId })) throw new WebListingError('invalid', `Не более ${photoLimit()} фотографий`, 'photo_ids');
+      await attachStaged(tx, userId, b.draft_id, listingId, b.photo_ids, written);
+      attached = true;
+    });
+  } catch (e) {
+    if (!attached || isDefiniteDbFailure(e)) await removeWritten(written);
+    if (e instanceof ZodError) { const i = e.issues[0]; throw new WebListingError('invalid', i?.message || 'Проверьте поля объявления', String(i?.path?.[0] ?? '')); }
+    if (e instanceof UserBlockedError) throw new WebListingError('blocked', 'Аккаунт заблокирован');
+    if (e instanceof StagingError) throw new WebListingError('photos_gone', 'Фотографии устарели или уже использованы. Загрузите их заново', 'photo_ids');
+    if (e instanceof Error && e.message === 'Неизвестный город') throw new WebListingError('invalid', 'Неизвестный город', 'city');
+    throw e;
+  }
+}
+
+async function persistWebListing(userId: number, b: { draft_id: string; contact_phone: string; photo_ids: number[] },
+  create: (phone: string, opts: CreateOptions) => Promise<WebListingResult>): Promise<WebListingResult> {
   const key = `web:${b.draft_id}`;
   const existing = (await q<{ id: number }>('SELECT id FROM listings WHERE owner_id=$1 AND idempotency_key=$2', [userId, key]))[0];
   if (existing) return { id: existing.id, created: false };                       // повтор запроса: тот же результат, без новых лимитов и записей
@@ -82,13 +150,7 @@ export async function createWebListing(userId: number, raw: unknown): Promise<We
     return true;
   };
   try {
-    return await createCarListingEx(userId, {
-      make: b.make, model: b.model, year: b.year, citySlug: b.city ?? 'almaty',
-      priceDay: b.price_day, priceWeek: b.price_week, priceMonth: b.price_month, deposit: b.deposit ?? 0, mileageLimitKm: b.mileage_limit_km,
-      gearbox: b.gearbox, fuel: b.fuel, taxiApps: b.taxi_apps ?? [], noDownpayment: b.no_downpayment ?? false, buyout: b.buyout ?? false,
-      delivery: b.delivery ?? false, fleetTerms: b.fleet_terms, description: b.description, contactPhone: phone,
-      makeId: b.make_id, modelId: b.model_id,
-    } as any, {
+    return await create(phone, {
       source: 'web', idempotencyKey: key, attachCount: b.photo_ids.length, claim,
       attach: async (tx, id) => { await recordTermsConsent(tx, userId); await attachStaged(tx, userId, b.draft_id, id, b.photo_ids, written); attached = true; },
     });
