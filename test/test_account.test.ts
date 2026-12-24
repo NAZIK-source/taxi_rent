@@ -131,3 +131,23 @@ test('T5: владелец с is_test видит свои объявления �
   assert.equal((await other('GET', `/api/web/me/listings/${car1}/edit`)).statusCode, 404);
   assert.equal((await other('GET', `/api/web/me/special/${sp}`)).statusCode, 404);
 });
+
+test('T6 (регрессия): у опубликованного объявления тестового аккаунта в кабинете фото идёт по защищённому адресу владельца, а не по публичному', async () => {
+  const call = await webLogin(2002);                                   // tester (is_test)
+  const t = await createCarListing(tester, car()); await q(`INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,'f9',0)`, [t]);
+  const r = await createCarListing(real, car()); await q(`INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,'f8',0)`, [r]);
+  await approveListing(t, admin); await approveListing(r, admin);
+  const tp = Number((await q('SELECT id FROM photos WHERE listing_id=$1', [t]))[0].id); const rp = Number((await q('SELECT id FROM photos WHERE listing_id=$1', [r]))[0].id);
+  const item = (await call('GET', '/api/web/me/listings')).json().items.find((x: any) => Number(x.id) === t);
+  assert.equal(item.status, 'active'); assert.equal(item.photo_url, `/api/web/me/photos/${tp}`, 'не публичный /api/photos/…, который для тестового аккаунта закрыт');
+  assert.equal(item.public_url, null); assert.equal(item.channel_url, null);
+  assert.notEqual((await call('GET', item.photo_url)).statusCode, 404, 'владелец получает своё фото');
+  assert.equal((await app.inject({ method: 'GET', url: `/api/photos/${tp}` })).statusCode, 404, 'публично — закрыто');
+  assert.equal((await app.inject({ method: 'GET', url: `/api/photos/${tp}/thumb` })).statusCode, 404);
+  const other = await webLogin(2001);
+  assert.equal((await other('GET', `/api/web/me/photos/${tp}`)).statusCode, 404, 'посторонний не получает');
+  assert.equal((await app.inject({ method: 'GET', url: `/api/web/me/photos/${tp}` })).statusCode, 401, 'без входа — нет');
+  // положительный контроль: у обычного пользователя опубликованное фото по-прежнему публичное
+  const myOther = (await other('GET', '/api/web/me/listings')).json().items.find((x: any) => Number(x.id) === r);
+  assert.equal(myOther.photo_url, `/api/photos/${rp}`); assert.equal(myOther.public_url, `/car/?id=${r}`);
+});

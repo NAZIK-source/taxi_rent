@@ -66,7 +66,8 @@ export function ownerActions(status: string): string[] {
 
 /** Явный DTO собственного объявления: без owner_id, контактов, Telegram-идентификаторов и прочих внутренних полей. Причина отказа — только для rejected. */
 export function ownListingDto(l: any, photoBase: string) {
-  const publicStatus = PUBLIC_STATUSES.includes(l.status);
+  // Объявления тестового аккаунта публично не показываются: у них нет публичных адресов, фото — только защищённой выдачей владельцу.
+  const publicStatus = PUBLIC_STATUSES.includes(l.status) && !l.is_test;
   const photoId = Array.isArray(l.photo_ids) && l.photo_ids.length ? Number(l.photo_ids[0]) : null;
   return {
     id: Number(l.id),
