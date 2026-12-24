@@ -90,7 +90,7 @@ export async function createSpecialListing(ownerId: number, raw: NewSpecialListi
 /** Свои объявления спецтехники (без архивных). */
 export async function listOwnSpecial(ownerId: number) {
   return q(
-    `SELECT l.id, l.status::text AS status, l.reject_reason, (SELECT count(*)::int FROM listing_views v WHERE v.listing_id=l.id) AS views, ${versionSql('l')} AS version, c.slug AS category, c.name AS category_name, ci.slug AS city, a.make, a.model, a.year, a.specs,
+    `SELECT l.id, l.is_test, l.status::text AS status, l.reject_reason, (SELECT count(*)::int FROM listing_views v WHERE v.listing_id=l.id) AS views, ${versionSql('l')} AS version, c.slug AS category, c.name AS category_name, ci.slug AS city, a.make, a.model, a.year, a.specs,
             l.price_hour, l.price_shift, l.price_day, l.price_trip, l.with_driver AS with_operator, l.delivery, l.description, l.fleet_terms AS terms,
             COALESCE((SELECT json_agg(p.id ORDER BY p.position, p.id) FROM photos p WHERE p.listing_id=l.id), '[]') AS photo_ids
        FROM listings l JOIN special_attrs a ON a.listing_id=l.id JOIN categories c ON c.id=l.category_id JOIN cities ci ON ci.id=l.city_id

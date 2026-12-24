@@ -44,7 +44,7 @@ export async function mountSpecial(box) {
       ...(NEXT[l.status] || []).map(([to, label]) => btn(label, 'btn-line', () => act(l, 'status', { status: to, from: l.status }))),
       h('a', { class: 'btn btn-sm btn-y', href: '/special/place/?edit=' + l.id }, 'Редактировать'),
       l.status === 'draft' ? btn('Подтвердить и отправить на модерацию', 'btn-y', () => confirmRow(slot, 'Проверьте фото, цены и условия. Отправляя, вы принимаете правила сервиса.', 'Принимаю и отправляю', () => act(l, 'submit', { version: l.version, accept_terms: true }))) : '',
-      l.status === 'active' ? h('a', { class: 'btn btn-sm btn-line', href: '/special/?id=' + l.id }, 'Открыть') : '',
+      l.status === 'active' && !l.is_test ? h('a', { class: 'btn btn-sm btn-line', href: '/special/?id=' + l.id }, 'Открыть') : '',   // объявления тестового аккаунта публично не показываются
       btn('В архив', 'btn-ghost-bad', () => confirmRow(slot, 'Объявление исчезнет из раздела. Восстановить нельзя.', 'В архив', () => act(l, 'archive', { version: l.version }))));
     return h('article', { class: 'cab-card' },
       h('div', { class: 'cab-top' }, media, h('div', { class: 'cab-info' },

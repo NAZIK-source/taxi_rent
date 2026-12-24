@@ -151,3 +151,18 @@ test('T6 (регрессия): у опубликованного объявле�
   const myOther = (await other('GET', '/api/web/me/listings')).json().items.find((x: any) => Number(x.id) === r);
   assert.equal(myOther.photo_url, `/api/photos/${rp}`); assert.equal(myOther.public_url, `/car/?id=${r}`);
 });
+
+test('T7: кнопки «Открыть на сайте» (такси) и «Открыть» (спецтехника) не ведут тестового владельца на страницу 404', async () => {
+  const call = await webLogin(2002);
+  const t = await createCarListing(tester, car()); const sp = (await createSpecialListing(tester, crane(), { photoFileIds: ['f1'] })).id;
+  await approveListing(t, admin); await approveListing(sp, admin);
+  assert.equal((await call('GET', '/api/web/me/listings')).json().items.find((x: any) => Number(x.id) === t).public_url, null, 'кнопка такси скрыта');
+  const own = (await call('GET', '/api/web/me/special')).json().items.find((x: any) => Number(x.id) === sp);
+  assert.equal(own.is_test, true, 'кабинет спецтехники знает, что объявление тестовое');
+  const js = (await import('node:fs')).readFileSync(new URL('../site/assets/js/cabinet-special.js', import.meta.url), 'utf8');
+  assert.match(js, /l\.status === 'active' && !l\.is_test \? h\('a'[^\n]*\/special\/\?id=/, 'кнопка «Открыть» скрыта для is_test');
+  assert.equal((await app.inject({ method: 'GET', url: `/car/?id=${t}` })).statusCode, 404, 'публичная страница закрыта — поэтому кнопки быть не должно');
+  // обычный владелец: кнопка по-прежнему есть
+  const r = await createCarListing(real, car()); await approveListing(r, admin);
+  assert.equal((await (await webLogin(2001))('GET', '/api/web/me/listings')).json().items.find((x: any) => Number(x.id) === r).public_url, `/car/?id=${r}`);
+});
