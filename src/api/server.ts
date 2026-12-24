@@ -185,7 +185,7 @@ export function buildServer(bot?: Bot) {
 
     pub.get('/api/listings/:id', async (req, reply) => {
       const l = await getListing(idOf(req));
-      if (!l || !PUBLIC_STATUSES.includes(l.status) || config.seoExcludeListingIds.includes(Number(l.id))) return reply.code(404).send({ error: 'Не найдено' });
+      if (!l || !PUBLIC_STATUSES.includes(l.status) || config.seoExcludeListingIds.includes(Number(l.id)) || l.is_test) return reply.code(404).send({ error: 'Не найдено' });
       const viewer = await viewerOf(req);
       if (viewer) { reply.header('cache-control', 'private, no-store'); if (await isOwnerHidden(viewer, Number(l.owner_id))) return reply.code(404).send({ error: 'Не найдено' }); }
       // уровень арендодателя — из тех же фактов и правил, что в кабинете; наружу только уровень, без внутренних данных владельца

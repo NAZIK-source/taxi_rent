@@ -280,7 +280,7 @@ export async function archiveListing(listingId: number, ownerId: number): Promis
 const SELECT_LISTING = `
   SELECT l.id, l.slug, l.title, l.description, l.price_day, l.price_week, l.price_month, l.deposit, l.mileage_limit_km,
          l.delivery, l.taxi_apps, l.no_downpayment, l.buyout, l.fleet_terms,
-         l.contact_phone, l.contact_telegram, l.status, EXISTS(SELECT 1 FROM listing_edit_review er WHERE er.listing_id=l.id) AS needs_review, l.reject_reason, l.views, l.created_at, l.updated_at, l.published_at, l.owner_id,
+         l.contact_phone, l.contact_telegram, l.status, l.is_test, EXISTS(SELECT 1 FROM listing_edit_review er WHERE er.listing_id=l.id) AS needs_review, l.reject_reason, l.views, l.created_at, l.updated_at, l.published_at, l.owner_id,
          COALESCE(u.fleet_name, NULLIF(split_part(u.name, ' ', 1), '')) AS owner_name,
          c.slug AS city_slug, c.name AS city,
          a.make, a.model, a.year, a.gearbox, a.fuel, a.car_class,
@@ -323,7 +323,7 @@ const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => '\\' + c);
 
 export async function searchListings(raw: unknown, viewerId?: number | null) {
   const p = SearchParams.parse(raw);
-  const where: string[] = [`l.status='active'`];
+  const where: string[] = [`l.status='active'`, 'NOT l.is_test'];
   const args: unknown[] = [];
   const add = (sql: string, v: unknown) => { args.push(v); where.push(sql.replace('?', `$${args.length}`)); };
   if (config.seoExcludeListingIds.length) add('NOT (l.id = ANY(?::bigint[]))', config.seoExcludeListingIds);   // тестовые объявления не показываются публично
@@ -422,7 +422,7 @@ export async function getOwnPhoto(photoId: number, ownerId: number) {
 export async function getMeta() {
   const [cities, makes] = await Promise.all([
     q('SELECT slug, name FROM cities ORDER BY id'),
-    q(`SELECT min(a.make) AS make, count(*)::int AS n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' AND NOT (l.id = ANY($1::bigint[])) GROUP BY lower(a.make) ORDER BY n DESC, min(a.make)`, [config.seoExcludeListingIds]),
+    q(`SELECT min(a.make) AS make, count(*)::int AS n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' AND NOT (l.id = ANY($1::bigint[])) AND NOT l.is_test GROUP BY lower(a.make) ORDER BY n DESC, min(a.make)`, [config.seoExcludeListingIds]),
   ]);
   return { cities, makes: makes.map((m: any) => ({ ...m, make: brandDisplay(m.make) })), taxiApps: TAXI_APPS.map((id) => ({ id, name: TAXI_APP_LABEL[id] })) };
 }
@@ -431,7 +431,7 @@ export async function getMeta() {
 export async function getPhoto(photoId: number, any = false) {
   return (await q<{ tg_file_id: string | null; storage_key: string | null; thumb_key: string | null; sha256: string | null; bytes: number | null; thumb_sha256: string | null; thumb_bytes: number | null }>(
     `SELECT p.tg_file_id, p.storage_key, p.thumb_key, p.sha256, p.bytes, p.thumb_sha256, p.thumb_bytes FROM photos p JOIN listings l ON l.id=p.listing_id
-     WHERE p.id=$1 AND ($2::boolean OR (l.status = ANY($3) AND NOT (l.id = ANY($4::bigint[])) AND (l.section='taxi' OR $5::boolean)))`, [photoId, any, PUBLIC_STATUSES, config.seoExcludeListingIds, config.specialPublic]))[0] ?? null;
+     WHERE p.id=$1 AND ($2::boolean OR (l.status = ANY($3) AND NOT (l.id = ANY($4::bigint[])) AND NOT l.is_test AND (l.section='taxi' OR $5::boolean)))`, [photoId, any, PUBLIC_STATUSES, config.seoExcludeListingIds, config.specialPublic]))[0] ?? null;
 }
 
 // ---------- Публичное представление (без контактов и внутренних полей) ----------
@@ -441,7 +441,7 @@ export async function getPhoto(photoId: number, any = false) {
  * Сами контакты выдаёт getContactLink — с лимитами и записью в статистику.
  */
 export function toPublic(l: any) {
-  const { owner_id: _o, reject_reason: _r, contact_phone, contact_telegram, moderated_by: _m, ...pub } = l;
+  const { owner_id: _o, reject_reason: _r, contact_phone, contact_telegram, moderated_by: _m, is_test: _t, ...pub } = l;
   // Контакты доступны только у active. У rented/paused флаги false: кнопок связи нет ни на сайте, ни в API (и сервер их всё равно не выдаст).
   const t = pub.status === 'active' ? contactTargets(contact_phone, contact_telegram) : { phone: null, tg: null };
   return { ...pub, make: brandDisplay(pub.make), title: brandDisplay(pub.title), contacts: { call: !!t.phone, whatsapp: !!t.phone, telegram: !!t.tg } };
@@ -462,7 +462,7 @@ export async function recordView(listingId: number, ip: string, userAgent: strin
   const viewer = createHash('sha256').update(`${ip}|${userAgent}|${config.viewSalt}`).digest('hex').slice(0, 32);
   const ins = await q(
     `INSERT INTO listing_views (listing_id, viewer_hash)
-     SELECT id, $2 FROM listings WHERE id=$1 AND status = ANY($3) AND NOT (id = ANY($4::bigint[])) AND (section='taxi' OR $5::boolean)
+     SELECT id, $2 FROM listings WHERE id=$1 AND status = ANY($3) AND NOT (id = ANY($4::bigint[])) AND NOT is_test AND (section='taxi' OR $5::boolean)
      ON CONFLICT DO NOTHING RETURNING 1`, [listingId, viewer, PUBLIC_STATUSES, config.seoExcludeListingIds, config.specialPublic]);
   if (!ins[0]) return false;
   await q('UPDATE listings SET views=views+1 WHERE id=$1', [listingId]);
@@ -478,7 +478,7 @@ export const ContactRequest = z.object({
 export async function getContactLink(listingId: number, raw: unknown, viewerId?: number | null, visitor?: Visitor): Promise<{ kind: string; url: string } | null> {
   const r = ContactRequest.parse(raw);
   const l = (await q<{ contact_phone: string | null; contact_telegram: string | null; owner_id: number }>(
-    `SELECT contact_phone, contact_telegram, owner_id FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[])) AND (section='taxi' OR $3::boolean)`, [listingId, config.seoExcludeListingIds, config.specialPublic]))[0];
+    `SELECT contact_phone, contact_telegram, owner_id FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[])) AND NOT is_test AND (section='taxi' OR $3::boolean)`, [listingId, config.seoExcludeListingIds, config.specialPublic]))[0];
   if (!l || (viewerId && (await q('SELECT 1 FROM user_blocks WHERE blocker_id=$1 AND blocked_id=$2', [viewerId, l.owner_id])).length)) return null;
   const { phone: digits, tg } = contactTargets(l.contact_phone, l.contact_telegram);
   const url = r.kind === 'call' && digits ? `tel:+${digits}`
@@ -486,7 +486,8 @@ export async function getContactLink(listingId: number, raw: unknown, viewerId?:
     : r.kind === 'telegram' && tg ? `https://t.me/${tg}` : null;
   if (!url) return null;
   // visit_id сохраняем, только если такой визит существует: чужой/устаревший UUID не должен ломать выдачу контакта (FK → 500).
-  await q('INSERT INTO contact_events (listing_id, kind, visit_id) VALUES ($1,$2,(SELECT id FROM visits WHERE id=$3::uuid))', [listingId, r.kind, r.visitId ?? null]);
+  const testViewer = !!viewerId && (await q('SELECT 1 FROM users WHERE id=$1 AND is_test', [viewerId])).length > 0;     // тестовый аккаунт в статистику не пишется
+  if (!testViewer) await q('INSERT INTO contact_events (listing_id, kind, visit_id) VALUES ($1,$2,(SELECT id FROM visits WHERE id=$3::uuid))', [listingId, r.kind, r.visitId ?? null]);
   // без visitor вызывает только Telegram-бот
   await recordEventsSafe('contact', [listingId], visitor ?? { source: 'telegram', userId: viewerId }, r.kind);
   return { kind: r.kind, url };
@@ -495,7 +496,7 @@ export async function getContactLink(listingId: number, raw: unknown, viewerId?:
 // ---------- Избранное ----------
 
 export async function addFavorite(userId: number, listingId: number): Promise<boolean> {
-  const ok = await q(`SELECT 1 FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[])) AND (section='taxi' OR $3::boolean)`, [listingId, config.seoExcludeListingIds, config.specialPublic]);
+  const ok = await q(`SELECT 1 FROM listings WHERE id=$1 AND status='active' AND NOT (id = ANY($2::bigint[])) AND NOT is_test AND (section='taxi' OR $3::boolean)`, [listingId, config.seoExcludeListingIds, config.specialPublic]);
   if (!ok[0]) return false;
   await q('INSERT INTO favorites (user_id, listing_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [userId, listingId]);
   return true;
@@ -504,7 +505,7 @@ export async function removeFavorite(userId: number, listingId: number) {
   await q('DELETE FROM favorites WHERE user_id=$1 AND listing_id=$2', [userId, listingId]);
 }
 export async function listFavorites(userId: number) {
-  return q(`${SELECT_LISTING} JOIN favorites f ON f.listing_id=l.id AND f.user_id=$1 WHERE l.status IN ('active','rented','paused') AND NOT (l.id = ANY($2::bigint[])) ORDER BY f.created_at DESC`, [userId, config.seoExcludeListingIds]);
+  return q(`${SELECT_LISTING} JOIN favorites f ON f.listing_id=l.id AND f.user_id=$1 WHERE l.status IN ('active','rented','paused') AND NOT (l.id = ANY($2::bigint[])) AND NOT l.is_test ORDER BY f.created_at DESC`, [userId, config.seoExcludeListingIds]);
 }
 
 // ---------- Аналитика: визиты (UTM) и обращения ----------

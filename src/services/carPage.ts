@@ -43,7 +43,7 @@ export async function renderCarPage(rawId: unknown): Promise<{ status: number; h
   const id = /^[1-9][0-9]{0,15}$/.test(String(rawId ?? '')) ? Number(rawId) : 0;
   if (!id || !Number.isSafeInteger(id)) return notFound();
   const l = await getListing(id);
-  if (!l || !PUBLIC_STATUSES.includes(l.status) || config.seoExcludeListingIds.includes(id)) return notFound();
+  if (!l || !PUBLIC_STATUSES.includes(l.status) || config.seoExcludeListingIds.includes(id) || l.is_test) return notFound();
   const p: any = toPublic(l);
   const url = `${base}/car/?id=${id}`;
   const price = p.price_day || p.price_week || p.price_month;

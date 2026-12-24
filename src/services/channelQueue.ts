@@ -15,7 +15,7 @@ type Queryable = { query: (text: string, params?: unknown[]) => Promise<unknown>
  */
 export async function enqueueChannelSync(listingId: number, db: Queryable = pool): Promise<void> {
   await db.query(
-    `INSERT INTO channel_jobs (listing_id) VALUES ($1)
+    `INSERT INTO channel_jobs (listing_id) SELECT $1::bigint WHERE NOT EXISTS (SELECT 1 FROM listings WHERE id=$1::bigint AND is_test)   -- объявления тестового аккаунта в канал не попадают
      ON CONFLICT (listing_id) DO UPDATE SET
        version = channel_jobs.version + 1,
        requested_at = clock_timestamp(),

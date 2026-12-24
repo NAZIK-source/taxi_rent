@@ -41,6 +41,7 @@ export async function recordEvents(type: EventType, listingIds: number[], visito
   if (!v || !ids.length) return 0;
   const userId = visitor.userId ?? null;
   if (userId && (await q(`SELECT 1 FROM user_roles WHERE user_id=$1 AND role IN ('admin','moderator')`, [userId])).length) return 0;
+  if (userId && (await q('SELECT 1 FROM users WHERE id=$1 AND is_test', [userId])).length) return 0;        // тестовый аккаунт (проверка Google Play) в статистику не пишется
   return withTx(async (tx) => {
     await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`ev:${v.hash}`]);   // параллельные запросы одного посетителя — по очереди
     const r = await tx.query(
@@ -49,7 +50,7 @@ export async function recordEvents(type: EventType, listingIds: number[], visito
               CASE WHEN $2::text = 'contact' THEN NOT EXISTS (SELECT 1 FROM listing_events e WHERE e.visitor_hash=$5 AND e.listing_id=l.id
                      AND e.type='contact' AND e.channel=$3::text AND e.created_at > now() - make_interval(mins => $9)) END
          FROM listings l JOIN categories c ON c.id = l.category_id
-        WHERE l.id = ANY($1::bigint[]) AND l.status IN ('active','rented','paused') AND (l.section = 'taxi' OR $10::boolean)
+        WHERE l.id = ANY($1::bigint[]) AND NOT l.is_test AND l.status IN ('active','rented','paused') AND (l.section = 'taxi' OR $10::boolean)
           AND ($6::bigint IS NULL OR l.owner_id IS DISTINCT FROM $6)
           AND NOT EXISTS (SELECT 1 FROM listing_events e WHERE e.visitor_hash=$5 AND e.listing_id=l.id AND e.type=$2::text
                 AND e.channel IS NOT DISTINCT FROM $3::text AND e.created_at > now() - make_interval(secs => $7))

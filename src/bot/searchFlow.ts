@@ -215,7 +215,7 @@ export function registerBotSearch(bot: Bot<any>) {
   const alert = (ctx: any, t: string) => ctx.answerCallbackQuery({ text: t, show_alert: true }).catch(() => {});
   async function contactMenu(ctx: any, id: number) {
     const l = await getListing(id);
-    if (!l || l.status !== 'active' || config.seoExcludeListingIds.includes(id)) return alert(ctx, 'Объявление уже недоступно. Нажмите «Фильтры» или «Сбросить» и найдите другое.');
+    if (!l || l.status !== 'active' || config.seoExcludeListingIds.includes(id) || l.is_test) return alert(ctx, 'Объявление уже недоступно. Нажмите «Фильтры» или «Сбросить» и найдите другое.');
     const t = contactTargets(l.contact_phone, l.contact_telegram);
     if (!t.tg && !t.phone) return alert(ctx, 'Контакты владельца недоступны. Откройте объявление на сайте.');
     await ctx.answerCallbackQuery().catch(() => {});

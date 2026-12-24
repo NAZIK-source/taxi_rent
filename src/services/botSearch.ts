@@ -75,7 +75,7 @@ async function activePairs(viewerId?: number | null): Promise<LegacyRow[]> {
   return q<LegacyRow>(
     `SELECT DISTINCT a.make_id, a.make, a.model_id, a.model
      FROM car_attrs a JOIN listings l ON l.id=a.listing_id
-     WHERE l.status='active' AND NOT (l.id = ANY($1::bigint[]))
+     WHERE l.status='active' AND NOT (l.id = ANY($1::bigint[])) AND NOT l.is_test
        AND ($2::bigint IS NULL OR NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id=$2 AND ub.blocked_id=l.owner_id))`, [EX(), viewerId ?? null]);
 }
 
@@ -144,7 +144,7 @@ export async function runSearch(r: Resolved, viewerId: number | null | undefined
 /** Города для выбора (справочник cities); сначала те, где есть объявления, видимые этому пользователю. */
 export async function cityOptions(viewerId?: number | null): Promise<{ id: number; name: string }[]> {
   return q(`SELECT c.id, c.name FROM cities c
-            ORDER BY EXISTS (SELECT 1 FROM listings l WHERE l.city_id=c.id AND l.section='taxi' AND l.status='active' AND NOT (l.id = ANY($1::bigint[]))
+            ORDER BY EXISTS (SELECT 1 FROM listings l WHERE l.city_id=c.id AND l.section='taxi' AND l.status='active' AND NOT (l.id = ANY($1::bigint[])) AND NOT l.is_test
                              AND ($2::bigint IS NULL OR NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id=$2 AND ub.blocked_id=l.owner_id))) DESC, c.id`, [EX(), viewerId ?? null]);
 }
 

@@ -133,7 +133,7 @@ async function syncChannelLocked(api: Api, listingId: number): Promise<SyncOutco
   const post = (await q('SELECT * FROM channel_posts WHERE listing_id=$1', [listingId]))[0];
 
   // В канале только одобренные объявления. Остальное (архив, блок, pending, rejected) — снимаем.
-  if (!l || !PUBLIC_STATUSES.includes(l.status)) {
+  if (!l || !PUBLIC_STATUSES.includes(l.status) || l.is_test) {
     if (!post) return 'noop';
     await api.deleteMessage(post.chat_id, post.message_id).catch((e) => { if (!notFound(e)) throw e; });
     await q('DELETE FROM channel_posts WHERE listing_id=$1', [listingId]);

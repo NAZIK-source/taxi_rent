@@ -173,19 +173,19 @@ export async function listAudit(limit = 100, entity?: string) {
 export async function getStats() {
   const one = async (sql: string) => (await q<{ n: number }>(sql))[0].n;
   const [users, owners, active, pending, views, contacts, visits, convertedVisits, byApp, topMakes, avgPrices, queue] = await Promise.all([
-    one(`SELECT count(*)::int n FROM users`),
-    one(`SELECT count(DISTINCT owner_id)::int n FROM listings`),
-    one(`SELECT count(*)::int n FROM listings WHERE status='active'`),
-    one(`SELECT count(*)::int n FROM listings WHERE status='pending'`),
-    one(`SELECT COALESCE(sum(views),0)::int n FROM listings`),
-    one(`SELECT count(*)::int n FROM contact_events`),
+    one(`SELECT count(*)::int n FROM users WHERE NOT is_test`),
+    one(`SELECT count(DISTINCT owner_id)::int n FROM listings WHERE NOT is_test`),
+    one(`SELECT count(*)::int n FROM listings WHERE status='active' AND NOT is_test`),
+    one(`SELECT count(*)::int n FROM listings WHERE status='pending' AND NOT is_test`),
+    one(`SELECT COALESCE(sum(views),0)::int n FROM listings WHERE NOT is_test`),
+    one(`SELECT count(*)::int n FROM contact_events c0 WHERE NOT EXISTS (SELECT 1 FROM listings l0 WHERE l0.id=c0.listing_id AND l0.is_test)`),
     one(`SELECT count(*)::int n FROM visits`),
     one(`SELECT count(DISTINCT visit_id)::int n FROM contact_events WHERE visit_id IS NOT NULL`),
     q(`SELECT COALESCE(v.utm_source,'(direct)') AS source, count(DISTINCT v.id)::int AS visits, count(c.id)::int AS contacts
        FROM visits v LEFT JOIN contact_events c ON c.visit_id=v.id GROUP BY 1 ORDER BY visits DESC LIMIT 20`),
-    q(`SELECT a.make, count(*)::int n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' GROUP BY 1 ORDER BY n DESC LIMIT 10`),
+    q(`SELECT a.make, count(*)::int n FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' AND NOT l.is_test GROUP BY 1 ORDER BY n DESC LIMIT 10`),
     q(`SELECT a.make, round(avg(l.price_day))::int AS avg_day, round(avg(l.price_week))::int AS avg_week
-       FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' GROUP BY 1 ORDER BY count(*) DESC LIMIT 10`),
+       FROM car_attrs a JOIN listings l ON l.id=a.listing_id WHERE l.status='active' AND NOT l.is_test GROUP BY 1 ORDER BY count(*) DESC LIMIT 10`),
     queueStats(),
   ]);
   return {

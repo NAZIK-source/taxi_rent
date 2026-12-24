@@ -10,7 +10,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 export async function buildSitemap(): Promise<string> {
   const base = new URL(config.siteUrl).origin;
   const rows = await q(
-    `SELECT l.id, l.updated_at, l.section FROM listings l WHERE l.status='active' AND (l.section='taxi' OR $2::boolean) AND NOT (l.id = ANY($1::bigint[])) ORDER BY l.id LIMIT ${MAX_URLS}`,
+    `SELECT l.id, l.updated_at, l.section FROM listings l WHERE l.status='active' AND (l.section='taxi' OR $2::boolean) AND NOT (l.id = ANY($1::bigint[])) AND NOT l.is_test ORDER BY l.id LIMIT ${MAX_URLS}`,
     [config.seoExcludeListingIds, config.specialPublic],
   );
   // Раздел спецтехники попадает в sitemap только после открытия (SPECIAL_PUBLIC).

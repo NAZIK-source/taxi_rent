@@ -26,7 +26,7 @@ const SELECT = `
          COALESCE(u.fleet_name, NULLIF(split_part(u.name, ' ', 1), '')) AS owner_name,
          COALESCE((SELECT json_agg(p.id ORDER BY p.position, p.id) FROM photos p WHERE p.listing_id=l.id), '[]') AS photo_ids
     FROM listings l JOIN special_attrs a ON a.listing_id=l.id JOIN categories c ON c.id=l.category_id JOIN cities ci ON ci.id=l.city_id LEFT JOIN users u ON u.id=l.owner_id
-   WHERE l.section='special' AND l.status='active' AND NOT (l.id = ANY($1::bigint[]))
+   WHERE l.section='special' AND l.status='active' AND NOT (l.id = ANY($1::bigint[])) AND NOT l.is_test
      AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.blocker_id=$2::bigint AND b.blocked_id=l.owner_id)`;
 
 function dto({ contact_phone, contact_telegram, ...x }: any) {

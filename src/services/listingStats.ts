@@ -31,7 +31,7 @@ export function rangeOf(p: StatsParams, today: string): { from: string | null; t
 const BASE = `
   WITH ev AS (
     SELECT e.* FROM listing_events e JOIN listings l ON l.id = e.listing_id
-     WHERE ($1::date IS NULL OR e.day >= $1::date) AND e.day <= $2::date AND ($3::text IS NULL OR e.section = $3) AND ($4::bigint IS NULL OR l.owner_id = $4)
+     WHERE NOT l.is_test AND ($1::date IS NULL OR e.day >= $1::date) AND e.day <= $2::date AND ($3::text IS NULL OR e.section = $3) AND ($4::bigint IS NULL OR l.owner_id = $4)
   ), conv AS (SELECT DISTINCT listing_id, visitor_hash FROM ev WHERE type = 'contact' AND source IS NOT NULL)`;
 const METRICS = `
   coalesce(bool_or(e.type = 'view' AND e.visitor_hash IS NULL), false) AS forgotten,
