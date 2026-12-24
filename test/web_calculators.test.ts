@@ -97,7 +97,7 @@ test('W7: поля страниц = шаги бота; идентификато�
 });
 
 test('W8: «Калькуляторы» в шапке, мобильном меню и подвале всех страниц; блок соцсетей — вертикальный, с нужными ссылками', () => {
-  const SOC = [['https://www.instagram.com/taxirent.kz/', 'Instagram'], ['https://www.tiktok.com/@taxirent.kz', 'TikTok'], ['https://t.me/TaxiRent_kz', 'Telegram']];
+  const SOC = [['https://www.instagram.com/taxirent.kz/', 'Instagram'], ['https://www.tiktok.com/@taxirent.kz', 'TikTok'], ['https://t.me/TaxiRent_kz', 'Telegram'], ['https://www.threads.com/@taxirent.kz', 'Threads']];
   for (const f of ALL) {
     const h = page(f);
     assert.ok((h.match(/<a href="\/calculator\/"(?: aria-current="page")?>Калькуляторы<\/a>/g) ?? []).length >= 3, `${f}: шапка, мобильное меню и подвал`);
@@ -117,7 +117,7 @@ test('W9: внутренние ссылки страниц калькулято�
       const p = m[1]; if (/^\/(account|api)\//.test(p) || p === '/') continue;
       const file = p.endsWith('/') ? p + 'index.html' : p; assert.ok(existsSync(new URL('../site' + file, import.meta.url)), `${f}: нет ${p}`);
     }
-    for (const m of h.matchAll(/href="(https:\/\/[^"]+)"/g)) assert.ok(/^https:\/\/(t\.me|wa\.me|www\.instagram\.com|www\.tiktok\.com|taxirent\.kz)\//.test(m[1]), m[1]);
+    for (const m of h.matchAll(/href="(https:\/\/[^"]+)"/g)) assert.ok(/^https:\/\/(t\.me|wa\.me|www\.instagram\.com|www\.tiktok\.com|www\.threads\.com|taxirent\.kz)\//.test(m[1]), m[1]);
   }
   const js = readFileSync(new URL('../site/assets/js/calculator.js', import.meta.url), 'utf8'); assert.doesNotMatch(js, /innerHTML|eval\(|document\.write/);
 });

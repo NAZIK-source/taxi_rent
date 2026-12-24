@@ -53,7 +53,7 @@ async function main() {
     // подвал
     const soc = await pg.evaluate(() => [...document.querySelectorAll('.ftr-soc a')].map((a) => { const r = a.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), href: (a as HTMLAnchorElement).href, svg: !!a.querySelector('svg') }; }));
     ok(`${label}: соцсети — вертикально, по порядку, с иконками`, soc.length === 3 && soc.every((s: any) => s.svg && s.x === soc[0].x) && soc[0].y < soc[1].y && soc[1].y < soc[2].y, JSON.stringify(soc));
-    ok(`${label}: ссылки соцсетей`, JSON.stringify(soc.map((s: any) => s.href)) === JSON.stringify(['https://www.instagram.com/taxirent.kz/', 'https://www.tiktok.com/@taxirent.kz', 'https://t.me/TaxiRent_kz']));
+    ok(`${label}: ссылки соцсетей`, JSON.stringify(soc.map((s: any) => s.href)) === JSON.stringify(['https://www.instagram.com/taxirent.kz/', 'https://www.tiktok.com/@taxirent.kz', 'https://t.me/TaxiRent_kz', 'https://www.threads.com/@taxirent.kz']));
     // ---- владелец ----
     await pg.goto(base + '/calculator/owner/'); await pg.waitForSelector('.kc-big');
     const o0 = ownerCalc({ carPrice: 9e6, rentDay: 14000, downtime: 4, service: 20000, otherYear: 150000, tax: 0, deprec: 10 });
