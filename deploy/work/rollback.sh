@@ -12,22 +12,27 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib.sh"
 ROOT="${WWW:-/var/www/taxirent}"
 dc() { docker compose --env-file "$HERE/.env.work" -f "$HERE/docker-compose.work.yml" "$@"; }
-special_guard() {  # код 3 = откат на старое приложение запрещён (старый код раскрыл бы контакты и фото спецтехники по номеру объявления)
+special_guard() {  # код 3 = откат на старое приложение запрещён: старый код раскрыл бы контакты и фото спецтехники (024) и объявления тестового аккаунта (025)
+  # GUARD_SCOPE=test — проверять только тестовые объявления (откат на версию, которая уже умеет спецтехнику, но не знает про is_test)
   [ "${ALLOW_OLD_APP_WITH_SPECIAL:-}" = 1 ] && return 0
-  local P=(dc exec -T db psql -U "${PGUSER_WORK:-taxirent_work}" -d "${PGDB_WORK:-taxirent_work}" -Atc) HAS N
-  # два отдельных запроса: CASE не защищает от обращения к несуществующей колонке — она проверяется заранее
-  HAS="$("${P[@]}" "SELECT count(*) FROM information_schema.columns WHERE table_name='listings' AND column_name='section'" 2>/dev/null)" || HAS=""
-  case "$HAS" in
-    0) return 0;;   # колонки нет — миграция 024 не применена, спецтехники быть не может
-    1) ;;
+  local P=(dc exec -T db psql -U "${PGUSER_WORK:-taxirent_work}" -d "${PGDB_WORK:-taxirent_work}" -Atc) HS HT N
+  # отдельные запросы: CASE не защищает от обращения к несуществующей колонке — наличие колонок проверяется заранее
+  HS="$("${P[@]}" "SELECT count(*) FROM information_schema.columns WHERE table_name='listings' AND column_name='section'" 2>/dev/null)" || HS=""
+  HT="$("${P[@]}" "SELECT count(*) FROM information_schema.columns WHERE table_name='listings' AND column_name='is_test'" 2>/dev/null)" || HT=""
+  case "$HS$HT" in
+    [01][01]) ;;
     *) echo "ОТКАТ ПРИЛОЖЕНИЯ ЗАБЛОКОВАН: не удалось проверить схему БД (БД недоступна?). Ничего не изменено."; return 3;;
   esac
-  N="$("${P[@]}" "SELECT count(*) FROM listings WHERE section='special' AND status <> 'archived'" 2>/dev/null)" || N=""
+  local W="false"
+  [ "$HS" = 1 ] && [ "${GUARD_SCOPE:-all}" != test ] && W="$W OR section='special'"
+  [ "$HT" = 1 ] && W="$W OR is_test"
+  [ "$W" = false ] && return 0   # нет колонок (миграции не применены) — защищать нечего
+  N="$("${P[@]}" "SELECT count(*) FROM listings WHERE ($W) AND status <> 'archived'" 2>/dev/null)" || N=""
   case "$N" in
     0) return 0;;
-    ''|*[!0-9]*) echo "ОТКАТ ПРИЛОЖЕНИЯ ЗАБЛОКОВАН: не удалось посчитать спецтехнику. Ничего не изменено."; return 3;;
-    *) echo "ОТКАТ ПРИЛОЖЕНИЯ ЗАБЛОКОВАН: в БД неархивных объявлений спецтехники (включая на модерации): $N. Прежняя версия отдала бы их контакты и фото. Ничего не изменено."
-       echo "Варианты: исправить вперёд / архивировать спецтехнику и повторить / осознанно: ALLOW_OLD_APP_WITH_SPECIAL=1 rollback.sh app"; return 3;;
+    ''|*[!0-9]*) echo "ОТКАТ ПРИЛОЖЕНИЯ ЗАБЛОКОВАН: не удалось посчитать защищаемые объявления. Ничего не изменено."; return 3;;
+    *) echo "ОТКАТ ПРИЛОЖЕНИЯ ЗАБЛОКОВАН: в БД неархивных объявлений, которые прежняя версия показала бы публично (спецтехника и/или тестовый аккаунт, включая на модерации): $N. Ничего не изменено."
+       echo "Варианты: исправить вперёд / архивировать эти объявления и повторить / осознанно: ALLOW_OLD_APP_WITH_SPECIAL=1 rollback.sh app"; return 3;;
   esac
 }
 case "${1:-}" in

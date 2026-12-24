@@ -11,9 +11,13 @@ import { approveListing } from '../src/services/moderation.js';
 import { recordEvents } from '../src/services/listingEvents.js';
 import { buildSitemap } from '../src/services/seo.js';
 import { buildServer } from '../src/api/server.js';
+import { confirmChallengeByBot } from '../src/services/telegramLogin.js';
+import { getOwnPhoto, getOwnListing, listOwnerPage, ownerCounts } from '../src/services/listings.js';
+import { listOwnSpecial } from '../src/services/specialListings.js';
 
 const app = buildServer({ api: new Proxy({}, { get: () => async () => ({ message_id: 1 }) }) } as any);
 const crane = () => ({ category: 'truck-crane' as const, make: 'XCMG', model: 'QY25K', year: 2020, citySlug: 'almaty', priceHour: 15000, priceShift: 100000, contactPhone: '+77010000001', specs: { capacityT: 25 } } as any);
+config.botToken = '123456:FAKE_TOKEN_FOR_TESTS'; config.botUsername = 'taxirent_test_bot';
 const visitor = (userId: number | null = null) => ({ ip: '10.0.0.7', userAgent: 'Mozilla/5.0 Test', userId });
 let real = 0, tester = 0, admin = 0;
 before(resetDb);
@@ -80,4 +84,50 @@ test('T3: действия тестового аккаунта и события
 
 test('T4: права не меняются — тестовый аккаунт без ролей admin/moderator', async () => {
   assert.equal((await q(`SELECT count(*)::int n FROM user_roles WHERE user_id=$1 AND role IN ('admin','moderator')`, [tester]))[0].n, 0);
+});
+
+/** Вход на сайте (Telegram-подтверждение, как в кабинете) и запросы с cookie. */
+async function webLogin(tg: number) {
+  const jar = new Map<string, string>();
+  const call = async (method: string, url: string, payload?: any) => {
+    const headers: Record<string, string> = { origin: 'https://taxirent.test', 'x-requested-with': 'taxirent-web', 'sec-fetch-site': 'same-origin' };
+    const ck = [...jar.entries()].filter(([k]) => !(k === 'tr_rt' || k.startsWith('tr_pc_')) || url.startsWith('/api/web/auth')).map(([k, v]) => `${k}=${v}`).join('; '); if (ck) headers.cookie = ck;
+    const r = await app.inject({ method: method as any, url, headers, payload: method === 'GET' ? undefined : (payload ?? {}), remoteAddress: '10.88.0.1' });
+    for (const c of ([] as string[]).concat(r.headers['set-cookie'] ?? [])) { const [kv] = c.split(';'); const i = kv.indexOf('='); const k = kv.slice(0, i), v = kv.slice(i + 1); if (v === '') jar.delete(k); else jar.set(k, v); }
+    return r;
+  };
+  const b = (await call('POST', '/api/web/auth/challenge')).json();
+  assert.equal((await confirmChallengeByBot(b.challenge_id, tg, b.match_number)).result, 'confirmed');
+  assert.equal((await call('POST', `/api/web/auth/challenge/${b.challenge_id}/poll`)).json().status, 'ok');
+  return call;
+}
+
+test('T5: владелец с is_test видит свои объявления и фото в любом статусе (кабинет, форма, фото); посторонний — нет', async () => {
+  const tg = 2002;                                                   // tester из beforeEach (is_test = true), вход через Telegram-подтверждение
+  const call = await webLogin(tg);
+  const car1 = await createCarListing(tester, car()); const sp = (await createSpecialListing(tester, crane(), { photoFileIds: ['f1'] })).id;
+  await q(`INSERT INTO photos (listing_id, tg_file_id, position) VALUES ($1,'f9',0)`, [car1]);
+  const carPhoto = Number((await q('SELECT id FROM photos WHERE listing_id=$1', [car1]))[0].id); const spPhoto = Number((await q('SELECT id FROM photos WHERE listing_id=$1', [sp]))[0].id);
+  // pending
+  assert.equal((await getOwnListing(car1, tester))?.status, 'pending');
+  assert.ok(await getOwnPhoto(carPhoto, tester)); assert.ok(await getOwnPhoto(spPhoto, tester));
+  assert.equal(await getOwnPhoto(carPhoto, real), null, 'чужой владелец фото не получает');
+  const list = (await call('GET', '/api/web/me/listings')).json(); assert.deepEqual(list.items.map((x: any) => Number(x.id)), [car1]);
+  assert.equal((await call('GET', `/api/web/me/listings/${car1}/edit`)).statusCode, 200);
+  assert.deepEqual((await call('GET', '/api/web/me/special')).json().items.map((x: any) => Number(x.id)), [sp]);
+  assert.equal((await call('GET', `/api/web/me/special/${sp}`)).statusCode, 200);
+  assert.notEqual((await call('GET', `/api/web/me/photos/${carPhoto}`)).statusCode, 404, 'свои фото отдаются (до одобрения)');
+  // после одобрения (публично не видно, у владельца — доступно)
+  await approveListing(car1, admin); await approveListing(sp, admin);
+  assert.equal((await getOwnListing(car1, tester))?.status, 'active');
+  assert.deepEqual((await listOwnerPage(tester, 10, 0, 'all')).items.map((x: any) => Number(x.id)), [car1]);
+  assert.equal((await ownerCounts(tester)).active, 1);
+  assert.equal((await listOwnSpecial(tester)).length, 1);
+  assert.notEqual((await call('GET', `/api/web/me/photos/${carPhoto}`)).statusCode, 404);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/photos/${carPhoto}` })).statusCode, 404, 'публичная выдача фото закрыта');
+  // чужой не видит чужое
+  const other = await webLogin(2001);
+  assert.equal((await other('GET', `/api/web/me/photos/${carPhoto}`)).statusCode, 404);
+  assert.equal((await other('GET', `/api/web/me/listings/${car1}/edit`)).statusCode, 404);
+  assert.equal((await other('GET', `/api/web/me/special/${sp}`)).statusCode, 404);
 });
